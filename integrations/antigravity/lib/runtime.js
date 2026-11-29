@@ -9,6 +9,7 @@ import { createRuntime, installCurrent, interactionId, page, RpcError, snippet, 
 import { isAssistantDir } from '../../runtime-sdk/lib/identity.js'
 import { AgyAcpClient } from './acp.js'
 import { discoverModels, mapModels } from './models.js'
+import { mediaError, readUserImage, userImage } from './desktop-media.js'
 import { nativeErrorStep } from './errors.js'
 import { isPolicyDir, POLICY_DIR_NAME, policyDirOf, readPolicy, removePolicy, splitPolicy, SUPERVISION_ERROR_CODE, syncPolicy } from './policy.js'
 import {
@@ -33,6 +34,7 @@ import {
 // agy acp's answer to a model it does not offer, and agy models' answer while the CLI is signed out (#10368).
 const UNKNOWN_MODEL = /\bunknown model\b|\bmodel_not_found\b/i
 const SIGNED_OUT = /\b(?:sign(?:ed)?|log(?:ged)?)[ -]?in\b/i
+const LIVE_IMAGE = Symbol('persona.agy.liveImage')
 
 export function createAgyRuntime(options = {}) {
   const home = options.home || homedir()
@@ -256,6 +258,7 @@ export function createAgyRuntime(options = {}) {
       items,
       cursor,
       item,
+      image,
       send,
       interrupt,
       start,
@@ -504,8 +507,27 @@ export function createAgyRuntime(options = {}) {
   }
 
   function historyOf(rawId) {
-    // Refresh cached items emitted before shared errors, MCP normalization and tool-media omission.
-    return `agy:${rawId}:full:api-errors:content-v2:step-ids-v2:mcp-tools:no-tool-media`
+    // Refresh cached items emitted before shared errors, MCP normalization, tool-media omission and user-image reads.
+    return `agy:${rawId}:full:api-errors:content-v2:step-ids-v2:mcp-tools:no-tool-media:user-media-v1`
+  }
+
+  function cliUserImage(brainDir) {
+    return (media) => {
+      const live = media?.[LIVE_IMAGE]
+      if (live) return { mime: live.mime, data: '', lazy: true }
+      return userImage(media, brainDir)
+    }
+  }
+
+  function mapSteps(rawId, steps, full = false) {
+    const bDir = brainDirOf(rawId)
+    return stepsToItems(steps, {
+      brainDir: bDir,
+      full,
+      clientMsgIdFor: clientMsgIdFor(rawId),
+      userImage: cliUserImage(bDir),
+      userImageKey: 'cli-v1',
+    })
   }
 
   function cutMatches(cut, transcript) {
@@ -592,14 +614,15 @@ export function createAgyRuntime(options = {}) {
   function liveTurnSteps(turn) {
     const out = []
     let idx = turn.baseMaxIndex + 1
-    if (turn.userText) {
+    if (turn.userText || turn.userImages?.length) {
       out.push({
         step_index: idx++,
         type: 'USER_INPUT',
         source: 'USER_EXPLICIT',
         status: 'DONE',
         created_at: turn.startedIso,
-        content: turn.userText,
+        content: turn.userText || '',
+        ...(turn.userImages?.length ? { media: turn.userImages } : {}),
         client_msg_id: turn.clientMsgId,
       })
     }
@@ -766,7 +789,6 @@ export function createAgyRuntime(options = {}) {
 
   function syncTranscriptAppend(rawId) {
     const pid = toPersonaId(rawId)
-    const bDir = brainDirOf(rawId)
     const { steps, history } = transcriptOf(rawId)
     const toSeq = steps.reduce((max, step, index) => {
       const at = typeof step?.step_index === 'number' ? step.step_index : index
@@ -775,7 +797,7 @@ export function createAgyRuntime(options = {}) {
     const prevSeq = lastPushedSeq.get(pid) ?? 0
     const rewritten = lastPushedHistory.has(pid) && lastPushedHistory.get(pid) !== history
     if (rewritten || toSeq > prevSeq) {
-      const { items: allItems } = stepsToItems(steps, { brainDir: bDir, full: false, clientMsgIdFor: clientMsgIdFor(rawId) })
+      const { items: allItems } = mapSteps(rawId, steps, false)
       const deltaItems = rewritten ? allItems : allItems.filter((it) => it.seq > prevSeq)
       lastPushedSeq.set(pid, toSeq)
       lastPushedHistory.set(pid, history)
@@ -862,7 +884,7 @@ export function createAgyRuntime(options = {}) {
       const transcript = transcriptOf(rawId, native || null)
       if (!running) void readNativeError(rawId, native, transcript)
       const { steps, history } = transcript
-      const parsed = stepsToItems(steps, { brainDir: brainDirOf(rawId), full: false, clientMsgIdFor: clientMsgIdFor(rawId) })
+      const parsed = mapSteps(rawId, steps, false)
       if (!lastPushedSeq.has(pid)) lastPushedSeq.set(pid, parsed.toSeq)
       if (!lastPushedHistory.has(pid)) lastPushedHistory.set(pid, history)
       let status = running ? 'working' : transcriptStatus(steps, native)
@@ -915,9 +937,8 @@ export function createAgyRuntime(options = {}) {
     const rawId = ownedId(params.session_id)
     await reconcileNativeCut(rawId)
     await readNativeError(rawId)
-    const bDir = brainDirOf(rawId)
     const { steps, history } = transcriptOf(rawId)
-    const { items: allItems, toSeq } = stepsToItems(steps, { brainDir: bDir, full: false, clientMsgIdFor: clientMsgIdFor(rawId) })
+    const { items: allItems, toSeq } = mapSteps(rawId, steps, false)
     return page(allItems, params, { history, toSeq })
   }
 
@@ -926,7 +947,7 @@ export function createAgyRuntime(options = {}) {
     await reconcileNativeCut(rawId)
     await readNativeError(rawId)
     const { steps, history } = transcriptOf(rawId)
-    const { toSeq } = stepsToItems(steps, { brainDir: brainDirOf(rawId), full: false, clientMsgIdFor: clientMsgIdFor(rawId) })
+    const { toSeq } = mapSteps(rawId, steps, false)
     return { to_seq: toSeq, history }
   }
 
@@ -934,12 +955,25 @@ export function createAgyRuntime(options = {}) {
     const rawId = ownedId(params.session_id)
     await reconcileNativeCut(rawId)
     await readNativeError(rawId)
-    const bDir = brainDirOf(rawId)
     const { steps } = transcriptOf(rawId)
-    const { items: fullItems } = stepsToItems(steps, { brainDir: bDir, full: true, clientMsgIdFor: clientMsgIdFor(rawId) })
+    const { items: fullItems } = mapSteps(rawId, steps, true)
     const found = fullItems.find((it) => it.id === params.item_id)
     if (!found) throw new Error(`item ${params.item_id} not found`)
     return found
+  }
+
+  async function image(params) {
+    const rawId = ownedId(params.session_id)
+    await reconcileNativeCut(rawId)
+    const bDir = brainDirOf(rawId)
+    const { steps } = transcriptOf(rawId)
+    const found = mapSteps(rawId, steps, false).items.find((it) => it.id === params.item_id && it.kind === 'image')
+    if (!found) throw mediaError('missing', 'not_found')
+    const step = steps.find((s, i) => (typeof s?.step_index === 'number' ? s.step_index : i) + 1 === found.seq)
+    const index = Number(found.id.slice(found.id.lastIndexOf('#') + 1)) - 1
+    const media = step?.media?.[index]
+    if (media?.[LIVE_IMAGE]) return { mime: media[LIVE_IMAGE].mime, data: media[LIVE_IMAGE].data }
+    return readUserImage(media, bDir)
   }
 
   function mcpServersFor(pid, isAsst) {
@@ -1093,11 +1127,12 @@ export function createAgyRuntime(options = {}) {
       const rawId = await retryStaleModels(() => openSession(params, cwd, isAsst))
       const pid = toPersonaId(rawId)
 
+      const hasInitialInput = Boolean(params.prompt || params.images?.length)
       const session = {
         session_id: pid,
         title: basename(cwd) || LABEL,
         cwd,
-        status: params.prompt ? 'working' : 'idle',
+        status: hasInitialInput ? 'working' : 'idle',
         updated_at: new Date().toISOString(),
         rev: 1,
         model: sessionModels.get(rawId),
@@ -1109,10 +1144,11 @@ export function createAgyRuntime(options = {}) {
         permission_mode: effectiveModeOf(rawId) !== 'default' ? effectiveModeOf(rawId) : undefined,
       }
 
-      if (params.prompt) {
+      if (hasInitialInput) {
         await send({
           session_id: pid,
-          text: params.prompt,
+          text: params.prompt || '',
+          ...(Array.isArray(params.images) && params.images.length ? { images: params.images } : {}),
           client_msg_id: `start-${Date.now()}`,
           assistant: isAsst,
           mode: params.permission_mode,
@@ -1138,7 +1174,7 @@ export function createAgyRuntime(options = {}) {
     turn.exportedBaseMax = curMax
     turn.baseMaxIndex = baseMax
     turn.startedIso = new Date().toISOString()
-    if (turn.clientMsgId && turn.userText) {
+    if (turn.clientMsgId && (turn.userText || turn.userImages?.length)) {
       sentMsgIds.set(`${rawId}:${baseMax + 1}`, { text: turn.userText, clientMsgId: turn.clientMsgId })
       while (sentMsgIds.size > 512) sentMsgIds.delete(sentMsgIds.keys().next().value)
     }
@@ -1209,14 +1245,19 @@ export function createAgyRuntime(options = {}) {
       if (fullText) {
         blocks.push({ type: 'text', text: fullText })
       }
+      const userImages = []
       if (Array.isArray(params.images)) {
         for (const img of params.images) {
-          if (img?.data) {
+          if (typeof img?.data === 'string' && img.data) {
+            const mime = img.media_type || img.mime || 'image/png'
             blocks.push({
               type: 'image',
               data: img.data,
-              mimeType: img.media_type || img.mime || 'image/png',
+              mimeType: mime,
             })
+            if (typeof mime === 'string' && mime.startsWith('image/')) {
+              userImages.push({ mime_type: mime, [LIVE_IMAGE]: { mime, data: img.data } })
+            }
           }
         }
       }
@@ -1228,6 +1269,7 @@ export function createAgyRuntime(options = {}) {
       const turn = {
         seq: nextTurnSeq++,
         userText: cleanUserText(params.text || ''),
+        userImages,
         clientMsgId: typeof params.client_msg_id === 'string' && params.client_msg_id ? params.client_msg_id : undefined,
         streamingText: '',
         liveThinking: '',
