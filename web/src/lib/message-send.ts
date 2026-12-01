@@ -141,11 +141,21 @@ export function receiveMessageSend(msg: Record<string, unknown>) {
 export function settleMessageEcho(mid: string, sid: string, id: string, queued = false) {
   const e = requests.get(key(mid, sid, id)) ?? flights.get(key(mid, sid, id));
   if (!e || !owned(e)) return;
+  const wasEchoed = Boolean(e.echoed);
   e.echoed = true;
   if (!current(e)) return;
   if (queued) e.settled = true;
-  if (e.settled) end(e);
-  else { e.feedback = "processing"; wait(e); }
+  if (e.settled) {
+    if (!e.feedback) return;
+    end(e);
+    publish();
+    return;
+  }
+  // Repeated observations of the same already-echoed item (e.g. React effect re-runs) must not
+  // keep resetting the 60s safety timer and trapping "Processing…" on screen indefinitely.
+  if (wasEchoed && e.feedback === "processing") return;
+  e.feedback = "processing";
+  wait(e);
   publish();
 }
 export function stopMessageFeedback(mid: string, sid: string) {
@@ -166,25 +176,48 @@ export function observeMessageItems(mid: string, sid: string, items: Item[]) {
   const owner = scope();
   const pageKey = key(mid, sid, "");
   const old = pages.get(pageKey);
-  let seq = old?.scope === owner ? old.seq : 0, assistant = 0;
-  for (const item of items) {
+  let seq = old?.scope === owner ? old.seq : 0;
+  let assistant = 0, assistantIdx = -1;
+  let turnDone = 0, turnDoneIdx = -1;
+  for (let idx = 0; idx < items.length; idx++) {
+    const item = items[idx];
+    if (typeof item.seq !== "number") continue;
     seq = Math.max(seq, item.seq);
-    if (item.role === "assistant") assistant = Math.max(assistant, item.seq);
+    if (item.role === "assistant" && (item.seq > assistant || (item.seq === assistant && idx > assistantIdx))) {
+      assistant = item.seq;
+      assistantIdx = idx;
+    }
+    if ((item.kind as string) === "turn_duration" && (item.seq > turnDone || (item.seq === turnDone && idx > turnDoneIdx))) {
+      turnDone = item.seq;
+      turnDoneIdx = idx;
+    }
   }
+  // Codex app-history snapshots emit a turn's user message, assistant reply, and turn_duration
+  // under the same physical line seq; compare (seq, index) so same-seq replies still settle feedback.
+  const repliedAfter = (uSeq: number | undefined, uIdx: number) =>
+    typeof uSeq === "number" && (
+      assistant > uSeq || (assistant === uSeq && assistantIdx > uIdx) ||
+      turnDone > uSeq || (turnDone === uSeq && turnDoneIdx > uIdx)
+    );
+  const replySeq = Math.max(assistant, turnDone);
   pages.set(pageKey, { scope: owner, seq });
   if (pages.size > 128) pages.delete(pages.keys().next().value!);
-  for (const item of items) if (item.client_msg_id) {
+  for (let idx = 0; idx < items.length; idx++) {
+    const item = items[idx];
+    if (!item.client_msg_id) continue;
     const id = key(mid, sid, item.client_msg_id);
     const known = scopedObservation(id, owner);
-    observed.set(id, { scope: owner, mid, sid, seq: known ? Math.min(known.seq, item.seq) : item.seq, done: known?.done || Boolean(item.queued) || assistant > item.seq });
-    settleMessageEcho(mid, sid, item.client_msg_id, item.queued);
+    const done = Boolean(known?.done || item.queued || repliedAfter(item.seq, idx));
+    observed.set(id, { scope: owner, mid, sid, seq: known ? Math.min(known.seq, item.seq) : item.seq, done });
+    settleMessageEcho(mid, sid, item.client_msg_id, done);
   }
-  for (const known of observed.values()) if (known.scope === owner && known.mid === mid && known.sid === sid && assistant > known.seq) known.done = true;
+  for (const known of observed.values()) if (known.scope === owner && known.mid === mid && known.sid === sid && replySeq > known.seq) known.done = true;
   while (observed.size > 256) observed.delete(observed.keys().next().value!);
   let changed = false;
   for (const e of flights.values()) {
-    const input = e.text && e.baseSeq !== undefined ? items.find(i => i.seq > e.baseSeq! && i.role === "user" && i.kind === "text" && sameMessage(i.text ?? "", e.text!)) : undefined;
-    if (current(e) && e.mid === mid && e.sid === sid && e.feedback && (scopedObservation(key(mid, sid, e.id), owner)?.done || (e.state !== "working" && input && assistant > input.seq))) { e.settled = true; end(e); changed = true; }
+    const inputIdx = e.text && e.baseSeq !== undefined ? items.findIndex(i => i.seq > e.baseSeq! && i.role === "user" && i.kind === "text" && sameMessage(i.text ?? "", e.text!)) : -1;
+    const input = inputIdx >= 0 ? items[inputIdx] : undefined;
+    if (current(e) && e.mid === mid && e.sid === sid && e.feedback && (scopedObservation(key(mid, sid, e.id), owner)?.done || (e.state !== "working" && input && repliedAfter(input.seq, inputIdx)))) { e.settled = true; end(e); changed = true; }
   }
   if (changed) publish();
 }

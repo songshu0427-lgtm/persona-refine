@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Session } from "./types";
+import type { Item, Session } from "./types";
 const fake = vi.hoisted(() => ({
   row: undefined as Session | undefined, owner: "first", manager: "assistant", receipts: true,
   events: new Map<string, (event: Record<string, unknown>) => void>(),
@@ -255,5 +255,51 @@ describe("per-message hub feedback", () => {
   it("uses HTTP as the older-hub fallback without requiring a receipt", () => {
     const flight = beginMessageSend("example", "chat", "message");
     expect(feedback()).toBe("sending"); flight.finish("delivered"); expect(feedback()).toBe("processing");
+  });
+  it("settles Processing when a Codex history snapshot places user, assistant reply, and turn_duration on the same seq", () => {
+    const flight = beginMessageSend("example", "chat", "message", "那感觉这个任务提醒好乱");
+    flight.finish("delivered");
+    expect(feedback()).toBe("processing");
+    observeMessageItems("example", "chat", [
+      { id: "history:t1:u1#1", seq: 136, role: "user", kind: "text", client_msg_id: "message", text: "那感觉这个任务提醒好乱" },
+      { id: "history:t1:a1#2", seq: 136, role: "assistant", kind: "text", text: "确实容易看错。" },
+      { id: "history:t1:end#9", seq: 136, role: "system", kind: "turn_duration" as Item["kind"] },
+    ]);
+    expect(feedback()).toBe("");
+    // Re-observing the same items (e.g. React effect re-run) must never revive Processing.
+    observeMessageItems("example", "chat", [
+      { id: "history:t1:u1#1", seq: 136, role: "user", kind: "text", client_msg_id: "message", text: "那感觉这个任务提醒好乱" },
+      { id: "history:t1:a1#2", seq: 136, role: "assistant", kind: "text", text: "确实容易看错。" },
+      { id: "history:t1:end#9", seq: 136, role: "system", kind: "turn_duration" as Item["kind"] },
+    ]);
+    expect(feedback()).toBe("");
+  });
+  it("keeps Processing for a later user input on the same seq until a reply follows it", () => {
+    const flight = beginMessageSend("example", "chat", "second", "Follow-up");
+    flight.finish("delivered");
+    observeMessageItems("example", "chat", [
+      { id: "history:t1:u1#1", seq: 136, role: "user", kind: "text", client_msg_id: "first", text: "First" },
+      { id: "history:t1:a1#2", seq: 136, role: "assistant", kind: "text", text: "First answer" },
+      { id: "history:t1:u2#3", seq: 136, role: "user", kind: "text", client_msg_id: "second", text: "Follow-up" },
+    ]);
+    expect(messageFeedback("example", "chat", "second")).toBe("processing");
+    observeMessageItems("example", "chat", [
+      { id: "history:t1:u1#1", seq: 136, role: "user", kind: "text", client_msg_id: "first", text: "First" },
+      { id: "history:t1:a1#2", seq: 136, role: "assistant", kind: "text", text: "First answer" },
+      { id: "history:t1:u2#3", seq: 136, role: "user", kind: "text", client_msg_id: "second", text: "Follow-up" },
+      { id: "history:t1:end#9", seq: 136, role: "system", kind: "turn_duration" as Item["kind"] },
+    ]);
+    expect(messageFeedback("example", "chat", "second")).toBe("");
+  });
+  it("does not extend the 60s timeout when the same echoed item is re-observed repeatedly", () => {
+    const flight = beginMessageSend("example", "chat", "message");
+    flight.finish("delivered");
+    observeMessageItems("example", "chat", [{ id: "u1#0", seq: 10, role: "user", kind: "text", client_msg_id: "message", text: "Ping" }]);
+    expect(feedback()).toBe("processing");
+    vi.advanceTimersByTime(40_000);
+    observeMessageItems("example", "chat", [{ id: "u1#0", seq: 10, role: "user", kind: "text", client_msg_id: "message", text: "Ping" }]);
+    expect(feedback()).toBe("processing");
+    vi.advanceTimersByTime(20_000);
+    expect(feedback()).toBe("");
   });
 });
