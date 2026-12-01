@@ -624,9 +624,11 @@ func codexHistoryItem(kind string, raw []byte, running bool) map[string]any {
 	var v struct {
 		ID      string `json:"id"`
 		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-			Path string `json:"path"`
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			Path     string `json:"path"`
+			URL      string `json:"url"`
+			ImageURL string `json:"image_url"`
 		} `json:"content"`
 		Text             string          `json:"text"`
 		Phase            string          `json:"phase"`
@@ -687,6 +689,12 @@ func codexHistoryItem(kind string, raw []byte, running bool) map[string]any {
 				content = append(content, map[string]string{"type": "text", "text": c.Text})
 			case "localImage":
 				content = append(content, map[string]string{"type": "local_image", "path": c.Path})
+			case "image":
+				if u := c.URL; u != "" {
+					content = append(content, map[string]string{"type": "image", "image_url": u})
+				} else if c.ImageURL != "" {
+					content = append(content, map[string]string{"type": "image", "image_url": c.ImageURL})
+				}
 			}
 		}
 		item["type"], item["content"] = "UserMessage", content

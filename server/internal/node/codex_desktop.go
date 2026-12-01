@@ -566,9 +566,10 @@ func slotCodexDesktop(list []proto.Session) {
 }
 
 type codexTurnMark struct {
-	size    int64
-	scanned int64 // end of the last complete JSONL record; retry a partially written record on growth
-	status  string
+	size        int64
+	scanned     int64 // end of the last complete JSONL record; retry a partially written record on growth
+	status      string
+	interrupted bool // last turn ended in turn_aborted (Codex Desktop pauses its serverQueue auto-drain)
 }
 
 // codexDesktopTurn: working while the rollout's last turn has started and not ended, done after; read from the tail
@@ -580,6 +581,7 @@ func (n *Node) codexDesktopTurn(path string) string {
 	}
 	var floor int64
 	fallback := proto.StatusDone
+	fallbackInterrupted := false
 	if v, ok := codexTurnMarks.Load(path); ok {
 		mark := v.(codexTurnMark)
 		if mark.size == st.Size() {
@@ -588,6 +590,7 @@ func (n *Node) codexDesktopTurn(path string) string {
 		if mark.size > 0 && mark.size < st.Size() {
 			floor = mark.scanned
 			fallback = mark.status
+			fallbackInterrupted = mark.interrupted
 		}
 	}
 	f, err := os.Open(path)
@@ -595,15 +598,15 @@ func (n *Node) codexDesktopTurn(path string) string {
 		return proto.StatusUnknown
 	}
 	defer f.Close()
-	status, scanned, err := codexTurnStatusFromTail(f, st.Size(), floor, fallback)
+	status, interrupted, scanned, err := codexTurnStatusFromTail(f, st.Size(), floor, fallback, fallbackInterrupted)
 	if err != nil {
 		return proto.StatusUnknown // do not cache a failed read as a completed turn
 	}
-	codexTurnMarks.Store(path, codexTurnMark{size: st.Size(), scanned: scanned, status: status})
+	codexTurnMarks.Store(path, codexTurnMark{size: st.Size(), scanned: scanned, status: status, interrupted: interrupted})
 	return status
 }
 
-func codexTurnStatusFromTail(f *os.File, size, floor int64, fallback string) (string, int64, error) {
+func codexTurnStatusFromTail(f *os.File, size, floor int64, fallback string, fallbackInterrupted bool) (string, bool, int64, error) {
 	const chunk = 256 << 10
 	var carry []byte
 	scanned := floor
@@ -613,7 +616,7 @@ func codexTurnStatusFromTail(f *os.File, size, floor int64, fallback string) (st
 		n := int(end - off)
 		buf := make([]byte, n+len(carry))
 		if _, err := f.ReadAt(buf[:n], off); err != nil {
-			return "", floor, err
+			return "", false, floor, err
 		}
 		copy(buf[n:], carry)
 		// A writer may be halfway through a record. Keep the prior state until its newline arrives.
@@ -639,6 +642,7 @@ func codexTurnStatusFromTail(f *os.File, size, floor int64, fallback string) (st
 			scan = buf[nl+1:]
 		}
 		var found string
+		var interrupted bool
 		for _, line := range bytes.Split(scan, []byte("\n")) {
 			if !bytes.Contains(line, []byte(`"event_msg"`)) {
 				continue
@@ -654,17 +658,19 @@ func codexTurnStatusFromTail(f *os.File, size, floor int64, fallback string) (st
 			}
 			switch e.Payload.Type {
 			case "task_started":
-				found = proto.StatusWorking
-			case "task_complete", "turn_aborted":
-				found = proto.StatusDone
+				found, interrupted = proto.StatusWorking, false
+			case "task_complete":
+				found, interrupted = proto.StatusDone, false
+			case "turn_aborted":
+				found, interrupted = proto.StatusDone, true
 			}
 		}
 		if found != "" {
-			return found, scanned, nil
+			return found, interrupted, scanned, nil
 		}
 		end = off
 	}
-	return fallback, scanned, nil
+	return fallback, fallbackInterrupted, scanned, nil
 }
 
 var codexTurnMarks sync.Map

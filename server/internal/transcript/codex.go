@@ -86,9 +86,11 @@ type codexItem struct {
 	Type    string `json:"type"`
 	ID      string `json:"id"`
 	Content []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-		Path string `json:"path"`
+		Type     string `json:"type"`
+		Text     string `json:"text"`
+		Path     string `json:"path"`
+		ImageURL string `json:"image_url"`
+		URL      string `json:"url"`
 	} `json:"content"`
 	Phase       string   `json:"phase"`
 	SummaryText []string `json:"summary_text"`
@@ -436,16 +438,21 @@ func codexItemLines(seq int, ts time.Time, it *codexItem, meta *Meta) []proto.It
 	switch it.Type {
 	case "UserMessage":
 		var parts, images []string
+		var inlineImages []*proto.Image
 		for _, c := range it.Content {
 			switch {
 			case c.Type == "text" && strings.TrimSpace(c.Text) != "":
 				parts = append(parts, c.Text)
 			case c.Type == "local_image" && c.Path != "":
 				images = append(images, strings.TrimPrefix(c.Path, "file://"))
+			case c.Type == "image":
+				if img := codexDataImage(c.ImageURL, c.URL); img != nil {
+					inlineImages = append(inlineImages, img)
+				}
 			}
 		}
 		// Match the envelope before removing other kinds of input metadata or clipping long prompts.
-		if len(parts) == 1 && len(images) == 0 {
+		if len(parts) == 1 && len(images) == 0 && len(inlineImages) == 0 {
 			if prompt, ok := codexHeartbeatPrompt(strings.TrimSpace(parts[0])); ok {
 				u := mk(0, it.ID, "user", proto.KindText)
 				u.Source = &proto.MessageSource{Kind: proto.SourceScheduledTask}
@@ -462,6 +469,11 @@ func codexItemLines(seq int, ts time.Time, it *codexItem, meta *Meta) []proto.It
 		text := strings.TrimSpace(strings.Join(parts, "\n"))
 		items, paseo := paseoInputWithClip(func(n int, role, kind string) proto.Item { return mk(n, it.ID, role, kind) }, 0, text, meta.codexUserClip)
 		if paseo && (len(images) == 0 || attachImages(items, images)) {
+			for j, img := range inlineImages {
+				im := mk(j+1, it.ID, "user", proto.KindImage)
+				im.Image = img
+				items = append(items, im)
+			}
 			if meta.codexUserID == "" && len(items) > 0 { // it started the turn: its notices woke the agent
 				markWake(items)
 				meta.codexUserID = items[0].ID
@@ -472,18 +484,27 @@ func codexItemLines(seq int, ts time.Time, it *codexItem, meta *Meta) []proto.It
 			return items
 		}
 		text = strings.TrimSpace(text + imagesNote(images))
-		if text == "" {
+		if text == "" && len(inlineImages) == 0 {
 			return nil
 		}
-		u := mk(0, it.ID, "user", proto.KindText)
-		u.Text = meta.codexUserClip(text)
-		if meta.codexUserID == "" {
-			meta.codexUserID = u.ID
+		out := make([]proto.Item, 0, 1+len(inlineImages))
+		if text != "" {
+			u := mk(0, it.ID, "user", proto.KindText)
+			u.Text = meta.codexUserClip(text)
+			if meta.FirstUser == "" {
+				meta.FirstUser = u.Text
+			}
+			out = append(out, u)
 		}
-		if meta.FirstUser == "" {
-			meta.FirstUser = u.Text
+		for _, img := range inlineImages {
+			im := mk(len(out), it.ID, "user", proto.KindImage)
+			im.Image = img
+			out = append(out, im)
 		}
-		return []proto.Item{u}
+		if meta.codexUserID == "" && len(out) > 0 {
+			meta.codexUserID = out[0].ID
+		}
+		return out
 	case "AgentMessage":
 		var b strings.Builder
 		for _, c := range it.Content {
@@ -747,6 +768,45 @@ func imagesNote(images []string) string {
 		return ""
 	}
 	return "\n\n<attached_images>\n" + strings.Join(images, "\n") + "\n</attached_images>"
+}
+
+// codexDataImage extracts an inline base64 image from a Codex UserMessage content block's data URL
+// (e.g. `data:image/jpeg;base64,...`, written when Codex's persisted thread queue snapshots a localImage).
+func codexDataImage(raws ...string) *proto.Image {
+	var raw string
+	for _, s := range raws {
+		if s = strings.TrimSpace(s); s != "" {
+			raw = s
+			break
+		}
+	}
+	if len(raw) < 5 || !strings.EqualFold(raw[:5], "data:") {
+		return nil
+	}
+	header, payload, ok := strings.Cut(raw[5:], ",")
+	if !ok {
+		return nil
+	}
+	parts := strings.Split(header, ";")
+	mime := strings.ToLower(strings.TrimSpace(parts[0]))
+	if !strings.HasPrefix(mime, "image/") {
+		return nil
+	}
+	isBase64 := false
+	for _, p := range parts[1:] {
+		if strings.EqualFold(strings.TrimSpace(p), "base64") {
+			isBase64 = true
+			break
+		}
+	}
+	if !isBase64 {
+		return nil
+	}
+	data := strings.TrimSpace(payload)
+	if data == "" || len(data) > maxImageLen {
+		return nil
+	}
+	return &proto.Image{Mime: mime, Data: data}
 }
 
 // attachImages puts a message's pictures (imagesNote) after the words of the last user text among items: false when

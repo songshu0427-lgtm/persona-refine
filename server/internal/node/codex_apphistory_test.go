@@ -36,6 +36,10 @@ func TestCodexRolloutItemsReadAsARollout(t *testing.T) {
 	if len(user) != 1 || user[0].Role != "user" || !strings.Contains(user[0].Text, "fix the export") || !strings.Contains(user[0].Text, "/tmp/shot.png") {
 		t.Fatalf("user = %+v", user)
 	}
+	userInline := parse("userMessage", `{"type":"userMessage","id":"u2","content":[{"type":"text","text":"check shot","text_elements":[]},{"type":"image","url":"data:image/jpeg;base64,/9j/4AAQ"}]}`)
+	if len(userInline) != 2 || userInline[0].Kind != proto.KindText || userInline[1].Kind != proto.KindImage || userInline[1].Image == nil || userInline[1].Image.Mime != "image/jpeg" || userInline[1].Image.Data != "/9j/4AAQ" {
+		t.Fatalf("userInline = %+v", userInline)
+	}
 	answer := parse("agentMessage", `{"type":"agentMessage","id":"a1","text":"Done: the CSV is UTF-8 now.","phase":"final_answer"}`)
 	if len(answer) != 1 || answer[0].Role != "assistant" || answer[0].Kind != proto.KindText || answer[0].Text != "Done: the CSV is UTF-8 now." {
 		t.Fatalf("answer = %+v", answer)

@@ -216,19 +216,25 @@ func (n *Node) sendOrHoldCodexDesktop(ctx context.Context, src codexSource, m co
 		codexDesktopQueue.note(m.sendID, state, code, deliveredNone)
 		return refusal(code, "The send ended before queue acceptance", nil)
 	}
-	working, mark := n.codexDesktopTurnState(src)
+	working, interrupted, mark := n.codexDesktopTurnState(src)
 	if len(t.held) == 0 {
 		if cli := codexDesktopQueueCLI(src.home); cli != "" {
 			busUp := codexDesktopBusAvailable(src.home)
-			enqueueCtx := context.WithValue(ctx, sendTraceKey{}, m.clientID)
-			reportQueued := working || t.recentlyStarted(mark) || !busUp
-			fallback, err := n.enqueueCodexDesktop(enqueueCtx, cli, src, codexDesktopInput([]codexDesktopMessage{m}), busUp, reportQueued)
-			if !fallback {
-				var re *rpc.Error
-				if err == nil || !errors.As(err, &re) || deliveredOf(re) != deliveredNone {
-					t.startedAt, t.startMark = time.Now(), mark
+			// Codex Desktop's serverQueue marks queued items paused while the thread's last turn
+			// ended in "interrupted" (`turn_aborted`). When the legacy bus is available and the
+			// thread is idle after an interrupt, start the turn directly via thread-follower-start-turn
+			// so it runs immediately and clears the interrupted state instead of sitting paused.
+			if !(busUp && !working && interrupted) {
+				enqueueCtx := context.WithValue(ctx, sendTraceKey{}, m.clientID)
+				reportQueued := working || t.recentlyStarted(mark) || !busUp || interrupted
+				fallback, err := n.enqueueCodexDesktop(enqueueCtx, cli, src, codexDesktopInput([]codexDesktopMessage{m}), busUp, reportQueued)
+				if !fallback {
+					var re *rpc.Error
+					if err == nil || !errors.As(err, &re) || deliveredOf(re) != deliveredNone {
+						t.startedAt, t.startMark = time.Now(), mark
+					}
+					return err
 				}
-				return err
 			}
 		}
 	}
@@ -288,7 +294,7 @@ func (n *Node) deliverHeldCodexDesktop(t *codexDesktopThread) {
 	defer tick.Stop()
 	for range tick.C {
 		t.send.Lock()
-		working, mark := n.codexDesktopTurnState(t.src)
+		working, _, mark := n.codexDesktopTurnState(t.src)
 		if working || t.recentlyStarted(mark) {
 			if time.Now().Before(deadline) {
 				t.send.Unlock()
@@ -347,22 +353,25 @@ func (n *Node) forgetHeldCodexEcho(id codexDesktopSendID) {
 	}
 }
 
-// codexDesktopTurnState: whether the App runs a turn in src's thread now, and a mark that changes whenever the App
+// codexDesktopTurnState: whether the App runs a turn in src's thread now, whether its last turn ended in
+// an interrupt (which pauses Codex Desktop's serverQueue auto-drain), and a mark that changes whenever the App
 // writes to its turns (the rollout's size, or the history database's last turn). Not working when neither can be read.
-func (n *Node) codexDesktopTurnState(src codexSource) (bool, string) {
+func (n *Node) codexDesktopTurnState(src codexSource) (working, interrupted bool, mark string) {
 	if s := withoutGoneRollout(src, nil); s.path != "" {
 		status := n.codexDesktopTurn(s.path)
 		size := int64(-1)
 		if v, ok := codexTurnMarks.Load(s.path); ok {
-			size = v.(codexTurnMark).size
+			tm := v.(codexTurnMark)
+			size = tm.size
+			interrupted = tm.interrupted
 		}
-		return status == proto.StatusWorking, fmt.Sprintf("rollout:%d", size)
+		return status == proto.StatusWorking, interrupted, fmt.Sprintf("rollout:%d", size)
 	}
 	id, status, ok := codexHistoryLastTurn(src)
 	if !ok {
-		return false, ""
+		return false, false, ""
 	}
-	return status == "inProgress", "history:" + id + ":" + status
+	return status == "inProgress", status == "interrupted", "history:" + id + ":" + status
 }
 
 // codexHistoryLastTurn reads the last turn of src's thread in the App's history database (chats whose rollout the App

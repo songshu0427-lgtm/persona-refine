@@ -198,3 +198,72 @@ func TestCodexDesktopNativeQueueDeduplicatesRetryAndFallsBackWhenUnsupported(t *
 		t.Fatalf("fallback context = %v", ctxObj)
 	}
 }
+
+func TestCodexDesktopInterruptedThreadBypassesPausedNativeQueue(t *testing.T) {
+	const threadID = "01a1d2fa-33c7-70a2-bc21-64cc03c79a55"
+	home, bus := startFakeCodexBus(t, threadID)
+	logPath := filepath.Join(t.TempDir(), "rpc.jsonl")
+	cli := writeFakeCodexQueueCLI(t, logPath, "ok")
+
+	oldQueueCLI := codexDesktopQueueCLI
+	oldOpenQueue := openCodexQueueThread
+	codexDesktopQueueCLI = func(h string) string {
+		if h == home {
+			return cli
+		}
+		return ""
+	}
+	openCodexQueueThread = func(_ context.Context, _ string, _ codexSource) error { return nil }
+	t.Cleanup(func() {
+		codexDesktopQueueCLI = oldQueueCLI
+		openCodexQueueThread = oldOpenQueue
+	})
+
+	rollout := filepath.Join(home, "rollout.jsonl")
+	if err := os.WriteFile(rollout, []byte(`{"type":"event_msg","payload":{"type":"task_started"}}`+"\n"+`{"type":"event_msg","payload":{"type":"turn_aborted","reason":"interrupted"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n := &Node{dir: t.TempDir()}
+
+	// Last turn was interrupted: Codex Desktop pauses serverQueue auto-drain, so send directly over the live bus.
+	ctx, queued := withSendQueued(context.WithValue(context.Background(), sendTraceKey{}, "cid-after-stop"))
+	if err := n.sendCodexDesktop(ctx, codexSource{home: home, thread: threadID, path: rollout}, "continue after stop", nil); err != nil {
+		t.Fatalf("post-interrupt sendCodexDesktop: %v", err)
+	}
+	if *queued {
+		t.Fatal("direct post-interrupt bus send should not report queued=true")
+	}
+	p := <-bus.turns
+	req := p["turnStart"].(map[string]any)["request"].(map[string]any)
+	if req["clientUserMessageId"] != "cid-after-stop" || req["turnTrigger"] != "composer" {
+		t.Fatalf("unexpected bus turnStart request: %v", req)
+	}
+	if _, err := os.Stat(logPath); err == nil {
+		raw, _ := os.ReadFile(logPath)
+		t.Fatalf("native queue should not be used while thread is paused after interrupt: %s", raw)
+	}
+
+	// Once a new turn completes normally, subsequent sends return to the native queue.
+	f, err := os.OpenFile(rollout, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"type":"event_msg","payload":{"type":"task_started"}}` + "\n" + `{"type":"event_msg","payload":{"type":"task_complete"}}` + "\n"); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	f.Close()
+	codexDesktopQueue.thread(codexSource{home: home, thread: threadID}).startedAt = (codexDesktopThread{}).startedAt
+
+	ctxNext, queuedNext := withSendQueued(context.WithValue(context.Background(), sendTraceKey{}, "cid-resumed"))
+	if err := n.sendCodexDesktop(ctxNext, codexSource{home: home, thread: threadID, path: rollout}, "back to native queue", nil); err != nil {
+		t.Fatalf("post-complete sendCodexDesktop: %v", err)
+	}
+	if *queuedNext {
+		t.Fatal("idle post-complete native queue send should not report queued=true")
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil || !strings.Contains(string(raw), `"cid-resumed"`) {
+		t.Fatalf("expected native queue send after completion, log=%q err=%v", raw, err)
+	}
+}
