@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -498,5 +499,92 @@ func TestInterruptCodexSendsAnAppChatsStopToTheApp(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("no interrupt reached the App")
+	}
+}
+
+func TestCodexDesktopGlobalStateSQLiteUnreadAndCache(t *testing.T) {
+	sqlite, err := exec.LookPath("sqlite3")
+	if err != nil {
+		t.Skip("sqlite3 not on PATH")
+	}
+	home := t.TempDir()
+	// Frozen legacy JSON has only an ancient unread thread and lacks the live unread thread.
+	legacyJSON := `{
+		"electron-thread-read-state-v1": {"version": 1, "unreadByIdentity": {"acct": {"local:h": ["t-legacy-unread"]}}},
+		"projectless-thread-ids": ["t-legacy-unread"],
+		"local-projects": {"p1": {"name": "Legacy", "rootPaths": ["/work/legacy"]}}
+	}`
+	if err := os.WriteFile(filepath.Join(home, ".codex-global-state.json"), []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(home, ".codex-global-state.sqlite")
+	runSQL := func(sql string) {
+		t.Helper()
+		if out, err := exec.Command(sqlite, dbPath, sql).CombinedOutput(); err != nil {
+			t.Fatalf("sqlite3: %v: %s", err, out)
+		}
+	}
+	runSQL(`
+		PRAGMA journal_mode=WAL;
+		PRAGMA user_version=1;
+		CREATE TABLE settings (scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (scope, key)) WITHOUT ROWID;
+		INSERT INTO settings(scope, key, value) VALUES
+			('global', 'electron-thread-read-state-v1', '{"version":1,"unreadByIdentity":{"acct":{"local:host":["t-live-unread"]}}}'),
+			('global', 'projectless-thread-ids', '["t-live-unread","t-read"]'),
+			('global', 'thread-project-assignments', '{"t-assigned":{"projectKind":"local","projectId":"p2"}}'),
+			('global', 'local-projects', '{"p2":{"name":"LiveProj","rootPaths":["/work/live"]}}'),
+			('global', 'project-order', '["p2"]');
+	`)
+	done := filepath.Join(home, "done.jsonl")
+	if err := os.WriteFile(done, []byte(`{"type":"event_msg","payload":{"type":"task_started"}}`+"\n"+`{"type":"event_msg","payload":{"type":"task_complete"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n := &Node{home: home}
+	place := func(thread string) proto.Session {
+		s := proto.Session{SessionID: thread, Cwd: "/elsewhere", UpdatedAt: time.Now()}
+		n.placeCodexDesktop(&s, codexSource{home: home, thread: thread, path: done}, thread, false)
+		return s
+	}
+	if s := place("t-live-unread"); s.Status != proto.StatusDone {
+		t.Fatalf("t-live-unread status = %s, want done", s.Status)
+	}
+	if s := place("t-legacy-unread"); s.Status != proto.StatusIdle {
+		t.Fatalf("frozen legacy unread leaked through: status = %s, want idle", s.Status)
+	}
+	if s := place("t-read"); s.Status != proto.StatusIdle {
+		t.Fatalf("t-read status = %s, want idle", s.Status)
+	}
+	if s := place("t-assigned"); s.SpaceName != "LiveProj" {
+		t.Fatalf("t-assigned space = %q, want LiveProj", s.SpaceName)
+	}
+
+	// Clearing unread in SQLite invalidates the cache immediately (including when only WAL changes).
+	runSQL(`UPDATE settings SET value = '{"version":1,"unreadByIdentity":{"acct":{"local:host":[]}}}' WHERE scope = 'global' AND key = 'electron-thread-read-state-v1';`)
+	if s := place("t-live-unread"); s.Status != proto.StatusIdle {
+		t.Fatalf("after clearing SQLite unread, status = %s, want idle", s.Status)
+	}
+
+	// Fresh install with only .codex-global-state.sqlite (no legacy JSON) also works.
+	if err := os.Remove(filepath.Join(home, ".codex-global-state.json")); err != nil {
+		t.Fatal(err)
+	}
+	runSQL(`UPDATE settings SET value = '{"version":1,"unreadByIdentity":{"acct":{"local:host":["t-live-unread"]}}}' WHERE scope = 'global' AND key = 'electron-thread-read-state-v1';`)
+	if s := place("t-live-unread"); s.Status != proto.StatusDone {
+		t.Fatalf("sqlite-only home: status = %s, want done", s.Status)
+	}
+}
+
+func TestCodexQueueAppPath(t *testing.T) {
+	cases := []struct {
+		cli  string
+		want string
+	}{
+		{"/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex", "/Applications/ChatGPT.app"},
+		{"/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex", "/Applications/ChatGPT.app"},
+	}
+	for _, tc := range cases {
+		if got := codexQueueApp(tc.cli); got != tc.want {
+			t.Errorf("codexQueueApp(%q) = %q, want %q", tc.cli, got, tc.want)
+		}
 	}
 }

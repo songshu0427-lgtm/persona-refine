@@ -41,6 +41,7 @@ var (
 type codexDesktopMessage struct {
 	text       string
 	paths      []string // the pictures, saved on this computer
+	clientID   string   // stable clientUserMessageId carried across native-queue / held fallback
 	sendID     codexDesktopSendID
 	acceptedAt time.Time
 }
@@ -187,9 +188,19 @@ func markSendQueued(ctx context.Context) {
 	}
 }
 
-// sendOrHoldCodexDesktop starts a turn with m in src's thread, or holds m until the turn running there ends.
+// sendOrHoldCodexDesktop delivers m to src's thread: preferring macOS Codex App's native persisted
+// thread queue (`thread/queue/add`, which lets the App's own turnCoordinator drain idle and busy
+// follow-ups cleanly without legacy follower-bus disruption), falling back to the legacy bus
+// (holding behind a running turn so it is never steered) when the native queue is unavailable.
 func (n *Node) sendOrHoldCodexDesktop(ctx context.Context, src codexSource, m codexDesktopMessage) error {
 	m.sendID, _ = ctx.Value(codexDesktopSendKey{}).(codexDesktopSendID)
+	if m.clientID == "" {
+		if id, _ := ctx.Value(sendTraceKey{}).(string); id != "" {
+			m.clientID = id
+		} else {
+			m.clientID = newUUID()
+		}
+	}
 	t := codexDesktopQueue.thread(src)
 	t.send.Lock()
 	defer t.send.Unlock()
@@ -206,6 +217,21 @@ func (n *Node) sendOrHoldCodexDesktop(ctx context.Context, src codexSource, m co
 		return refusal(code, "The send ended before queue acceptance", nil)
 	}
 	working, mark := n.codexDesktopTurnState(src)
+	if len(t.held) == 0 {
+		if cli := codexDesktopQueueCLI(src.home); cli != "" {
+			busUp := codexDesktopBusAvailable(src.home)
+			enqueueCtx := context.WithValue(ctx, sendTraceKey{}, m.clientID)
+			reportQueued := working || t.recentlyStarted(mark) || !busUp
+			fallback, err := n.enqueueCodexDesktop(enqueueCtx, cli, src, codexDesktopInput([]codexDesktopMessage{m}), busUp, reportQueued)
+			if !fallback {
+				var re *rpc.Error
+				if err == nil || !errors.As(err, &re) || deliveredOf(re) != deliveredNone {
+					t.startedAt, t.startMark = time.Now(), mark
+				}
+				return err
+			}
+		}
+	}
 	if len(t.held) > 0 || working || t.recentlyStarted(mark) {
 		m.acceptedAt = time.Now().UTC()
 		n.echoes.holdDesktop(m.sendID)
@@ -218,7 +244,7 @@ func (n *Node) sendOrHoldCodexDesktop(ctx context.Context, src codexSource, m co
 		markSendQueued(ctx)
 		return nil
 	}
-	return t.start(ctx, n, []codexDesktopMessage{m}, mark)
+	return t.start(context.WithValue(ctx, sendTraceKey{}, m.clientID), n, []codexDesktopMessage{m}, mark)
 }
 
 // recentlyStarted: the node started a turn here a moment ago and the App has written nothing since.
@@ -281,6 +307,9 @@ func (n *Node) deliverHeldCodexDesktop(t *codexDesktopThread) {
 		t.held, t.waiting = nil, false
 		if len(msgs) > 0 {
 			ctx := context.WithValue(context.Background(), codexDesktopDispatchKey{}, func() { n.prepareHeldCodexEcho(msgs) })
+			if msgs[0].clientID != "" {
+				ctx = context.WithValue(ctx, sendTraceKey{}, msgs[0].clientID)
+			}
 			err := t.start(ctx, n, msgs, mark)
 			if err != nil {
 				log.Printf("codex app %s: %d held message(s) not delivered after its turn: %v", t.src.thread, len(msgs), err)

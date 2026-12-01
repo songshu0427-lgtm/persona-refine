@@ -14,13 +14,19 @@ import (
 
 func codexDesktopSocket(home string) string { return filepath.Join(home, "ipc", "ipc.sock") }
 
-// codexDesktopAvailable: the App runs on this machine for that Codex home (its bus socket is there).
-func codexDesktopAvailable(home string) bool {
+// codexDesktopBusAvailable: the App's legacy follower IPC bus socket is present for that Codex home.
+func codexDesktopBusAvailable(home string) bool {
 	if home == "" {
 		return false
 	}
 	st, err := os.Stat(codexDesktopSocket(home))
 	return err == nil && st.Mode()&os.ModeSocket != 0
+}
+
+// codexDesktopAvailable: the App can accept sends on this machine for that Codex home (via its
+// legacy follower IPC bus or macOS native thread queue CLI).
+func codexDesktopAvailable(home string) bool {
+	return codexDesktopBusAvailable(home) || codexDesktopQueueCLI(home) != ""
 }
 
 func dialCodexDesktopBus(ctx context.Context, home string) (net.Conn, error) {

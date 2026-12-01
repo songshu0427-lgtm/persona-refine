@@ -200,6 +200,9 @@ func (n *Node) setCodexDesktopSettings(ctx context.Context, id string, src codex
 	if model == "" && effort == "" {
 		return nil
 	}
+	if !codexDesktopBusAvailable(src.home) {
+		return refusal("codex_read_only", "连不上电脑上的 Codex App", nil)
+	}
 	if model != "" && !proto.ValidModelID(model) {
 		return fmt.Errorf("invalid model %q", model)
 	}

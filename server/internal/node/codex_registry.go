@@ -501,16 +501,23 @@ func (p *codexListPass) stat(path string) (os.FileInfo, error) {
 	return st.info, st.err
 }
 
-func (p *codexListPass) desktopAvailable(home string) bool {
+func (p *codexListPass) desktopBusAvailable(home string) bool {
 	if p == nil {
-		return codexDesktopAvailable(home)
+		return codexDesktopBusAvailable(home)
 	}
 	up, ok := p.desktop[home]
 	if !ok {
-		up = codexDesktopAvailable(home)
+		up = codexDesktopBusAvailable(home)
 		p.desktop[home] = up
 	}
 	return up
+}
+
+func (p *codexListPass) desktopAvailable(home string) bool {
+	if p.desktopBusAvailable(home) {
+		return true
+	}
+	return codexDesktopQueueCLI(home) != ""
 }
 
 // appState is loadCodexAppState with each home's state looked up once per pass.
@@ -704,11 +711,17 @@ func (n *Node) codexSessionsIn(seen map[string]bool, pass *codexListPass) []prot
 		} else if src.path == "" && codexDesktopChatIn(src, pass) {
 			// The App's chat whose rollout is gone: sent to through the App, as one with a rollout.
 			elsewhere = true
+			busUp := pass.desktopBusAvailable(src.home)
 			s.AgentName, s.AgentSurface = "Codex App", transcript.SurfaceDesktop
 			s.Capabilities.Send = true
 			s.ReadOnlyReason = ""
 			n.placeCodexDesktopIn(&s, src, src.thread, false, pass)
-			n.codexDesktopEffortRow(&s, src, m) // codex_desktop_effort.go
+			if !busUp {
+				s.Capabilities.Interrupt = false
+			}
+			if busUp {
+				n.codexDesktopEffortRow(&s, src, m) // codex_desktop_effort.go
+			}
 		} else if o := codexThreadOrigin(src); o.desktop { // a subagent whose rollout is gone too: its database row (#8191)
 			switch {
 			case o.parent != "":
@@ -718,11 +731,17 @@ func (n *Node) codexSessionsIn(seen map[string]bool, pass *codexListPass) []prot
 			case codexDesktopChatIn(src, pass):
 				// The Codex App on this machine runs it (codex_desktop.go): sendable while the App has the thread loaded.
 				elsewhere = true
+				busUp := pass.desktopBusAvailable(src.home)
 				s.AgentName, s.AgentSurface = "Codex App", transcript.SurfaceDesktop
 				s.Capabilities.Send = true
 				s.ReadOnlyReason = ""
 				n.placeCodexDesktopIn(&s, src, src.thread, false, pass)
-				n.codexDesktopEffortRow(&s, src, m)
+				if !busUp {
+					s.Capabilities.Interrupt = false
+				}
+				if busUp {
+					n.codexDesktopEffortRow(&s, src, m)
+				}
 			}
 		} else if o.cli {
 			s.AgentName, s.AgentSurface = "Codex CLI", transcript.SurfaceCLI

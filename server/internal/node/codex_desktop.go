@@ -139,13 +139,21 @@ func (c *codexDesktop) request(method string, params any, target string) (codexD
 
 // sendCodexDesktop runs a turn in a thread the Codex App has loaded.
 func (n *Node) sendCodexDesktop(ctx context.Context, src codexSource, text string, images []proto.Image) error {
+	if !codexDesktopAvailable(src.home) {
+		return refusal("codex_read_only", "连不上电脑上的 Codex App", nil)
+	}
 	paths, err := n.saveImages(images)
 	if err != nil {
 		return refusal("bad_image", err.Error(), nil)
 	}
-	// While the App runs a turn in the thread the message waits here and goes in once, as a turn of its own, when the
-	// turn ends (codex_desktop_queue.go): a start-turn into a running turn is steered into it and then run again.
-	return n.sendOrHoldCodexDesktop(ctx, src, codexDesktopMessage{text: text, paths: paths})
+	clientID, _ := ctx.Value(sendTraceKey{}).(string)
+	if clientID == "" {
+		clientID = newUUID()
+		ctx = context.WithValue(ctx, sendTraceKey{}, clientID)
+	}
+	// Serialize both native-queue and legacy-bus delivery per thread (codex_desktop_queue.go), and while the App runs a
+	// turn on the legacy bus hold the message until the turn ends so it is never steered into the running turn.
+	return n.sendOrHoldCodexDesktop(ctx, src, codexDesktopMessage{text: text, paths: paths, clientID: clientID})
 }
 
 // startCodexDesktopTurn asks the window owning src's thread to run a turn with input, as the App's own composer does.
@@ -154,6 +162,13 @@ func (n *Node) startCodexDesktopTurn(ctx context.Context, src codexSource, input
 	defer cancel()
 	c, err := dialCodexDesktop(ctx, src.home)
 	if err != nil {
+		// The App may have restarted between the routing decision and delivery of a held message.
+		if missingCodexDesktopBus(err) {
+			if cli := codexDesktopQueueCLI(src.home); cli != "" {
+				_, qerr := n.enqueueCodexDesktop(ctx, cli, src, input, false, true)
+				return qerr
+			}
+		}
 		return refusal("codex_read_only", "连不上电脑上的 Codex App："+err.Error(), nil)
 	}
 	defer c.close()
@@ -161,11 +176,23 @@ func (n *Node) startCodexDesktopTurn(ctx context.Context, src codexSource, input
 	if err != nil {
 		return err
 	}
+	clientID, _ := ctx.Value(sendTraceKey{}).(string)
+	if clientID == "" {
+		clientID = newUUID()
+	}
 	turn := map[string]any{
 		"conversationId": src.thread,
 		"turnStart": map[string]any{
-			"request": map[string]any{"threadId": src.thread, "clientUserMessageId": newUUID(), "input": input},
-			"context": map[string]any{},
+			"request": map[string]any{
+				"threadId":            src.thread,
+				"clientUserMessageId": clientID,
+				"turnTrigger":         "composer",
+				"input":               input,
+			},
+			"context": map[string]any{
+				"inheritThreadSettings":         true,
+				"useAppServerPermissionDefault": true,
+			},
 		},
 	}
 	if dispatch, ok := ctx.Value(codexDesktopDispatchKey{}).(func()); ok {
@@ -208,8 +235,9 @@ func (n *Node) interruptCodexDesktop(ctx context.Context, src codexSource) error
 // A process holding the rollout open only ever said "unknown", which the phone folds away with the quiet ones.
 const codexDesktopRecent = 72 * time.Hour
 
-// codexAppState is what the App keeps in <CODEX_HOME>/.codex-global-state.json about its sidebar: the unread threads,
-// its projects and which thread belongs to which. Read again when the file changes.
+// codexAppState is what the App keeps in <CODEX_HOME>/.codex-global-state.sqlite (and legacy
+// .codex-global-state.json) about its sidebar: the unread threads, its projects and which thread belongs to which.
+// Read again when any backing file (including SQLite WAL) changes.
 type codexAppState struct {
 	unread      map[string]bool
 	projectless map[string]bool
@@ -230,47 +258,65 @@ type codexAppProject struct {
 }
 
 type codexAppStateCache struct {
-	mtime   time.Time
-	size    int64
-	dbStamp string // the state database's stamp when its projects were merged (readCodexAppProjects, #6388)
-	state   *codexAppState
+	stateStamp string // .codex-global-state.json + .codex-global-state.sqlite (+ -wal)
+	dbStamp    string // the state database's stamp when its projects were merged (readCodexAppProjects, #6388)
+	state      *codexAppState
+}
+
+type codexGlobalStateRaw struct {
+	ReadState struct {
+		UnreadByIdentity map[string]map[string][]string `json:"unreadByIdentity"`
+	} `json:"electron-thread-read-state-v1"`
+	Projectless []string `json:"projectless-thread-ids"`
+	Assignments map[string]struct {
+		ProjectID string `json:"projectId"`
+	} `json:"thread-project-assignments"`
+	Projects map[string]codexAppProject `json:"local-projects"`
+	Order    []string                   `json:"project-order"`
 }
 
 var codexAppStates sync.Map // home → codexAppStateCache
 
 func loadCodexAppState(home string) *codexAppState {
-	p := filepath.Join(home, ".codex-global-state.json")
-	st, err := os.Stat(p)
-	if err != nil {
+	jsonPath := filepath.Join(home, ".codex-global-state.json")
+	sqlitePath := filepath.Join(home, ".codex-global-state.sqlite")
+	jsonStamp := fileStamp(jsonPath)
+	sqliteStamp := fileStamp(sqlitePath)
+	if jsonStamp == "-;" && sqliteStamp == "-;" {
 		return nil
 	}
+	stateStamp := jsonStamp + sqliteStamp + fileStamp(sqlitePath+"-wal")
 	dbStamp := ""
 	if db := codexAppDBPath(home); db != "" {
 		dbStamp = fileStamp(db) + fileStamp(db+"-wal")
 	}
+	var cached *codexAppState
 	if v, ok := codexAppStates.Load(home); ok {
 		c := v.(codexAppStateCache)
-		if c.mtime.Equal(st.ModTime()) && c.size == st.Size() && c.dbStamp == dbStamp {
+		if c.stateStamp == stateStamp && c.dbStamp == dbStamp {
 			return c.state
 		}
+		cached = c.state
 	}
-	b, err := os.ReadFile(p)
-	if err != nil {
-		return nil
+	var raw codexGlobalStateRaw
+	haveJSON := false
+	if jsonStamp != "-;" {
+		if b, err := os.ReadFile(jsonPath); err == nil && json.Unmarshal(b, &raw) == nil {
+			haveJSON = true
+		}
 	}
-	var raw struct {
-		ReadState struct {
-			UnreadByIdentity map[string]map[string][]string `json:"unreadByIdentity"`
-		} `json:"electron-thread-read-state-v1"`
-		Projectless []string `json:"projectless-thread-ids"`
-		Assignments map[string]struct {
-			ProjectID string `json:"projectId"`
-		} `json:"thread-project-assignments"`
-		Projects map[string]codexAppProject `json:"local-projects"`
-		Order    []string                   `json:"project-order"`
+	haveSQLite := false
+	sqliteErr := false
+	if sqliteStamp != "-;" {
+		ok, err := readCodexGlobalStateSQLite(sqlitePath, &raw)
+		if err != nil {
+			sqliteErr = true
+		} else {
+			haveSQLite = ok
+		}
 	}
-	if json.Unmarshal(b, &raw) != nil {
-		return nil
+	if !haveJSON && !haveSQLite {
+		return cached
 	}
 	s := &codexAppState{unread: map[string]bool{}, projectless: map[string]bool{}, assigned: map[string]string{}, projects: raw.Projects, order: raw.Order}
 	for _, hosts := range raw.ReadState.UnreadByIdentity {
@@ -301,7 +347,7 @@ func loadCodexAppState(home string) *codexAppState {
 		add(id)
 	}
 	// The migrated App keeps its projects in the state database, not in local-projects (#6388): merge them, with the
-	// json's own projects winning an id both have.
+	// global state's own projects winning an id both have.
 	for id, p := range readCodexAppProjects(home) {
 		if s.projects == nil {
 			s.projects = map[string]codexAppProject{}
@@ -312,8 +358,70 @@ func loadCodexAppState(home string) *codexAppState {
 	}
 	slices.Sort(s.sidebar)
 	s.sidebar = slices.Compact(s.sidebar)
-	codexAppStates.Store(home, codexAppStateCache{mtime: st.ModTime(), size: st.Size(), dbStamp: dbStamp, state: s})
+	// Avoid caching stale legacy JSON under the new stamp if SQLite transiently failed to read.
+	if !sqliteErr {
+		codexAppStates.Store(home, codexAppStateCache{stateStamp: stateStamp, dbStamp: dbStamp, state: s})
+	}
 	return s
+}
+
+// readCodexGlobalStateSQLite overlays global sidebar settings migrated into <CODEX_HOME>/.codex-global-state.sqlite
+// onto raw. Each present key replaces the corresponding legacy JSON field wholesale so frozen legacy unread IDs do not
+// shadow live SQLite read state.
+func readCodexGlobalStateSQLite(db string, raw *codexGlobalStateRaw) (bool, error) {
+	var rows []struct {
+		Key   string `json:"key"`
+		Value string `json:"value"`
+	}
+	const q = `SELECT key, value FROM settings WHERE scope = 'global' AND key IN (` +
+		`'electron-thread-read-state-v1', 'projectless-thread-ids', 'thread-project-assignments', 'local-projects', 'project-order')`
+	if err := querySQLite(context.Background(), db, q, &rows); err != nil {
+		return false, err
+	}
+	if len(rows) == 0 {
+		return false, nil
+	}
+	applied := false
+	for _, r := range rows {
+		val := []byte(r.Value)
+		switch r.Key {
+		case "electron-thread-read-state-v1":
+			var rs struct {
+				UnreadByIdentity map[string]map[string][]string `json:"unreadByIdentity"`
+			}
+			if json.Unmarshal(val, &rs) == nil {
+				raw.ReadState = rs
+				applied = true
+			}
+		case "projectless-thread-ids":
+			var ids []string
+			if json.Unmarshal(val, &ids) == nil {
+				raw.Projectless = ids
+				applied = true
+			}
+		case "thread-project-assignments":
+			var assigned map[string]struct {
+				ProjectID string `json:"projectId"`
+			}
+			if json.Unmarshal(val, &assigned) == nil {
+				raw.Assignments = assigned
+				applied = true
+			}
+		case "local-projects":
+			var projects map[string]codexAppProject
+			if json.Unmarshal(val, &projects) == nil {
+				raw.Projects = projects
+				applied = true
+			}
+		case "project-order":
+			var order []string
+			if json.Unmarshal(val, &order) == nil {
+				raw.Order = order
+				applied = true
+			}
+		}
+	}
+	return applied, nil
 }
 
 // project: the App project a thread is listed under — the one it was put in, else the one whose root holds its cwd.
@@ -438,7 +546,7 @@ func (n *Node) placeCodexDesktopIn(s *proto.Session, src codexSource, group stri
 	if s.Status == proto.StatusDone && (subagent || app == nil || !app.unread[src.thread]) {
 		s.Status = proto.StatusIdle // looked at in the App
 	}
-	if s.Status == proto.StatusWorking && !subagent && s.Capabilities != nil {
+	if s.Status == proto.StatusWorking && !subagent && s.Capabilities != nil && s.Capabilities.Send {
 		// Stopped from the phone as with the App's stop button (interruptCodexDesktop); a subagent stops with its chat.
 		s.Capabilities.Interrupt = true
 	}
@@ -566,7 +674,8 @@ var codexTurnMarks sync.Map
 // subagents), the Codex CLI "codex-tui" / "cli", `codex exec` and the SDKs over it "codex_exec" / "codex_sdk_*" with
 // source "exec" (their subagents keep the originator). Only the App's threads go through its IPC bus.
 type codexOrigin struct {
-	desktop bool
+	desktop  bool
+	userChat bool // a desktop UI thread explicitly classified as user-created
 	// persona: a chat Persona started in the App (originator codexAppClient, codexapp_new.go), which the App lists
 	// without a record in its state; desktop too, so its subagents are the App's as well.
 	persona bool
@@ -624,6 +733,7 @@ func readCodexOrigin(path string) codexOrigin {
 		source = "" // an object: a subagent
 	}
 	o.exec = source == "exec" || m.Payload.Originator == "codex_exec" || strings.HasPrefix(m.Payload.Originator, "codex_sdk")
+	o.userChat = o.desktop && source == "vscode" && m.Payload.ThreadSource == "user"
 	var spawned string
 	spawned, o.guardian, o.sub = codexSourceObject(m.Payload.Source)
 	o.parent = firstNonEmpty(m.Payload.Parent, spawned)
@@ -679,7 +789,7 @@ func codexDesktopChatIn(src codexSource, pass *codexListPass) bool {
 		return ok && !t.origin().sub
 	}
 	o := readCodexOrigin(src.path)
-	return o.desktop && o.parent == "" && (o.persona || pass.appState(src.home).listed(src.thread))
+	return o.desktop && !o.sub && !o.exec && (o.persona || o.userChat || pass.appState(src.home).listed(src.thread))
 }
 
 // loadedOwner is the App window that owns the thread, the App asked to open it when none does: it loads a thread it is

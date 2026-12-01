@@ -70,9 +70,13 @@ var (
 		if runtime.GOOS != "darwin" {
 			return ""
 		}
-		p := "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
-		if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Mode().Perm()&0111 != 0 {
-			return p
+		for _, p := range []string{
+			"/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+			"/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+		} {
+			if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Mode().Perm()&0111 != 0 {
+				return p
+			}
 		}
 		return ""
 	}
@@ -125,6 +129,9 @@ func (n *Node) newCodexAppChat(ctx context.Context, p runtimeStartParams, nameHi
 		return nil, errors.New("在 Codex App 里新开对话需要第一条消息，这次没有发送。")
 	}
 	model, effort := strings.TrimSpace(p.Model), strings.TrimSpace(p.Effort)
+	if (model != "" || effort != "") && !codexDesktopBusAvailable(home) {
+		return nil, refusal("codex_read_only", "电脑上的 Codex App 当前不支持在手机上设置模型或思考强度，这次没有发送。", nil)
+	}
 	if model != "" && !proto.ValidModelID(model) {
 		return nil, fmt.Errorf("invalid model %q", model)
 	}
@@ -247,6 +254,16 @@ type codexStdio struct {
 	next  int
 }
 
+type codexAppServerError struct {
+	Method  string
+	Code    int
+	Message string
+}
+
+func (e *codexAppServerError) Error() string {
+	return fmt.Sprintf("%s: %s", e.Method, e.Message)
+}
+
 func startCodexStdio(ctx context.Context, cli, home, dir string) (*codexStdio, error) {
 	cmd := exec.CommandContext(ctx, cli, "app-server")
 	cmd.Dir = dir
@@ -263,7 +280,11 @@ func startCodexStdio(ctx context.Context, cli, home, dir string) (*codexStdio, e
 		return nil, err
 	}
 	s := &codexStdio{cmd: cmd, in: in, lines: bufio.NewReaderSize(out, 1<<20)}
-	if err := s.call(ctx, "initialize", map[string]any{"clientInfo": map[string]any{"name": codexAppClient, "title": "Persona", "version": "1"}}, nil); err != nil {
+	initParams := map[string]any{
+		"clientInfo":   map[string]any{"name": codexAppClient, "title": "Persona", "version": "1"},
+		"capabilities": map[string]any{"experimentalApi": true},
+	}
+	if err := s.call(ctx, "initialize", initParams, nil); err != nil {
 		s.close()
 		return nil, err
 	}
@@ -299,6 +320,7 @@ func (s *codexStdio) call(_ context.Context, method string, params, into any) er
 			ID     *int            `json:"id"`
 			Result json.RawMessage `json:"result"`
 			Error  *struct {
+				Code    int    `json:"code"`
 				Message string `json:"message"`
 			} `json:"error"`
 		}
@@ -306,7 +328,7 @@ func (s *codexStdio) call(_ context.Context, method string, params, into any) er
 			continue // a notification, or another's
 		}
 		if m.Error != nil {
-			return fmt.Errorf("%s: %s", method, m.Error.Message)
+			return &codexAppServerError{Method: method, Code: m.Error.Code, Message: m.Error.Message}
 		}
 		if into == nil {
 			return nil
