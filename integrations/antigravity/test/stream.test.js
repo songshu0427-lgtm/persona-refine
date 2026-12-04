@@ -228,3 +228,53 @@ test('owned ACP turns publish the user prompt, working state and live tool steps
   assert.equal(finalPage.items[0].client_msg_id, 'msg-1')
   assert.equal(finalPage.items.at(-1).text, 'Inspection complete.')
 })
+
+test('large watched transcripts emit empty reload markers on history rewrite instead of full history', { timeout: 20_000 }, async (t) => {
+  const { node, directory, update, promptCount } = await fixture(t)
+  const historySteps = Array.from({ length: 44 }, (_, i) => (i % 2 === 0 ? userStep(i, `Prompt ${i}.`) : replyStep(i, `Reply ${i}.`)))
+  transcripts(directory, historySteps, historySteps)
+  update({ sessionUpdate: 'tool_call', toolCallId: 'seed', title: 'Read' })
+  await until('initial history pushed', () => node.last('session.items')?.to_seq === 44)
+
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Follow up.', client_msg_id: 'msg-big', assistant: true })
+  await promptCount(1)
+  await until('live rewrite emits empty reload marker', () => {
+    const batch = node.last('session.items')
+    return batch?.history?.includes(':live:') && batch.to_seq === 45
+  })
+  const liveBatch = node.last('session.items')
+  assert.deepEqual(liveBatch.items, [])
+  assert.equal(liveBatch.from_seq, 45)
+
+  update({ sessionUpdate: 'tool_call', toolCallId: 'tool-big-1', name: 'run_command', rawInput: { CommandLine: 'pwd' } })
+  await until('live tool call bumps rewrite marker without dumping history', () => {
+    const batch = node.last('session.items')
+    return batch?.history?.includes(':live:') && batch.to_seq === 46
+  })
+  assert.deepEqual(node.last('session.items').items, [])
+  assert.equal(node.last('session.items').from_seq, 46)
+
+  const beforeProgress = node.all('session.items').length
+  update({ sessionUpdate: 'tool_call_update', toolCallId: 'tool-big-1', status: 'in_progress' })
+  await new Promise((resolve) => setTimeout(resolve, 120))
+  assert.equal(node.all('session.items').length, beforeProgress)
+
+  const tail = await node.peer.call('session.items', { session_id: SESSION, limit: 2 })
+  assert.equal(tail.history, node.last('session.items').history)
+  assert.equal(tail.items[0].client_msg_id, 'msg-big')
+  assert.equal(tail.items[1].tool_name, 'Bash')
+
+  const exported = [...historySteps, userStep(44, 'Follow up.'), replyStep(45, 'Done.')]
+  transcripts(directory, exported, exported)
+  update({ end: true })
+  await until('exported rewrite emits empty reload marker', () => {
+    const batch = node.last('session.items')
+    return batch && !batch.history?.includes(':live:') && !batch.history?.includes(':settled:') && batch.to_seq === 46
+  })
+  assert.deepEqual(node.last('session.items').items, [])
+  assert.equal(node.last('session.items').from_seq, 46)
+
+  const finalTail = await node.peer.call('session.items', { session_id: SESSION, limit: 2 })
+  assert.equal(finalTail.items[0].client_msg_id, 'msg-big')
+  assert.equal(finalTail.items[1].text, 'Done.')
+})

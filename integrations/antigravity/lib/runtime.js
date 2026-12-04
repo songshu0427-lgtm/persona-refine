@@ -54,6 +54,7 @@ export function createAgyRuntime(options = {}) {
   const unexportedTurns = new Map() // agyId -> { baseMaxIndex, seq, steps, hasReply, expiresAt } settled turns awaiting native transcript export
   const exportPolls = new Map() // agyId -> interval watching for a settled turn's native transcript flush
   const sentMsgIds = new Map() // `${agyId}:${stepIndex}` -> { text, clientMsgId }
+  let sentMsgVersion = 0
   let nextTurnSeq = 1
   const createdAt = new Map() // owned sessions remain discoverable before their first transcript export
   const completedTurns = new Set() // owned ACP turns that ended before a native transcript was available
@@ -323,7 +324,7 @@ export function createAgyRuntime(options = {}) {
             turn.thoughtTimer = setTimeout(() => {
               turn.thoughtTimer = undefined
               if (promptTurns.get(pid) === turn) syncTranscriptAppend(rawId)
-            }, 150)
+            }, 1000)
             turn.thoughtTimer.unref?.()
           }
         }
@@ -365,6 +366,7 @@ export function createAgyRuntime(options = {}) {
       }
       case 'tool_call_update': {
         const turn = promptTurns.get(pid)
+        let changed = !turn
         if (turn && upd.toolCallId) {
           const existing = turn.liveTools.find((t) => t.id === upd.toolCallId)
           if (existing && ['completed', 'failed'].includes(upd.status)) {
@@ -374,9 +376,10 @@ export function createAgyRuntime(options = {}) {
               ? upd.content.map((b) => (b?.type === 'content' ? b.content?.text || '' : b?.text || '')).filter(Boolean).join('\n')
               : typeof upd.rawOutput === 'string' ? upd.rawOutput : ''
             turn.liveRev++
+            changed = true
           }
         }
-        syncTranscriptAppend(rawId)
+        if (changed) syncTranscriptAppend(rawId)
         break
       }
       default:
@@ -525,6 +528,7 @@ export function createAgyRuntime(options = {}) {
       brainDir: bDir,
       full,
       clientMsgIdFor: clientMsgIdFor(rawId),
+      clientMsgKey: String(sentMsgVersion),
       userImage: cliUserImage(bDir),
       userImageKey: 'cli-v1',
     })
@@ -797,16 +801,22 @@ export function createAgyRuntime(options = {}) {
     const prevSeq = lastPushedSeq.get(pid) ?? 0
     const rewritten = lastPushedHistory.has(pid) && lastPushedHistory.get(pid) !== history
     if (rewritten || toSeq > prevSeq) {
-      const { items: allItems } = mapSteps(rawId, steps, false)
-      const deltaItems = rewritten ? allItems : allItems.filter((it) => it.seq > prevSeq)
+      let deltaItems = []
+      let fromSeq = prevSeq
+      if (rewritten) {
+        const mapped = toSeq > 0 && steps.length > 40 ? null : mapSteps(rawId, steps, false).items
+        if (mapped && (toSeq === 0 || mapped.length <= 40)) {
+          deltaItems = mapped
+          fromSeq = 0
+        } else {
+          fromSeq = toSeq
+        }
+      } else {
+        deltaItems = mapSteps(rawId, steps, false).items.filter((it) => it.seq > prevSeq)
+      }
       lastPushedSeq.set(pid, toSeq)
       lastPushedHistory.set(pid, history)
-      rt.append(pid, {
-        items: deltaItems,
-        fromSeq: rewritten ? 0 : prevSeq,
-        toSeq,
-        history,
-      })
+      rt.append(pid, { items: deltaItems, fromSeq, toSeq, history })
       rt.sessionsChanged()
     }
   }
@@ -1176,6 +1186,7 @@ export function createAgyRuntime(options = {}) {
     turn.startedIso = new Date().toISOString()
     if (turn.clientMsgId && (turn.userText || turn.userImages?.length)) {
       sentMsgIds.set(`${rawId}:${baseMax + 1}`, { text: turn.userText, clientMsgId: turn.clientMsgId })
+      sentMsgVersion++
       while (sentMsgIds.size > 512) sentMsgIds.delete(sentMsgIds.keys().next().value)
     }
     promptFailures.delete(rawId)
@@ -1449,6 +1460,7 @@ export function createAgyRuntime(options = {}) {
       clearExportPoll(rawId)
       unexportedTurns.delete(rawId)
       for (const k of sentMsgIds.keys()) if (k.startsWith(`${rawId}:`)) sentMsgIds.delete(k)
+      sentMsgVersion++
       lastPushedHistory.set(pid, before.history)
       lastPushedSeq.set(pid, stepsToItems(before.steps).toSeq)
       await acp.nativeRequest('RevertToCascadeStep', { cascadeId: rawId, stepIndex: target.index - 1,
