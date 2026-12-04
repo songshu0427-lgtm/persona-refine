@@ -343,6 +343,7 @@ async function lookUpTaskAgents() {
   const listed = new Set(state.sessionSummaries.map(runtimeIdentity));
   const missing = [...openTaskAgents()].filter((id) => !taskRowsAsked.has(id) && !listed.has(id) && !(id in state.taskRows)
     && !(state.sessions[JSON.parse(id)[0]] ?? []).some((s) => runtimeIdentity(s) === id));
+  const found: Session[] = [];
   for (const id of missing.slice(0, 20)) {
     taskRowsAsked.add(id);
     const [mid, sid] = JSON.parse(id) as [string, string];
@@ -350,11 +351,12 @@ async function lookUpTaskAgents() {
     try {
       const page = await api<{ sessions?: Session[] }>(`/sessions?${params}`);
       const row = page?.sessions?.[0];
-      if (row && runtimeIdentity(row) === id) keepTaskRows([row]);
+      if (row && runtimeIdentity(row) === id) found.push(row);
     } catch {
       taskRowsAsked.delete(id); // asked again with the next todos or connection
     }
   }
+  if (found.length) keepTaskRows(found);
 }
 
 const cardRowsAsked = new Set<string>();
@@ -367,6 +369,7 @@ async function lookUpCardSessions() {
   cardRowsFor = state.interactions;
   const missing = new Set(state.interactions.filter((ix) => ix.session_id && !getSession(ix.machine_id, ix.session_id))
     .map((ix) => runtimeIdentity({ machine_id: ix.machine_id, session_id: ix.session_id } as Session)));
+  let changed = false;
   for (const id of [...missing].filter((x) => !cardRowsAsked.has(x)).slice(0, 20)) {
     cardRowsAsked.add(id);
     const [mid, sid] = JSON.parse(id) as [string, string];
@@ -376,12 +379,13 @@ async function lookUpCardSessions() {
       const row = page?.sessions?.[0];
       if (row && runtimeIdentity(row) === id) {
         rememberSessionRow(row);
-        notify(); // what reads getSession for the card (can it be answered) reads it again
+        changed = true;
       }
     } catch {
       cardRowsAsked.delete(id); // asked again with the next change of the cards or connection
     }
   }
+  if (changed) notify(); // single re-render for what reads getSession on the pending cards
 }
 
 /** A clicked filtered row may not belong to the unfiltered first page. Keep a small hint until exact lookup finishes. */
@@ -881,6 +885,17 @@ export function checkSocket() {
   }
 }
 
+let sessionsListDirtyHidden = false;
+function invalidateSessionLists(revision?: unknown) {
+  if (!runtimeSessions.holds(revision)) runtimeSessions.invalidate();
+  if (supportsPagedAgents(state.features)) {
+    const agentsList = runtimeAgents.getSnapshot();
+    if ((agentsList.loaded || agentsList.loading || agentsList.error !== null) && !runtimeAgents.holds(revision)) {
+      runtimeAgents.invalidate();
+    }
+  }
+}
+
 /** Called when the tab returns to the foreground (visibilitychange / bfcache pageshow). */
 export function onPageVisible() {
   if (stopped) return;
@@ -897,6 +912,10 @@ export function onPageVisible() {
   if (ws.readyState !== WebSocket.OPEN || now - lastMessage > VISIBLE_QUIET_MS) {
     connect();
     return;
+  }
+  if (sessionsListDirtyHidden) {
+    sessionsListDirtyHidden = false;
+    invalidateSessionLists();
   }
   if (hubHas(state.features, APP_PING_FEATURE) && now - lastPing >= VISIBLE_PING_MIN_MS) {
     lastPing = now;
@@ -996,6 +1015,7 @@ function onMessage(msg: Record<string, unknown>) {
       resendSeen();
       // resumed: the hub replays every broadcast missed since the cursor, nothing needs refetching
       if (!isResumed(msg)) {
+        sessionsListDirtyHidden = false;
         void followDirections(); // the direction tree again: a `directions` may have been missed while away
         void refresh();
         void refreshAgentSessions();
@@ -1024,12 +1044,14 @@ function onMessage(msg: Record<string, unknown>) {
       set({ machines: stableMachines(state.machines, (msg.machines as Machine[] | null) ?? []) });
       break;
     case "sessions_list":
-      // A hint is not a checkpoint. Even resumed connections must check the HTTP epoch.
-      runtimeSessions.invalidate();
-      if (supportsPagedAgents(state.features)) {
-        const agentsList = runtimeAgents.getSnapshot();
-        if (agentsList.loaded || agentsList.loading || agentsList.error !== null) runtimeAgents.invalidate();
+      // A hint is not a checkpoint. Even resumed connections must check the HTTP epoch when visible.
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        if (!runtimeSessions.holds(msg.revision) || (supportsPagedAgents(state.features) && !runtimeAgents.holds(msg.revision))) {
+          sessionsListDirtyHidden = true;
+        }
+        break;
       }
+      invalidateSessionLists(msg.revision);
       break;
     case "sessions": {
       const mid = msg.machine_id as string;
@@ -1833,6 +1855,7 @@ export function reset() {
   cardRowsAsked.clear();
   cardRowsFor = null;
   listedFull.clear();
+  sessionsListDirtyHidden = false;
   runtimeSessions.reset();
   runtimeAgents.reset();
   clearMemoryPages();

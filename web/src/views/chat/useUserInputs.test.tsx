@@ -84,4 +84,17 @@ describe("independent user-input metadata", () => {
     act(() => root.render(<Probe />)); destroy = () => act(() => root.unmount());
     expect(pending).toHaveLength(0);
   });
+
+  it("ignores synthetic live/settled history suffix churn on the same base history", async () => {
+    const host = document.createElement("div"); const root = createRoot(host);
+    const reload = vi.fn();
+    function Probe({ history }: { history: string }) { useUserInputs("example", "synthetic", history, "last", true, reload); return null; }
+    act(() => root.render(<Probe history="agy:s:full" />)); destroy = () => act(() => root.unmount());
+    expect(pending).toHaveLength(1);
+    await act(async () => pending[0].resolve(answer("agy:s:full:live:1:2")));
+    expect(reload).not.toHaveBeenCalled();
+    act(() => root.render(<Probe history="agy:s:full:live:1:3" />));
+    act(() => root.render(<Probe history="agy:s:full:settled:1" />));
+    expect(pending).toHaveLength(1);
+  });
 });

@@ -220,6 +220,37 @@ describe("main conversation first-screen cache", () => {
     expect(shown.items).toEqual([]);
   });
 
+  it("refreshes live/settled history transitions in place without blanking items or losing earlier pages", async () => {
+    render();
+    await answer({ items: [item("q2", 10, "Q2", "user"), item("a2", 11, "A2")], history: "agy:s:full", has_more: true });
+    act(() => { void shown.loadEarlier(); });
+    await answer({ items: [item("q1", 1, "Q1", "user"), item("a1", 2, "A1")], history: "agy:s:full", has_more: false });
+    expect(ids()).toEqual(["q1", "a1", "q2", "a2"]);
+    expect(shown.hasMore).toBe(false);
+
+    // Live rewrite with empty reload marker must keep visible items mounted and never flash loading=true.
+    push({ items: [], from_seq: 12, to_seq: 12, history: "agy:s:full:live:1:0" });
+    expect(ids()).toEqual(["q1", "a1", "q2", "a2"]);
+    expect(shown.loading).toBe(false);
+    expect(calls).toHaveLength(1);
+
+    // A second live tick while the first soft reload is in flight coalesces to one trailing read.
+    push({ items: [], from_seq: 13, to_seq: 13, history: "agy:s:full:live:1:1" });
+    push({ items: [], from_seq: 13, to_seq: 13, history: "agy:s:full:live:1:2" });
+    expect(calls).toHaveLength(1);
+
+    await answer({ items: [item("q2", 10, "Q2", "user"), item("a2", 11, "A2"), item("live-1", 12, "Thinking")], history: "agy:s:full:live:1:1", has_more: true, to_seq: 12 });
+    expect(ids()).toEqual(["q1", "a1", "q2", "a2", "live-1"]);
+    expect(shown.hasMore).toBe(false);
+    expect(calls).toHaveLength(1); // single coalesced trailing read
+
+    await answer({ items: [item("q2", 10, "Q2", "user"), item("a2", 11, "A2"), item("final", 13, "Done")], history: "agy:s:full", has_more: true, to_seq: 13 });
+    expect(ids()).toEqual(["q1", "a1", "q2", "a2", "final"]);
+    expect(shown.history).toBe("agy:s:full");
+    expect(shown.hasMore).toBe(false);
+    expect(calls).toHaveLength(0);
+  });
+
   it("drops an older page that resolves after a rewrite push but before effect cleanup", async () => {
     render();
     await answer({ items: saved().items, history: "v1", has_more: true });

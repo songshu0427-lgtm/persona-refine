@@ -98,11 +98,17 @@ function createFullCache(owner: string, agentsOnly: boolean) {
       if (valid() && consumers && dirty && retry === undefined) void read(urgent);
     }
   };
+  const isHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
   const off = ["sessions_list", "session", "sessions", "sessions_delta", "hello"].map((event) => onHubEvent(event, (msg) => {
     // A hint for the revision this copy already holds (the one on connect, a burst's repeat) needs no read.
     if (event === "sessions_list" && complete.holds(msg?.revision)) return;
+    if (event !== "hello" && isHidden()) { dirty = true; return; }
     void read(event === "hello");
   }));
+  const onVisible = () => {
+    if (!isHidden() && valid() && consumers && dirty && !pending && retry === undefined) void read(urgent);
+  };
+  if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisible);
   const dispose = () => {
     if (stopped) return;
     stopped = true;
@@ -110,6 +116,7 @@ function createFullCache(owner: string, agentsOnly: boolean) {
     clearTimeout(retry);
     clearTimeout(trailing);
     clearTimeout(expiry);
+    if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisible);
     off.forEach((unsubscribe) => unsubscribe());
     fullCache = undefined;
     fullSnapshot = { ...EMPTY_FULL_LIST, epoch: fullSnapshot.epoch + 1 };

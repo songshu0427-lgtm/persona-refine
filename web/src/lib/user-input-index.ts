@@ -6,6 +6,15 @@ import type { Item } from "./types";
 export interface UserInputPosition { id: string; seq: number }
 export interface UserInputIndex { total: number; inputs: UserInputPosition[]; history: string }
 
+const LIVE_HISTORY_SUFFIX = /:(?:live|settled)(?::.*)?$/;
+/** Underlying exported history id without synthetic live/settled turn suffixes. */
+export function baseHistoryOf(h: string | undefined): string {
+  return h ? h.replace(LIVE_HISTORY_SUFFIX, "") : "";
+}
+export function isLiveHistoryTransition(prev: string, next: string): boolean {
+  return Boolean(prev && next && prev !== next && baseHistoryOf(prev) === baseHistoryOf(next));
+}
+
 /** This temporary count/position contract is deliberately smaller than #2071; migrate to that API when it ships. */
 export function validUserInputIndex(value: unknown): value is UserInputIndex {
   if (!value || typeof value !== "object") return false;

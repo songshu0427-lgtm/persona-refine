@@ -215,6 +215,11 @@ export class SessionList<T> {
    *  fast and local-first). A hint read at once whenever a read was out kept a busy fleet's list reading back to back:
    *  `loading` never cleared, so Load more stayed hidden and a queued page never ran. A grouped list's section also
    *  passes over hints naming none of its rows (lib/section-list.ts, #9176). */
+  /** The revision this list's delta checkpoint already covers; a repeated hint carrying it needs no read. */
+  holds(revision: unknown): boolean {
+    return typeof revision === "string" && revision !== "" && revision === this.checkpoint;
+  }
+
   invalidate(): void {
     if (this.invalidationQueued) return;
     this.invalidationQueued = true;

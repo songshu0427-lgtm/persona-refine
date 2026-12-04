@@ -13,6 +13,9 @@ import { createTextThrottle, type TextThrottle } from "../../ui/stream/throttle"
 import { unlandedLive } from "../../lib/live-text";
 import { clearLive } from "../../lib/live";
 import { assistantStream, assistantStreamText, type DeltaIdentity } from "../../lib/assistant-stream";
+import { baseHistoryOf, isLiveHistoryTransition as isLiveTransition } from "../../lib/user-input-index";
+
+export { baseHistoryOf };
 
 const PAGE = "turns=2&fold_work=1&lazy_images=1";
 /** How often a page checks whether it is behind (a pure comparison; nothing is asked unless it is, lib/stale-page.ts). */
@@ -134,7 +137,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
   // fold asked for before that is dropped when it lands, so it never merges into the conversation shown by then.
   const generation = useRef(0);
   const earlierInFlight = useRef<EarlierRead | null>(null);
-  const rewrite = useRef<() => void>(() => {}); // the effect's cache invalidation, shared with older-page reads below
+  const rewrite = useRef<(next?: string) => void>(() => {}); // the effect's rewrite handler, shared with older-page reads below
   // The back-off after a failed older page: when loadEarlier may ask again, and how long the last wait was.
   const earlierRetryAt = useRef(0);
   const earlierWait = useRef(0);
@@ -300,7 +303,59 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       snapshot.current = null;
       setNonce((x) => x + 1);
     };
-    rewrite.current = rewritten;
+    let softInFlight = false;
+    let softAgain = false;
+    // Live/settled transitions share the same exported base history: refresh the tail in place
+    // so visible items and streaming text stay mounted without flashing a blank loading spinner.
+    const softReload = () => {
+      if (dead) return;
+      if (softInFlight) {
+        softAgain = true;
+        return;
+      }
+      softInFlight = true;
+      void (async () => {
+        try {
+          do {
+            softAgain = false;
+            disownReads();
+            const p = await api<ItemsPage>(`${sessionPath(mid, sid)}/items?${PAGE}`, { signal: ctl.signal });
+            if (dead) return;
+            if (p.history && history.current && p.history !== history.current && !isLiveTransition(history.current, p.history)) {
+              rewritten();
+              return;
+            }
+            const batch = p.items ?? [];
+            const oldest = batch[0]?.seq ?? Infinity;
+            const olderKept = batch.length > 0 && itemsRef.current.some((it) => it.seq < oldest);
+            setItems((have) => {
+              if (!batch.length) return [];
+              const older = withoutFolded(have.filter((it) => it.seq < oldest), batch);
+              return mergeItems(older, batch);
+            });
+            latest = batch;
+            latestMore = Boolean(p.has_more);
+            updateHasMore(olderKept ? hasMoreRef.current : latestMore);
+            if (p.history) history.current = p.history;
+            covered.current = p.to_seq ?? Math.max(0, ...batch.map((i) => i.seq));
+            lastArrival = Date.now();
+            setError("");
+            cancelSave();
+            save();
+            showLive(batch);
+          } while (softAgain && !dead);
+        } catch (e) {
+          if (dead || isAbort(e)) return;
+        } finally {
+          softInFlight = false;
+        }
+      })();
+    };
+    const handleHistoryChange = (next?: string, current = history.current) => {
+      if (next && isLiveTransition(current, next)) softReload();
+      else rewritten();
+    };
+    rewrite.current = handleHistoryChange;
 
     // The live text against the newest items, after they changed (`batch`) or a delta came: the assistant's ends at
     // its reply's item; an agent's shows what of its message the latest one does not hold (lib/live-text.ts).
@@ -339,7 +394,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
         const p = await api<ItemsPage>(`${sessionPath(mid, sid)}/items?after_seq=${covered.current}&lazy_images=1`, { signal: ctl.signal });
         if (dead) return fresh;
         if (p.history && history.current && p.history !== history.current) {
-          rewritten(); // the file was rewritten: start over
+          handleHistoryChange(p.history); // live suffix refreshes in place; real rewrite starts over
           return fresh;
         }
         const got = p.items ?? [];
@@ -396,7 +451,11 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
     const onItems = (e: ItemsEvent) => {
       if (dead) return;
       if (e.history && history.current && e.history !== history.current) {
-        rewritten(); // the file was rewritten: start over
+        if (!ready && isLiveTransition(history.current, e.history)) {
+          pendingHistory = e.history;
+          return;
+        }
+        handleHistoryChange(e.history); // live suffix refreshes in place; real rewrite starts over
         return;
       }
       if (e.history) history.current = e.history;
@@ -460,9 +519,14 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       try {
         const p = await api<ItemsPage>(`${sessionPath(mid, sid)}/items?${PAGE}`, { signal: ctl.signal });
         if (dead) return;
+        let needsLiveRefresh = false;
         if (pendingHistory && p.history && pendingHistory !== p.history) {
-          rewritten(); // a push already belongs to a newer transcript than this response
-          return;
+          if (isLiveTransition(p.history, pendingHistory)) {
+            needsLiveRefresh = true;
+          } else {
+            rewritten(); // a push already belongs to a newer transcript than this response
+            return;
+          }
         }
         const batch = p.items ?? [];
         const replace = !batch.length || skipsCached(batch) || Boolean(p.history && history.current && p.history !== history.current);
@@ -477,6 +541,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
         save();
         showLive(batch);
         covered.current = Math.max(covered.current, p.to_seq ?? Math.max(0, ...batch.map((i) => i.seq)));
+        if (needsLiveRefresh) softReload();
       } catch (e) {
         if (dead) return;
         if (e instanceof ApiError && e.code === "conversation_deleted") { markConversationDeleted(mid, sid); return; }
@@ -541,7 +606,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
         const p = await api<ItemsPage>(`${sessionPath(mid, sid)}/items?${PAGE}&before_seq=${first.seq}`, { signal });
         if (!current()) return;
         if (p.history && history.current && p.history !== history.current) {
-          rewrite.current();
+          rewrite.current(p.history);
           return;
         }
         apply(p.items ?? []);

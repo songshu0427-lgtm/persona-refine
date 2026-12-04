@@ -138,6 +138,7 @@ import { FALLBACK_UNAVAILABLE, recoveryExhausted } from "../../lib/model-fallbac
 import { BASE } from "../../lib/base";
 import { usageLimitLabel } from "../../lib/usage-limit";
 import { displayLines, getFeedState, loadedFrom, loadFeed, loadToday, sendRouted, startOfDay, useFeed, type DisplayLine, type FeedItem } from "../../lib/feed";
+import { useInbox } from "../../lib/inbox";
 import { CardConversation } from "../../ui/AssistantCard";
 import { SessionMark, sessionMarkName } from "../../ui/AgentMark";
 import { sessionAgentName } from "../../lib/agent-kind";
@@ -1265,6 +1266,11 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
   const send = useCallback((out: Outgoing) => sendNow.current(out), []);
   // The assistant's tasks (docs/assistant/unified-entry.md): the conversation's feed, and the main one's "Today" card.
   const taskFeed = useFeed((s) => (assistant ? (s.feeds[sid] ?? NO_FEED) : NO_FEED));
+  const inboxLoaded = useInbox((s) => s.loaded, false);
+  const hasInboxFeed = useMemo(
+    () => Boolean(assistant && taskFeed.some((it) => it.kind === "inbox_suggestion" || it.kind === "message" || it.kind === "routed")),
+    [assistant, taskFeed],
+  );
   useEffect(() => {
     if (!assistant) return;
     void loadFeed(sid);
@@ -2268,8 +2274,9 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
                 lists a row for each that closes the tray onto its card. */}
             {voiceState !== "live" && <AssistantActionBar key={sid} conversation={sid} ownAsks={interactions} />}
             {voiceState !== "live" && <RouteChip conversation={sid} />}
-            {/* items handed to this conversation that are still open: "Wrap up" asks it for the final write-back (#5932) */}
-            {voiceState !== "live" && isMain && <Suspense fallback={null}><LazyWrapUpChips conversation={sid} /></Suspense>}
+            {/* items handed to this conversation that are still open: "Wrap up" asks it for the final write-back (#5932).
+                Avoid mounting the chunk (and triggering a full GET /inbox) when Inbox is hidden and this chat has no inbox handoff. */}
+            {voiceState !== "live" && isMain && (inboxLoaded || hasInboxFeed) && <Suspense fallback={null}><LazyWrapUpChips conversation={sid} /></Suspense>}
           </>
         )}
         {pendingCards}

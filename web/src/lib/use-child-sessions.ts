@@ -115,9 +115,25 @@ export function useChildSessions(mid: string, sid: string, hasChildren: boolean,
     if (!list) return;
     void list.setFilters({ machine_id: mid, parent_session_id: parent }).catch(() => {});
     // the hub's hint for any change of the list: a read of what changed since (`since`), only for these rows
-    const off = onHubEvent("sessions_list", () => list.invalidate());
+    let dirtyHidden = false;
+    const off = onHubEvent("sessions_list", (msg) => {
+      if (list.holds(msg?.revision)) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        dirtyHidden = true;
+        return;
+      }
+      list.invalidate();
+    });
+    const onVisible = () => {
+      if (dirtyHidden && document.visibilityState === "visible") {
+        dirtyHidden = false;
+        list.invalidate();
+      }
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisible);
     return () => {
       off();
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisible);
       list.reset();
     };
   }, [list, mid, parent]);

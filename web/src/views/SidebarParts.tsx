@@ -79,13 +79,19 @@ export function useNavPages() {
   const assistant = useStore((s) => s.assistant);
   const todos = useScopedTodos();
   const todosSupported = useStore((s) => s.todosSupported);
+  const sidebarPrefs = useSidebarPrefs();
+  const inboxVisible = !sidebarPrefs.hidden.includes("inbox");
+  const todosVisible = todosSupported !== false && !sidebarPrefs.hidden.includes("todos");
   // The To-dos page's open count (#3156): not shelved, not finished; quiet tasks (#1731) are told about in the main
-  // conversation, not counted here.
+  // conversation, not counted here. Skip triage work when To-dos is hidden under More.
   const agentSessions = useAgentSessions();
   const [restored] = useRestoredTodos();
-  const uncompletedTodosCount = useMemo(() => triageTodos(todos, makeSessionLookup(agentSessions), Date.now(), restored, { quiet: false }).open, [todos, agentSessions, restored]);
+  const uncompletedTodosCount = useMemo(
+    () => (todosVisible ? triageTodos(todos, makeSessionLookup(agentSessions), Date.now(), restored, { quiet: false }).open : 0),
+    [todosVisible, todos, agentSessions, restored],
+  );
   const counts = useScopedCounts();
-  const inbox = useInboxBadge();
+  const inbox = useInboxBadge(inboxVisible);
   const larkSwitch = useLarkHome();
   const lark = useLarkOn();
   // "Messages" needs the hub to read Feishu (feature `lark`) as well as this browser's switch
@@ -122,7 +128,7 @@ export function useNavPages() {
 
   // as arranged in Settings › General › Sidebar pages: the list, and the pages that wait under More (docs/web/web.md "The sidebar's pages")
   // and in their groups (#9071): `pages` is every group's in order, for the rail, the drawer and ⌘K
-  const { sections, more } = arrangeSections(all, useSidebarPrefs());
+  const { sections, more } = arrangeSections(all, sidebarPrefs);
   const pages = sections.flatMap((s) => s.pages);
   // the start page this load opened on, if it is not there after all, gives way to the main chat (lib/start-page.ts)
   useStartPageCheck((k) => all.some((p) => p.k === k), extensionPages, board !== null);

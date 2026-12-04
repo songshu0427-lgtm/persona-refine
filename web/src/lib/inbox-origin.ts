@@ -105,8 +105,9 @@ export function inboxOriginForSession(mid: string, sid: string, input: InboxOrig
 export function useInboxOrigin(mid: string, sid: string, session: Session | undefined): InboxOrigin | undefined {
   const sessions = useStore((state) => state.sessions);
   const assistant = useStore((state) => state.assistant);
-  const items = useInbox((state) => state.items);
-  const history = useInbox((state) => state.history);
+  // Read passively so opening an ordinary Agent chat does not eagerly download the full /inbox feed when Inbox is hidden.
+  const items = useInbox((state) => state.items, false);
+  const history = useInbox((state) => state.history, false);
   return useMemo(() => inboxOriginForSession(mid, sid, { session, sessions, assistant, items, history }),
     [mid, sid, session, sessions, assistant, items, history]);
 }

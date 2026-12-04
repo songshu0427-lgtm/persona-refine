@@ -1665,8 +1665,10 @@ const subscribe = (l: () => void) => {
   };
 };
 
-export function useInbox<T>(select: (s: InboxState) => T): T {
-  useEffect(start, []);
+export function useInbox<T>(select: (s: InboxState) => T, active = true): T {
+  useEffect(() => {
+    if (active) start();
+  }, [active]);
   const last = useRef<{ v: T } | null>(null);
   const read = () => {
     const v = select(state);
@@ -1678,11 +1680,11 @@ export function useInbox<T>(select: (s: InboxState) => T): T {
   return useSyncExternalStore(subscribe, read, read);
 }
 
-/** How many unread open items the inbox has (the sidebar's badge). */
-export function useInboxBadge(): number {
+/** How many unread open items the inbox has (the sidebar's badge). Pass `active = false` when Inbox is hidden under More. */
+export function useInboxBadge(active = true): number {
   // the current assistant's, with several (docs/assistant/managers.md "Clients")
   const scope = useScope();
-  return useInbox((s) => badgeCount(scoped(s.items, scope)));
+  return useInbox((s) => badgeCount(scoped(s.items, scope)), active);
 }
 
 /** Tests only: back to an empty, unstarted list. */

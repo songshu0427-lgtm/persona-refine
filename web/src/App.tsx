@@ -33,10 +33,8 @@ import { t } from "./i18n";
 import { Button, Collapse, cx, EASE, IconButton, Loading, Spinner, Toasts } from "./ui/atoms";
 import { focusables, trapTabIn } from "./ui/overlay";
 import { Empty } from "./views/session/files/parts";
-import { AgentsPage } from "./views/AgentsPage";
 import { ChatView } from "./views/chat/ChatView";
 import { preloadCloseoutEvidence } from "./views/chat/CloseoutCard";
-import { Home } from "./views/Home";
 import { PersonaAssistant } from "./views/PersonaAssistant";
 import { NewWorktreeHost } from "./views/NewWorktreeHost";
 import { CloseAgentHost } from "./views/CloseAgentHost";
@@ -55,18 +53,19 @@ import { SIDEBAR_LABEL, useShortcuts } from "./lib/use-shortcuts";
 import { Sidebar, SidebarRail } from "./views/Sidebar";
 import { SidebarResize } from "./views/SidebarResize";
 import { SidePanel } from "./views/SidePanel";
-import { ExtensionNavPage } from "./views/extensions/ExtensionSlots";
 import { useExtensionPlace } from "./lib/extension-slots";
 import { AttentionSignals } from "./lib/attention-signals";
 import { clearDesktopIsland, DesktopIslandSignals } from "./lib/desktop-island";
 import { openStartPage } from "./lib/start-page";
 
 // The pages a first screen doesn't need load when they are opened (#1996), or as a link to their route is reached
-// (lib/lazy-page.ts); "Chat", Persona and "Overview" stay in the main bundle (the extensions' page too: the sidebar already has
-// ExtensionSlots for its icons).
+// (lib/lazy-page.ts); only "Chat" and Persona stay in the main bundle.
 // The sign-in page is only for a browser that isn't signed in yet (#4603): every load after that would carry it on the
 // first screen for nothing. Its chunk (and its words, the login namespace) loads when it is drawn.
 const Login = lazyPage(() => import("./views/Login").then((m) => m.Login));
+const Home = lazyPage(() => import("./views/Home").then((m) => m.Home), { routes: ["home"] });
+const AgentsPage = lazyPage(() => import("./views/AgentsPage").then((m) => m.AgentsPage), { routes: ["agent-list"] });
+const ExtensionNavPage = lazyPage(() => import("./views/extensions/ExtensionSlots").then((m) => m.ExtensionNavPage), { routes: ["extension"] });
 const AgentsView = lazyPage(() => import("./views/agents/AgentsView").then((m) => m.AgentsView), { routes: ["agents"] });
 const AgentArchives = lazyPage(() => import("./views/agents/AgentArchives").then((m) => m.AgentArchives), { routes: ["agent-archives"] });
 const CompareRuns = lazyPage(() => import("./views/CompareRuns").then((m) => m.CompareRuns), { routes: ["compare"] });
