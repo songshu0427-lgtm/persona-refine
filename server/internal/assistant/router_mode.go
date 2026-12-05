@@ -47,6 +47,22 @@ var routerExcludedTools = map[string]bool{
 	"concern_report":            true,
 	"direction_name":            true,
 	"leader_progress":           true,
+	"view_show":                 true,
+	"view_update":               true,
+	"view_get":                  true,
+	"list_places":               true,
+	"save_place":                true,
+	"repositories_list":         true,
+	"repository_get":            true,
+	"repository_add":            true,
+	"inbox_suggest":             true,
+	"inbox_draft":               true,
+	"inbox_folders":             true,
+	"inbox_move":                true,
+}
+
+func isKBTool(name string) bool {
+	return strings.HasPrefix(name, "kb_")
 }
 
 type routerWatch struct {
@@ -77,25 +93,39 @@ func (s *Service) routerMode() bool {
 	return v == "1" || v == "true" || v == "yes" || v == "on"
 }
 
-func routerFilterTools(tools []proto.Tool) []proto.Tool {
+func routerFilterTools(tools []proto.Tool, kbOn bool) []proto.Tool {
 	out := make([]proto.Tool, 0, len(tools))
 	for _, t := range tools {
-		if !routerExcludedTools[t.Name] {
-			out = append(out, t)
+		if routerExcludedTools[t.Name] {
+			continue
 		}
+		if !kbOn && isKBTool(t.Name) {
+			continue
+		}
+		out = append(out, t)
 	}
 	return out
 }
 
-// routerSnapshot strips agent-task, plan-card, task-review, approval, and inbox-following sections from the live
-// snapshot while keeping personal OpenTodos, machines, live agents, chats, calendar, and reminders.
+// routerSnapshot strips agent-task, plan-card, task-review, approval, inbox-following, calendar, connector chat,
+// iPhone, KB, routine/followup, and full open-todo index noise from the live snapshot while keeping OpenTodosTotal
+// count (fetch details via todo_list on demand), machines, and live agents.
 func routerSnapshot(snap prompts.Snapshot) prompts.Snapshot {
 	snap.Tasks = nil
+	snap.OpenTodos = nil
 	snap.Plans, snap.PlansTotal = nil, 0
 	snap.Asked = nil
 	snap.Unaccepted, snap.UnacceptedTotal = nil, 0
 	snap.Approvals = nil
 	snap.FollowingEnabled, snap.Following, snap.FollowingTotal = false, nil, 0
+	snap.Chats = nil
+	snap.Calendar = nil
+	snap.NoPhone = true
+	snap.NoSchedule = true
+	snap.KB = ""
+	snap.Followups, snap.FollowupsTotal = nil, 0
+	snap.Routines, snap.RoutinesTotal = nil, 0
+	snap.Missed, snap.MissedTotal = nil, 0
 	return snap
 }
 

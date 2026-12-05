@@ -3,6 +3,8 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -34,12 +36,12 @@ func TestRouterModeToolsPromptAndSupervisionDisabled(t *testing.T) {
 	for _, tl := range tools {
 		have[tl.Name] = true
 	}
-	for _, want := range []string{"agents_list", "agent_read", "agent_send", "agent_start", "agent_interrupt", "todo_list", "todo_create", "todo_complete", "ask_user", "notify_user", "schedule_followup", "kb_search"} {
+	for _, want := range []string{"agents_list", "agent_read", "agent_send", "agent_start", "agent_interrupt", "todo_list", "todo_create", "todo_complete", "inbox_post", "ask_user", "notify_user", "schedule_followup", "schedule_routine"} {
 		if !have[want] {
 			t.Fatalf("router mode missing essential tool %q", want)
 		}
 	}
-	for _, forbidden := range []string{"task_plan", "task_review", "task_scope", "agent_supervise", "supervision_finish", "concern_report", "direction_name", "leader_progress"} {
+	for _, forbidden := range []string{"task_plan", "task_review", "task_scope", "agent_supervise", "supervision_finish", "concern_report", "direction_name", "leader_progress", "view_show", "list_places", "repositories_list", "inbox_draft", "kb_search", "kb_get"} {
 		if have[forbidden] {
 			t.Fatalf("router mode exposed excluded tool %q", forbidden)
 		}
@@ -53,16 +55,18 @@ func TestRouterModeToolsPromptAndSupervisionDisabled(t *testing.T) {
 		}
 	}
 
-	// 3. Compact Router prompt (< 5 KB) replaces monolithic CLAUDE.md and omits task_plan/task_review workflows.
+	// 3. Compact Router prompt (< 5 KB) replaces monolithic CLAUDE.md and omits task_plan/task_review and disabled kb/phone/mail lines.
 	md := s.claudeMD(ctx, "server", false)
 	if len(md) > 5000 {
 		t.Fatalf("router prompt too large: %d bytes", len(md))
 	}
-	if !strings.Contains(md, "Persona Router") || !strings.Contains(md, "agent_send") {
-		t.Fatalf("router prompt missing core identity/dispatch rules: %q", md)
+	if !strings.Contains(md, "Persona Router") || !strings.Contains(md, "agent_send") || !strings.Contains(md, "定时任务默认静默") {
+		t.Fatalf("router prompt missing core identity/dispatch/silent rules: %q", md)
 	}
-	if strings.Contains(md, "task_plan") || strings.Contains(md, "task_review") {
-		t.Fatalf("router prompt still mentions task_plan or task_review")
+	for _, unwanted := range []string{"task_plan", "task_review", "kb_search", "phone_*", "mail_*"} {
+		if strings.Contains(md, unwanted) {
+			t.Fatalf("router prompt still mentions %q", unwanted)
+		}
 	}
 
 	// 4. Supervision policy and background supervisor are disabled.
@@ -79,7 +83,10 @@ func TestRouterModeToolsPromptAndSupervisionDisabled(t *testing.T) {
 }
 
 func TestRouterSnapshotStripsTodosPlansAndApprovals(t *testing.T) {
+	now := time.Date(2026, 12, 5, 16, 0, 0, 0, time.UTC)
 	in := prompts.Snapshot{
+		Now:              now,
+		Zone:             "UTC",
 		Machines:         []prompts.SnapshotMachine{{ID: "mac-local", Name: "Mac", Online: true}},
 		Working:          []prompts.SnapshotAgent{{Label: "Desktop Chat", Machine: "Mac", Session: "agy-1"}},
 		Tasks:            []prompts.SnapshotTask{{ID: "t1", Title: "Old task"}},
@@ -95,16 +102,67 @@ func TestRouterSnapshotStripsTodosPlansAndApprovals(t *testing.T) {
 		FollowingEnabled: true,
 		Following:        []prompts.SnapshotFollowing{{Title: "Inbox item"}},
 		FollowingTotal:   1,
+		Chats:            &prompts.SnapshotChats{AtMe: []prompts.SnapshotChat{{Name: "Team", Unread: 3}}},
+		Calendar:         &prompts.SnapshotCalendar{Events: []prompts.SnapshotEvent{{Start: now.Add(time.Hour), End: now.Add(2 * time.Hour), Title: "Standup"}}},
+		Followups:        []prompts.SnapshotFollowup{{At: now.Add(time.Hour), Label: "Ping"}},
+		FollowupsTotal:   1,
+		Routines:         []prompts.SnapshotRoutine{{Label: "Morning", Rule: "0 9 * * *"}},
+		RoutinesTotal:    1,
+		Missed:           []prompts.SnapshotMiss{{At: now.Add(-time.Hour), Label: "Scan"}},
+		MissedTotal:      1,
+		KB:               "some kb summary",
 	}
 	out := routerSnapshot(in)
-	if len(out.Machines) != 1 || len(out.Working) != 1 || len(out.OpenTodos) != 1 || out.OpenTodosTotal != 5 || !out.OpenTodosLoaded {
-		t.Fatalf("routerSnapshot dropped live machines/agents or personal todos: %+v", out)
+	if len(out.Machines) != 1 || len(out.Working) != 1 || out.OpenTodosTotal != 5 || !out.OpenTodosLoaded {
+		t.Fatalf("routerSnapshot dropped live machines/agents or personal todo count: %+v", out)
 	}
-	if len(out.Tasks) != 0 ||
+	if len(out.OpenTodos) != 0 || len(out.Tasks) != 0 ||
 		len(out.Plans) != 0 || out.PlansTotal != 0 || len(out.Asked) != 0 ||
 		len(out.Unaccepted) != 0 || out.UnacceptedTotal != 0 || len(out.Approvals) != 0 ||
-		out.FollowingEnabled || len(out.Following) != 0 || out.FollowingTotal != 0 {
-		t.Fatalf("routerSnapshot retained task/plan/review state: %+v", out)
+		out.FollowingEnabled || len(out.Following) != 0 || out.FollowingTotal != 0 ||
+		out.Chats != nil || out.Calendar != nil || !out.NoPhone || !out.NoSchedule ||
+		out.KB != "" || len(out.Followups) != 0 || out.FollowupsTotal != 0 ||
+		len(out.Routines) != 0 || out.RoutinesTotal != 0 || len(out.Missed) != 0 || out.MissedTotal != 0 {
+		t.Fatalf("routerSnapshot retained legacy snapshot baggage: %+v", out)
+	}
+	rendered := prompts.RenderSnapshot(out)
+	if !strings.Contains(rendered, "开放待办：共 5 件") {
+		t.Fatalf("rendered router snapshot missing open todo count:\n%s", rendered)
+	}
+	for _, unwanted := range []string{"开放待办索引", "飞书日历", "飞书未读", "iPhone", "已安排的跟进", "每天的定时任务", "没成功的定时任务", "知识库"} {
+		if strings.Contains(rendered, unwanted) {
+			t.Fatalf("rendered router snapshot still contains %q:\n%s", unwanted, rendered)
+		}
+	}
+}
+
+func TestRouterModeTodayRouteReturnsNilItem(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newQuietService(t)
+	enableRouterModeForTest(t, s)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/conversations/conv1/today", nil)
+	rec := httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /today status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Item json.RawMessage `json:"item"`
+		New  bool            `json:"new"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if string(resp.Item) != "null" || resp.New {
+		t.Fatalf("POST /today = %s, want item=null new=false", rec.Body.String())
+	}
+	items, err := s.feedItems(ctx, "conv1", time.Time{})
+	if err != nil {
+		t.Fatalf("feedItems: %v", err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("feedItems created %d item(s) in router mode, want 0", len(items))
 	}
 }
 

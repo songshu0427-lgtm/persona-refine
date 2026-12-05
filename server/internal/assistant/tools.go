@@ -45,10 +45,13 @@ var toolNames = []string{"ask_user", "notify_user", "supervision_finish", "sched
 func (s *Service) Tools(ctx context.Context) []proto.Tool {
 	tools := toolsNamed(toolNames)
 	if s.routerMode() {
-		tools = routerFilterTools(tools)
+		tools = routerFilterTools(tools, s.kbOn(ctx))
 	}
 	if s.urgentOn(ctx) {
 		tools = append(tools, toolsNamed([]string{"urgent_call"})...)
+	}
+	if s.routerMode() && !s.kbOn(ctx) {
+		return tools
 	}
 	return append(tools, s.knowledgeFolderTools(ctx)...)
 }

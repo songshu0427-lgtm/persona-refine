@@ -30,9 +30,10 @@ type AssistantClaudeMD struct {
 	Machines     []AssistantMachine
 	Notes        string // Settings › Assistant › About me, trimmed
 	ExtraDirs    []string
-	StateDir     string
-	KnowledgeDir string
-	OnHub        bool
+	StateDir         string
+	KnowledgeDir     string
+	KnowledgeEnabled bool
+	OnHub            bool
 	// LarkCLI: hub.json configures lark-cli (docs/plans/plan-lark-cli.md), on the assistant's PATH.
 	LarkCLI bool
 	// Language is the language the user reads, by its own name ("English", or Japanese written in Japanese); "" is Chinese, as before i18n.
@@ -325,6 +326,7 @@ type Snapshot struct {
 	Workflows       []SnapshotWorkflow // background workflow runs still running, newest first
 	PhoneOnline     bool
 	NoPhone         bool               // leaves the iPhone line out: the background supervisor's (assistant/context.go backgroundSnapshot)
+	NoSchedule      bool               // leaves the follow-up/routine schedule lines out (assistant/router_mode.go routerSnapshot)
 	Apps            []SnapshotApp      // one per kind of device, the user's own before a simulator
 	KB              string             // RenderKBDigest, "" leaves it out
 	Chats           *SnapshotChats     // nil: Feishu did not answer in time

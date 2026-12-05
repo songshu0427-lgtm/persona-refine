@@ -278,14 +278,16 @@ func (s *Service) takeSnapshot(done chan struct{}) {
 	snap := prompts.Snapshot{Now: now, Zone: loc.String(), PhoneOnline: phone, Apps: snapshotApps(apps)}
 	var wg sync.WaitGroup
 	var connectors time.Duration
-	wg.Add(1)
-	go func() { // one ask for both sections: each connector builds its chats and meetings in one answer
-		defer wg.Done()
-		t := time.Now()
-		live := s.connectorSnapshots(ctx)
-		snap.Chats, snap.Calendar = snapshotChats(live), snapshotCalendar(live, now)
-		connectors = time.Since(t)
-	}()
+	if !s.routerMode() {
+		wg.Add(1)
+		go func() { // one ask for both sections: each connector builds its chats and meetings in one answer
+			defer wg.Done()
+			t := time.Now()
+			live := s.connectorSnapshots(ctx)
+			snap.Chats, snap.Calendar = snapshotChats(live), snapshotCalendar(live, now)
+			connectors = time.Since(t)
+		}()
+	}
 	for _, m := range devices {
 		snap.Machines = append(snap.Machines, prompts.SnapshotMachine{Name: m.Name, ID: m.ID, Online: m.Online})
 	}

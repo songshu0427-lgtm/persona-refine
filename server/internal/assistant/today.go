@@ -296,6 +296,10 @@ func (s *Service) todayRoutes() {
 			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot change conversations"))
 			return
 		}
+		if s.routerMode() {
+			apierr.WriteJSON(w, map[string]any{"item": nil, "new": false})
+			return
+		}
 		it, made, err := s.ensureToday(r.Context(), r.PathValue("id"))
 		if err != nil {
 			apierr.Write(w, http.StatusServiceUnavailable, err)
