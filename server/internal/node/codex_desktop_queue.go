@@ -2,11 +2,14 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"os/exec"
+	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -52,13 +55,16 @@ type codexDesktopSendKey struct{}
 // These receipts describe input delivery, not model execution. No message content or raw transport errors are
 // exposed. They survive link reconnections in this process, but are deliberately not restored as a pending queue.
 type codexDesktopSendState struct {
-	ClientMsgID string    `json:"client_msg_id"`
-	State       string    `json:"state"`
-	At          time.Time `json:"at"`
-	Code        string    `json:"code,omitempty"`
-	Delivered   string    `json:"delivered,omitempty"`
-	EchoLine    string    `json:"echo_line,omitempty"`
-	echo        *echoRecord
+	ClientMsgID    string    `json:"client_msg_id"`
+	State          string    `json:"state"`
+	At             time.Time `json:"at"`
+	Code           string    `json:"code,omitempty"`
+	Delivered      string    `json:"delivered,omitempty"`
+	EchoLine       string    `json:"echo_line,omitempty"`
+	echo           *echoRecord
+	nativeHome     string
+	nativeThread   string
+	nativeClientID string
 }
 
 type codexDesktopQueueSnapshot struct {
@@ -80,6 +86,76 @@ func (q *codexDesktopThreads) note(id codexDesktopSendID, state, code, delivered
 	}
 	q.states[id] = codexDesktopSendState{ClientMsgID: id.message, State: state, At: time.Now().UTC(), Code: code, Delivered: delivered, echo: q.states[id].echo}
 	q.pruneStates(id.session)
+}
+
+// noteNativeQueued records a receipt for a message accepted into Codex Desktop's
+// native persisted queue (queue_*.sqlite via thread/queue/add) so /info polls
+// observe State="queued" while pending instead of treating the missing receipt
+// as codex_queue_unknown.
+func (q *codexDesktopThreads) noteNativeQueued(id codexDesktopSendID, src codexSource, clientID string) {
+	if id.session == "" || id.message == "" {
+		return
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.states == nil {
+		q.states = make(map[codexDesktopSendID]codexDesktopSendState)
+	}
+	if _, known := q.states[id]; known {
+		return
+	}
+	q.states[id] = codexDesktopSendState{
+		ClientMsgID:    id.message,
+		State:          "queued",
+		At:             time.Now().UTC(),
+		nativeHome:     src.home,
+		nativeThread:   src.thread,
+		nativeClientID: clientID,
+	}
+	q.pruneStates(id.session)
+}
+
+func codexQueueDBPath(home string) string {
+	paths, _ := filepath.Glob(filepath.Join(home, "queue_*.sqlite"))
+	best, bestN := "", -1
+	for _, p := range paths {
+		n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(filepath.Base(p), "queue_"), ".sqlite"))
+		if err == nil && n > bestN {
+			best, bestN = p, n
+		}
+	}
+	return best
+}
+
+// codexNativeQueueHasClient checks whether clientID is still pending in Codex
+// Desktop's persisted queue_*.sqlite for thread. ok=false means the DB could
+// not be read right now (transient I/O or missing sqlite3).
+var codexNativeQueueHasClient = func(home, thread, clientID string) (present, ok bool) {
+	if home == "" || !validID(thread) || clientID == "" {
+		return false, false
+	}
+	db := codexQueueDBPath(home)
+	if db == "" {
+		return false, false
+	}
+	var rows []struct {
+		Payload string `json:"payload"`
+	}
+	q := fmt.Sprintf("SELECT payload FROM queued_items WHERE thread_id = '%s'", thread)
+	if err := querySQLite(context.Background(), db, q, &rows); err != nil {
+		return false, false
+	}
+	for _, row := range rows {
+		var p struct {
+			UserInput struct {
+				ClientID string `json:"client_id"`
+			} `json:"UserInput"`
+		}
+		if json.Unmarshal([]byte(row.Payload), &p) == nil && p.UserInput.ClientID == clientID {
+			return true, true
+		}
+	}
+	return false, true
 }
 
 // pruneStates bounds terminal receipts per session without ever expiring a message that is actually held.
@@ -188,6 +264,11 @@ func markSendQueued(ctx context.Context) {
 	}
 }
 
+func sendWasQueued(ctx context.Context) bool {
+	q, ok := ctx.Value(sendQueuedKey{}).(*bool)
+	return ok && *q
+}
+
 // sendOrHoldCodexDesktop delivers m to src's thread: preferring macOS Codex App's native persisted
 // thread queue (`thread/queue/add`, which lets the App's own turnCoordinator drain idle and busy
 // follow-ups cleanly without legacy follower-bus disruption), falling back to the legacy bus
@@ -229,6 +310,9 @@ func (n *Node) sendOrHoldCodexDesktop(ctx context.Context, src codexSource, m co
 				reportQueued := working || t.recentlyStarted(mark) || !busUp || interrupted
 				fallback, err := n.enqueueCodexDesktop(enqueueCtx, cli, src, codexDesktopInput([]codexDesktopMessage{m}), busUp, reportQueued)
 				if !fallback {
+					if err == nil && sendWasQueued(enqueueCtx) {
+						codexDesktopQueue.noteNativeQueued(m.sendID, src, m.clientID)
+					}
 					var re *rpc.Error
 					if err == nil || !errors.As(err, &re) || deliveredOf(re) != deliveredNone {
 						t.startedAt, t.startMark = time.Now(), mark

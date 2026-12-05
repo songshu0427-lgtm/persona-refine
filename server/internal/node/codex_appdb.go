@@ -39,6 +39,7 @@ type codexAppThread struct {
 	Title       string `json:"title"`
 	Cwd         string `json:"cwd"`
 	Source      string `json:"source"`
+	Originator  string `json:"originator"`
 	UpdatedAtMs int64  `json:"updatedAtMs"`
 	Paginated   bool   `json:"-"`
 	// Model and Effort are what the App runs the chat with (its model and reasoning_effort columns, #6501): its
@@ -207,7 +208,11 @@ func readCodexThreads(ctx context.Context, db, where string) (map[string]codexAp
 	}
 	target := codexDBTarget(db)
 	out, err := exec.CommandContext(cctx, sqlite, "-readonly", "-bail", "-json", "-cmd", ".timeout 2000", target,
-		q(`, COALESCE(model, '') AS model, COALESCE(reasoning_effort, '') AS effort`)).Output()
+		q(`, COALESCE(model, '') AS model, COALESCE(reasoning_effort, '') AS effort, COALESCE(originator, '') AS originator`)).Output()
+	if err != nil {
+		out, err = exec.CommandContext(cctx, sqlite, "-readonly", "-bail", "-json", "-cmd", ".timeout 2000", target,
+			q(`, COALESCE(model, '') AS model, COALESCE(reasoning_effort, '') AS effort`)).Output()
+	}
 	if err != nil { // a schema without those columns: the rest as before
 		out, err = exec.CommandContext(cctx, sqlite, "-readonly", "-bail", "-json", "-cmd", ".timeout 2000", target, q("")).Output()
 	}
@@ -297,8 +302,8 @@ func (n *Node) registerCodexAppThreads(home string, pass *codexListPass) {
 	for _, t := range threads {
 		path := ""
 		if t.RolloutPath != "" {
-			if _, err := pass.stat(t.RolloutPath); err == nil {
-				path = t.RolloutPath
+			if resolved, err := resolveCodexRolloutPath(t.RolloutPath, pass); err == nil {
+				path = resolved
 				if !pathWithin(path, canonical) {
 					// The App names the rollout as it reached its home, which may be through a link (macOS's /var, a
 					// linked ~/.codex). The rollout scan registers the same file under the resolved home, so register

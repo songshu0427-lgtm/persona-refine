@@ -3,6 +3,8 @@ package node
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/klauspost/compress/zstd"
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -76,7 +80,75 @@ var rolloutCaches = struct {
 	byHome map[string]*rolloutCache
 }{byHome: map[string]*rolloutCache{}}
 
-var rolloutIDRe = lazyre.New(`([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(?:_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})*\.jsonl$`)
+var rolloutIDRe = lazyre.New(`([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(?:_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})*\.jsonl(?:\.zst)?$`)
+
+const (
+	codexZstdMaxWindow = 32 << 20
+	codexZstdMaxMemory = 64 << 20
+)
+
+var codexZstdDecoders sync.Pool
+
+// codexRolloutReader wraps f in a pooled single-threaded zstd decoder when f is
+// a .jsonl.zst rollout, with bounded window and memory caps.
+func codexRolloutReader(f *os.File) (io.Reader, func(), error) {
+	if !strings.HasSuffix(f.Name(), ".zst") {
+		return f, func() {}, nil
+	}
+	var decoder *zstd.Decoder
+	if v := codexZstdDecoders.Get(); v != nil {
+		decoder = v.(*zstd.Decoder)
+		if err := decoder.Reset(f); err != nil {
+			decoder.Close()
+			return nil, func() {}, err
+		}
+	} else {
+		var err error
+		decoder, err = zstd.NewReader(f,
+			zstd.WithDecoderConcurrency(1),
+			zstd.WithDecoderMaxWindow(codexZstdMaxWindow),
+			zstd.WithDecoderMaxMemory(codexZstdMaxMemory),
+		)
+		if err != nil {
+			return nil, func() {}, err
+		}
+	}
+	var once sync.Once
+	return decoder, func() {
+		once.Do(func() {
+			if decoder.Reset(nil) == nil {
+				codexZstdDecoders.Put(decoder)
+			} else {
+				decoder.Close()
+			}
+		})
+	}, nil
+}
+
+func isCodexRolloutPath(path string) bool {
+	return strings.HasSuffix(path, ".jsonl") || strings.HasSuffix(path, ".jsonl.zst")
+}
+
+func trimRolloutExt(path string) string {
+	return strings.TrimSuffix(strings.TrimSuffix(path, ".zst"), ".jsonl")
+}
+
+// resolveCodexRolloutPath resolves path via pass.stat, falling back from a
+// missing .jsonl path to its sibling .jsonl.zst compressed file.
+func resolveCodexRolloutPath(path string, pass *codexListPass) (string, error) {
+	if _, err := pass.stat(path); err == nil {
+		return path, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if strings.HasSuffix(path, ".jsonl") {
+		zst := path + ".zst"
+		if _, err := pass.stat(zst); err == nil {
+			return zst, nil
+		}
+	}
+	return "", os.ErrNotExist
+}
 
 // rolloutFile is a rollout's path and the thread id its name ends in.
 type rolloutFile struct {
@@ -88,6 +160,7 @@ type rolloutFile struct {
 // what rolloutIDRe captures, without a regular expression. rollouts reads it for every rollout on disk once a minute,
 // where rolloutIDRe took most of each refresh's CPU time.
 func rolloutID(path string) string {
+	path = strings.TrimSuffix(path, ".zst")
 	const ext, idLen = ".jsonl", 36
 	if len(path) < idLen+len(ext) || !strings.HasSuffix(path, ext) {
 		return ""
@@ -172,7 +245,7 @@ func rollouts(home string) []codexRollout {
 		day := now.AddDate(0, 0, -d)
 		dir := filepath.Join(home, "sessions", day.Format("2006"), day.Format("01"), day.Format("02"))
 		recent[dir] = true
-		paths, _ := filepath.Glob(filepath.Join(dir, "rollout-*.jsonl"))
+		paths, _ := filepath.Glob(filepath.Join(dir, "rollout-*.jsonl*"))
 		for _, p := range paths {
 			if id := rolloutID(p); id != "" {
 				files = append(files, rolloutFile{path: p, id: id})
@@ -181,9 +254,10 @@ func rollouts(home string) []codexRollout {
 	}
 	if now.Sub(c.olderAt) > time.Minute {
 		look := newMissLook(home) // before listing: a rollout written meanwhile moves a directory past this stamp
-		all, _ := filepath.Glob(filepath.Join(home, "sessions", "*", "*", "*", "rollout-*.jsonl"))
-		archived, _ := filepath.Glob(filepath.Join(home, "archived_sessions", "rollout-*.jsonl"))
+		all, _ := filepath.Glob(filepath.Join(home, "sessions", "*", "*", "*", "rollout-*.jsonl*"))
+		archived, _ := filepath.Glob(filepath.Join(home, "archived_sessions", "rollout-*.jsonl*"))
 		all = append(all, archived...)
+		all = slices.DeleteFunc(all, func(p string) bool { return !isCodexRolloutPath(p) })
 		c.older = c.older[:0]
 		for _, p := range all {
 			if id := rolloutID(p); id != "" && !recent[filepath.Dir(p)] {
@@ -210,7 +284,7 @@ func rollouts(home string) []codexRollout {
 			}
 		}
 		id := firstNonEmpty(meta.threadID, f.id)
-		if meta.threadID == "" && !strings.HasSuffix(f.path, f.id+".jsonl") {
+		if meta.threadID == "" && !strings.HasSuffix(trimRolloutExt(f.path), f.id) {
 			continue // an ambiguous continuation header is still being written
 		}
 		out = append(out, codexRollout{id: id, path: f.path, mtime: st.ModTime(), rolloutMeta: meta})
@@ -250,9 +324,10 @@ func rolloutSegments(home string) []codexRollout {
 // allRolloutPaths is every rollout file of a home on disk, whenever it was written, archived ones too: what a token
 // usage backfill reaching further back than rollouts' two weeks reads.
 func allRolloutPaths(home string) []string {
-	paths, _ := filepath.Glob(filepath.Join(home, "sessions", "*", "*", "*", "rollout-*.jsonl"))
-	archived, _ := filepath.Glob(filepath.Join(home, "archived_sessions", "rollout-*.jsonl"))
-	return append(paths, archived...)
+	paths, _ := filepath.Glob(filepath.Join(home, "sessions", "*", "*", "*", "rollout-*.jsonl*"))
+	archived, _ := filepath.Glob(filepath.Join(home, "archived_sessions", "rollout-*.jsonl*"))
+	all := append(paths, archived...)
+	return slices.DeleteFunc(all, func(p string) bool { return !isCodexRolloutPath(p) })
 }
 
 // pruneMetas keeps the session_meta of the rollouts just listed (recent and older), so a deleted or moved rollout
@@ -279,9 +354,14 @@ func readRolloutMeta(path string) (m rolloutMeta, whole bool) {
 		return rolloutMeta{}, false
 	}
 	defer f.Close()
-	r := bufio.NewReaderSize(f, 256<<10)
+	reader, closeReader, err := codexRolloutReader(f)
+	if err != nil {
+		return rolloutMeta{}, false
+	}
+	defer closeReader()
+	r := bufio.NewReaderSize(io.LimitReader(reader, 8<<20), 64<<10)
 	line, err := r.ReadBytes('\n')
-	whole = err == nil
+	whole = err == nil || (errors.Is(err, io.EOF) && strings.HasSuffix(path, ".zst") && len(line) > 0)
 	var l struct {
 		Type    string `json:"type"`
 		Payload struct {
@@ -334,10 +414,13 @@ func metaOf(home, path string) rolloutMeta {
 
 // rolloutThreadID uses the header as the authority; the filename is a fallback while a header is incomplete.
 func rolloutThreadID(home, path string) string {
+	if !isCodexRolloutPath(path) {
+		return ""
+	}
 	if id := metaOf(home, path).threadID; id != "" {
 		return id
 	}
-	if id := rolloutID(path); id != "" && strings.HasSuffix(path, id+".jsonl") {
+	if id := rolloutID(path); id != "" && strings.HasSuffix(trimRolloutExt(path), id) {
 		return id
 	}
 	return ""
@@ -408,10 +491,10 @@ func rolloutPathIn(home, id string, pass *codexListPass) string {
 		look.keepMiss(id)
 		return ""
 	}
-	matches, _ := rolloutGlob(filepath.Join(home, "sessions", "*", "*", "*", "rollout-*-"+id+"*.jsonl"))
+	matches, _ := rolloutGlob(filepath.Join(home, "sessions", "*", "*", "*", "rollout-*-"+id+"*.jsonl*"))
 	matches = slices.DeleteFunc(matches, func(path string) bool { return rolloutThreadID(home, path) != id })
 	if len(matches) == 0 {
-		matches, _ = rolloutGlob(filepath.Join(home, "archived_sessions", "rollout-*-"+id+"*.jsonl"))
+		matches, _ = rolloutGlob(filepath.Join(home, "archived_sessions", "rollout-*-"+id+"*.jsonl*"))
 		matches = slices.DeleteFunc(matches, func(path string) bool { return rolloutThreadID(home, path) != id })
 	}
 	if len(matches) == 0 {
@@ -562,7 +645,7 @@ func (l *missLook) recentNames() string {
 	if !ok {
 		var paths []string
 		for _, dir := range l.dirs {
-			found, _ := rolloutGlob(filepath.Join(dir, "rollout-*.jsonl"))
+			found, _ := rolloutGlob(filepath.Join(dir, "rollout-*.jsonl*"))
 			paths = append(paths, found...)
 		}
 		names = rolloutNames(paths)
@@ -594,12 +677,39 @@ func rolloutNames(paths []string) string {
 // for the misses: deleting from a map never gives its memory back.
 func (c *rolloutCache) relistMisses(all []string, look *missLook) {
 	c.relistedAt = look.at
-	clear(c.hits)
+	settled := look.settled()
+	if len(c.hits) > 0 {
+		byID := make(map[string][]string, len(c.hits))
+		for _, p := range all {
+			if id := rolloutID(p); id != "" {
+				if _, tracked := c.hits[id]; tracked {
+					byID[id] = append(byID[id], p)
+				}
+			}
+		}
+		keptHits := make(map[string]rolloutHit, len(c.hits))
+		for id, h := range c.hits {
+			cur := byID[id]
+			if len(cur) == 0 || len(cur) != len(h.paths) {
+				continue
+			}
+			prev := slices.Clone(h.paths)
+			slices.Sort(cur)
+			slices.Sort(prev)
+			if !slices.Equal(cur, prev) {
+				continue
+			}
+			if settled {
+				h.stamp = slices.Clone(look.stamp)
+			}
+			keptHits[id] = h
+		}
+		c.hits = keptHits
+	}
 	if len(c.misses) == 0 {
 		return
 	}
 	names := rolloutNames(all)
-	settled := look.settled()
 	kept := make(map[string]rolloutMiss, len(c.misses))
 	for id, m := range c.misses {
 		switch {

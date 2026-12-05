@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -43,6 +44,9 @@ var bgMarkers = [][]byte{[]byte("ScheduleWakeup"), []byte("Next wakeup scheduled
 	[]byte(`"name":"Workflow"`), []byte("Workflow launched in background"), []byte(`"name":"Monitor"`), []byte("Monitor started")}
 
 func (n *Node) backgroundTasks(path string) (tasks []proto.BackgroundTask, loop *proto.LoopInfo, goal *proto.GoalInfo, pending bool) {
+	if strings.HasSuffix(path, ".zst") {
+		return nil, nil, nil, false
+	}
 	n.mu.Lock()
 	sc := n.bgScans[path]
 	if sc == nil {

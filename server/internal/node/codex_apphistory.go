@@ -122,7 +122,9 @@ func (n *Node) codexAppHistoryFile(src codexSource) string {
 // deletes a rollout after moving its history into the database), as listedCodexSource does for the list.
 func withoutGoneRollout(src codexSource, pass *codexListPass) codexSource {
 	if src.path != "" {
-		if _, err := pass.stat(src.path); err != nil && errors.Is(err, os.ErrNotExist) {
+		if resolved, err := resolveCodexRolloutPath(src.path, pass); err == nil {
+			src.path = resolved
+		} else if errors.Is(err, os.ErrNotExist) {
 			src.path = ""
 		}
 	}

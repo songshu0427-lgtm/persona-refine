@@ -12,11 +12,12 @@ import (
 // pass (codexListPass) keeps the stat for the row and each directory's resolved path for the threads beside it.
 func (n *Node) listedCodexSource(id string, src codexSource, pass *codexListPass) (codexSource, bool) {
 	if src.path != "" {
-		if _, err := pass.stat(src.path); err != nil {
-			if !errors.Is(err, os.ErrNotExist) {
-				n.logf("codex inventory: stat %s: %v", src.thread, err)
-				return src, true
-			}
+		if resolved, err := resolveCodexRolloutPath(src.path, pass); err == nil {
+			src.path = resolved
+		} else if !errors.Is(err, os.ErrNotExist) {
+			n.logf("codex inventory: stat %s: %v", src.thread, err)
+			return src, true
+		} else {
 			src.path = rolloutPathIn(src.home, src.thread, pass)
 		}
 	} else {

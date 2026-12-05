@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 // expireRollouts makes the next rollouts call list again as if 5 seconds (recent days) or a minute (older days too)
@@ -299,7 +301,7 @@ func countRolloutGlobs(t *testing.T, home string) (perID, listings *atomic.Int64
 	glob := rolloutGlob
 	rolloutGlob = func(pattern string) ([]string, error) {
 		if strings.HasPrefix(pattern, home+string(filepath.Separator)) {
-			if filepath.Base(pattern) == "rollout-*.jsonl" {
+			if filepath.Base(pattern) == "rollout-*.jsonl*" {
 				listings.Add(1)
 			} else {
 				perID.Add(1)
@@ -319,20 +321,33 @@ func TestRolloutPathMissesOutliveRelisting(t *testing.T) {
 	codex := filepath.Join(home, ".codex")
 	now := time.Now()
 	writeRollout(t, home, "11111111-1111-1111-1111-111111111111", "/w", now.AddDate(0, 0, -40), now.AddDate(0, 0, -40))
+	encoder, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer encoder.Close()
 	var ids []string
+	want := map[string]string{}
 	for i := range 50 {
 		id := fmt.Sprintf("%08x-aaaa-4aaa-8aaa-aaaaaaaaaaaa", i)
 		ids = append(ids, id)
+		if i%2 == 1 {
+			continue // thread with no rollout on disk
+		}
 		day := now.AddDate(0, 0, -30-i)
 		dir := filepath.Join(codex, "sessions", day.Format("2006"), day.Format("01"), day.Format("02"))
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		// What Codex leaves of an old rollout it compressed: not a rollout this node reads.
 		zst := filepath.Join(dir, "rollout-"+day.Format("2006-01-02T15-04-05")+"-"+id+".jsonl.zst")
-		if err := os.WriteFile(zst, []byte("zstd"), 0o644); err != nil {
+		meta := fmt.Sprintf(`{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":%q,"cwd":"/w"}}`+"\n", id)
+		if err := os.WriteFile(zst, encoder.EncodeAll([]byte(meta), nil), 0o644); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.Chtimes(zst, day, day); err != nil {
+			t.Fatal(err)
+		}
+		want[id] = zst
 	}
 	ageDirs(t, codex)
 	perID, listings := countRolloutGlobs(t, codex)
@@ -343,8 +358,8 @@ func TestRolloutPathMissesOutliveRelisting(t *testing.T) {
 		pass := newCodexListPass()
 		for _, id := range ids {
 			for range 2 { // the list asks twice for each: listedCodexSource, then the transcript lookup
-				if p := rolloutPathIn(codex, id, pass); p != "" {
-					t.Fatalf("%s: %s has no rollout, got %q", when, id, p)
+				if p := rolloutPathIn(codex, id, pass); p != want[id] {
+					t.Fatalf("%s: %s rollout = %q, want %q", when, id, p, want[id])
 				}
 			}
 		}
@@ -354,7 +369,8 @@ func TestRolloutPathMissesOutliveRelisting(t *testing.T) {
 		}
 	}
 	dirs := int64(len(missDirs(codex, now)))
-	list("first look", int64(2*len(ids)), 0) // sessions/, then archived_sessions/
+	// 25 compressed hits (1 glob each in sessions/) + 25 misses (2 globs each: sessions/, archived_sessions/) = 75
+	list("first look", int64(len(want)+2*(len(ids)-len(want))), 0)
 	list("second look", 0, 0)
 	expireRollouts(codex, true)
 	list("after the older days were listed again", 0, 0)
@@ -362,7 +378,8 @@ func TestRolloutPathMissesOutliveRelisting(t *testing.T) {
 	writeRollout(t, home, "22222222-2222-2222-2222-222222222222", "/w", now, now)
 	list("just after another thread's rollout was written today", 0, dirs)
 	list("in the next pass, the directory still within its mtime's granularity", 0, dirs)
-	ageDirs(t, codex) // the directories have not changed for an hour
+	// Only re-date today's directory: re-dating the old day directories looks like a change to the compressed rollouts' own dirs.
+	ageDirs(t, filepath.Join(codex, "sessions", now.Format("2006"), now.Format("01"), now.Format("02")))
 	list("once the directories settled", 0, dirs)
 	list("and after that", 0, 0)
 	if p := rolloutPath(codex, "22222222-2222-2222-2222-222222222222"); p == "" {
@@ -577,7 +594,7 @@ func TestRolloutPathNamesListedDuringAChangeAreNotKept(t *testing.T) {
 	glob := rolloutGlob
 	t.Cleanup(func() { rolloutGlob = glob })
 	rolloutGlob = func(pattern string) ([]string, error) {
-		if pattern == filepath.Join(archived, "rollout-*.jsonl") { // today's directory changes while they are listed
+		if pattern == filepath.Join(archived, "rollout-*.jsonl*") { // today's directory changes while they are listed
 			if err := os.WriteFile(filepath.Join(today, "note"), nil, 0o644); err != nil {
 				t.Error(err)
 			}

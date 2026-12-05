@@ -248,6 +248,11 @@ func (n *Node) codexDesktopQueueSnapshot(id string) codexDesktopQueueSnapshot {
 		if state.echo != nil {
 			n.echoes.expect(*state.echo)
 		}
+		if state.State == "queued" && state.nativeClientID != "" {
+			if present, ok := codexNativeQueueHasClient(state.nativeHome, state.nativeThread, state.nativeClientID); ok && !present {
+				codexDesktopQueue.note(codexDesktopSendID{session: id, message: state.ClientMsgID}, "delivered", "", "")
+			}
+		}
 	}
 	if len(n.echoes.desktopRecords(id)) > 0 {
 		if f, err := n.file(id); err == nil {

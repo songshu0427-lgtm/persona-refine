@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -241,6 +242,23 @@ func readQuickMetaSince(path string, st os.FileInfo, prev quickMeta) quickMeta {
 		return m
 	}
 	defer f.Close()
+	if strings.HasSuffix(path, ".zst") {
+		head, start, historySnapshot := transcriptHeadZst(f)
+		m.historySnapshot = historySnapshot
+		m.codex = head.Codex
+		m.cwd, m.start = head.Cwd, start
+		if identity.IsAssistantDir(start) || start != "" && identity.IsAssistantDir(m.cwd) {
+			m.cwd = start
+		}
+		m.first = head.FirstUser
+		m.surface = head.Surface
+		m.model, m.modelAt = head.Model, head.ModelAt
+		m.effort, m.effortAt = head.Effort, head.EffortAt
+		m.version, m.versionAt = head.Version, head.VersionAt
+		m.lastPromptAt = head.LastPromptAt
+		m.mode, m.modeAt, m.sandbox = head.PermissionMode, head.ModeAt, head.CodexSandbox
+		return m
+	}
 	head, start, historySnapshot := transcriptHead(f)
 	m.historySnapshot = historySnapshot
 	// What the tail may not repeat: a rollout names its directory, version and client on its first line only, its model
@@ -475,33 +493,58 @@ func (n *Node) mergeNamingMetadata(path string, m *quickMeta) {
 
 // transcriptHead reads a transcript's head up to its first prompt, for what belongs to the session's start: the first
 // prompt, and start, the first directory its lines name (head.Cwd moves with every `cd` they record).
+func parseTranscriptHeadBytes(data []byte) (head transcript.Meta, start string, historySnapshot bool) {
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		// The journal writer puts payload.type before its potentially huge items.
+		// Recognize it even when the first snapshot does not fit in the head read.
+		historySnapshot = historySnapshot || bytes.Contains(line, []byte(`"type":"persona_history_snapshot"`)) ||
+			bytes.Contains(line, []byte(`"type":"persona_history_append"`))
+		if bytes.Contains(line, []byte(`"cwd"`)) || bytes.Contains(line, []byte(`"type":"user"`)) ||
+			bytes.Contains(line, []byte(`"type":"UserMessage"`)) { // Codex rollouts: session_meta, then the first prompt
+			transcript.ParseLine(0, line, &head)
+			if start == "" {
+				start = head.Cwd
+			}
+			if head.Cwd != "" && head.FirstUser != "" {
+				break
+			}
+		}
+	}
+	return head, start, historySnapshot
+}
+
 func transcriptHead(f *os.File) (head transcript.Meta, start string, historySnapshot bool) {
 	// The first prompt is usually in the first 32 KB. A Codex rollout puts its instructions first (the assistant's
 	// AGENTS.md and snapshot: 74 KB in), so up to 256 KB is read while it has not turned up.
 	buf := make([]byte, 32*1024)
 	nr, _ := f.ReadAt(buf, 0)
 	for {
-		for _, line := range bytes.Split(buf[:nr], []byte("\n")) {
-			// The journal writer puts payload.type before its potentially huge items.
-			// Recognize it even when the first snapshot does not fit in the head read.
-			historySnapshot = historySnapshot || bytes.Contains(line, []byte(`"type":"persona_history_snapshot"`)) ||
-				bytes.Contains(line, []byte(`"type":"persona_history_append"`))
-			if bytes.Contains(line, []byte(`"cwd"`)) || bytes.Contains(line, []byte(`"type":"user"`)) ||
-				bytes.Contains(line, []byte(`"type":"UserMessage"`)) { // Codex rollouts: session_meta, then the first prompt
-				transcript.ParseLine(0, line, &head)
-				if start == "" {
-					start = head.Cwd
-				}
-				if head.Cwd != "" && head.FirstUser != "" {
-					break
-				}
-			}
-		}
+		head, start, historySnapshot = parseTranscriptHeadBytes(buf[:nr])
 		if head.FirstUser != "" || nr < len(buf) || len(buf) >= 256*1024 {
 			break
 		}
 		buf = make([]byte, len(buf)*2)
 		nr, _ = f.ReadAt(buf, 0)
+	}
+	return head, start, historySnapshot
+}
+
+func transcriptHeadZst(f *os.File) (head transcript.Meta, start string, historySnapshot bool) {
+	reader, closeReader, err := codexRolloutReader(f)
+	if err != nil {
+		return transcript.Meta{}, "", false
+	}
+	defer closeReader()
+	const maxHead = 256 * 1024
+	var buf []byte
+	for target := 32 * 1024; target <= maxHead; target *= 2 {
+		chunk := make([]byte, target-len(buf))
+		n, rerr := io.ReadFull(reader, chunk)
+		buf = append(buf, chunk[:n]...)
+		head, start, historySnapshot = parseTranscriptHeadBytes(buf)
+		if head.FirstUser != "" || rerr != nil {
+			break
+		}
 	}
 	return head, start, historySnapshot
 }

@@ -116,7 +116,12 @@ func readSessionMarks(path string) marksEntry {
 		return e
 	}
 	defer f.Close()
-	r := bufio.NewReaderSize(io.LimitReader(f, marksHead), 64<<10)
+	reader, closeReader, err := codexRolloutReader(f)
+	if err != nil {
+		return e
+	}
+	defer closeReader()
+	r := bufio.NewReaderSize(io.LimitReader(reader, marksHead), 64<<10)
 	var tm transcript.Meta
 	afterFirst := 0 // lines read since the first prompt: the environment attachment comes right after it
 	read := 0
