@@ -705,6 +705,7 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
   // the title row's ⋯ (#2812): what the grouping dropdown held besides the groupings, the sort and "Fold all" / "Unfold all"
   const listMenu = useMenu();
   // the quick filter ("All" / "Needs you" / "Unread" / "Working"), stacked on any grouping; what it showed when chosen stays (`kept`)
+  const [recentView, setRecentView] = useState(() => storedValue("persona.agentFilter") === "recent");
   const [filter, setFilter] = useState(() => agentFilter(storedValue("persona.agentFilter")));
   const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set());
   // "botmux" beside the filters (#2786): botmux sessions shown or hidden in this browser
@@ -756,8 +757,13 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
   // A session can change its text or timestamp without changing any filter's count.
   const filterTotals = useMemo(() => ({ needs, unread, working, bg_waiting, feishu, terminal }), [needs, unread, working, bg_waiting, feishu, terminal]);
   const shown = useMemo(() => applyFilter(live, filter, mutes, kept), [live, filter, mutes, kept]);
+  const recentActive = !chatList && shownGrouping === "repo" && recentView && filter === "all";
+  const allRecentPool = useMemo(
+    () => (recentActive ? groupedSessions.filter((s) => !s.assistant) : []),
+    [recentActive, groupedSessions],
+  );
   // a pinned agent shows once, under "Pinned" (an offline one too, unless a filter is on); the groups below are the rest
-  const pinnedAgents = useMemo(() => pinnedSessions(filter !== "all" ? shown : [...shown, ...offline], pins), [filter, shown, offline, pins]);
+  const pinnedAgents = useMemo(() => pinnedSessions(recentActive ? allRecentPool : filter !== "all" ? shown : [...shown, ...offline], pins), [recentActive, allRecentPool, filter, shown, offline, pins]);
   const unpinned = useMemo(() => {
     const keys = new Set(pinnedAgents.map(agentKey));
     return keys.size ? shown.filter((s) => !keys.has(agentKey(s))) : shown;
@@ -774,27 +780,42 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
     : sessionsPending ? <p className="px-2 py-1 text-[12px] text-ink-3">{t("sidebar.loading")}</p>
     : null;
   const holdsSession = (s: Session) => rowKey(s) === activeKey || holdsRow(sideChildren.get(agentKey(s)) ?? [], activeKey);
-  const flatFilteredMode = !chatList && shownGrouping === "repo" && filter !== "all";
-  const flatFiltered = useMemo(
-    () => (flatFilteredMode ? [...unpinned].sort(byUpdate ? byUpdated : byRepoActivity) : []),
-    [flatFilteredMode, unpinned, byUpdate],
-  );
+  const flatFilteredMode = !chatList && shownGrouping === "repo" && (filter !== "all" || recentActive);
+  const flatFiltered = useMemo(() => {
+    if (recentActive) {
+      const keys = new Set(pinnedAgents.map(agentKey));
+      return (keys.size ? allRecentPool.filter((s) => !keys.has(agentKey(s))) : [...allRecentPool]).sort(byUpdated);
+    }
+    return flatFilteredMode ? [...unpinned].sort(byUpdate ? byUpdated : byRepoActivity) : [];
+  }, [recentActive, pinnedAgents, allRecentPool, flatFilteredMode, unpinned, byUpdate]);
   const repoMachines = useMemo(() => {
-    if (shownGrouping !== "repo" || filter !== "all") return [];
+    if (shownGrouping !== "repo" || filter !== "all" || recentActive) return [];
     const built = buildRepoMachineTree(unpinned, machines, { ...catalog, hiddenSources: botmuxHidden ? ["botmux"] : undefined, navigationSessions: [...shown, ...pinnedAgents.filter((p) => !shown.includes(p))], hideEmpty: filtered, compareSessions: byUpdate ? byUpdated : byRepoActivity });
     return byUpdate ? repoMachinesByUpdate(built) : built;
-  }, [unpinned, machines, shownGrouping, filter, byUpdate, catalog, shown, pinnedAgents, filtered, botmuxHidden]);
+  }, [unpinned, machines, shownGrouping, filter, recentActive, byUpdate, catalog, shown, pinnedAgents, filtered, botmuxHidden]);
   const unreadShown = filter === "unread" ? unreadOf(shown) : [];
   // Stable event handlers read the last committed list, including pushes received since the bar last rendered.
   const filterInputs = useRef({ live, mutes });
   useLayoutEffect(() => { filterInputs.current = { live, mutes }; }, [live, mutes]);
   const choose = useCallback((f: AgentFilter) => {
     if (botmuxAndFilter(f, botmuxHidden, "filter").hidden !== botmuxHidden) saveBotmuxHidden(false);
+    setRecentView(false);
     storeValue("persona.agentFilter", f);
     setFilter(f);
     setKept(matchingKeys(filterInputs.current.live, f, filterInputs.current.mutes));
     hover(null);
   }, [botmuxHidden, hover, saveBotmuxHidden]);
+  const chooseRecent = useCallback(() => {
+    setRecentView(true);
+    setFilter("all");
+    setKept(new Set());
+    storeValue("persona.agentFilter", "recent");
+    hover(null);
+  }, [hover]);
+  const recentTab = useMemo(
+    () => (shownGrouping === "repo" ? { active: recentActive, onSelect: chooseRecent } : undefined),
+    [shownGrouping, recentActive, chooseRecent],
+  );
   const toggleBotmux = useCallback(() => {
     const next = botmuxAndFilter(filter, !botmuxHidden, "botmux");
     saveBotmuxHidden(next.hidden);
@@ -848,7 +869,7 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
         {add && <AgentsAdd onNewAgent={onNewAgent} onNavigate={onNavigate} />}
       </div>
       <Collapse open={!folded} sidebarFold>
-        <FilterBar selection={filter} counts={filterTotals} onChoose={choose} botmux={botmux} allLabel={shownGrouping === "repo" ? t("lib-agent-groups.seg_project") : undefined} />
+        <FilterBar selection={filter} counts={filterTotals} onChoose={choose} botmux={botmux} allLabel={shownGrouping === "repo" ? t("lib-agent-groups.seg_project") : undefined} recentTab={recentTab} />
       </Collapse>
       </div>
     }>
@@ -871,7 +892,7 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
         </button>
       )}
 
-      {!listNote && filtered && shown.length === 0 && pinnedAgents.length === 0 && (
+      {!listNote && filtered && (recentActive ? flatFiltered.length : shown.length) === 0 && pinnedAgents.length === 0 && (
         <div className="mt-2 flex items-center gap-2 px-2 py-1.5 text-[12px] text-ink-3">
           <span className="min-w-0 flex-1 truncate">{filter !== "all" ? t("sidebar.filter_empty", { filter: AGENT_FILTERS.find((f) => f.key === filter)!.label }) : t("sidebar.no_match")}</span>
           <button type="button" onClick={() => { choose("all"); setDimFilters(DEFAULT_DIMENSION_FILTERS); }} className="touch-hit relative z-10 shrink-0 whitespace-nowrap rounded-control px-1.5 py-0.5 text-[12px] font-medium text-accent-ink hover:bg-hover">{t("sidebar.show_all")}</button>
@@ -903,7 +924,7 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
           }} />
         </div>
       ) : flatFilteredMode ? (
-        <div className="mt-1 flex flex-col gap-px" data-testid="agent-filtered-flat">
+        <div className="mt-1 flex flex-col gap-px" data-testid={recentActive ? "agent-recent-flat" : "agent-filtered-flat"}>
           <WindowedRows items={flatFiltered} holds={holdsSession} render={(s) => {
             const context = [s.space_name || baseName(s.cwd), machines.length > 1 ? machineWithHub(s.machine_id, machines) : ""].filter(Boolean).join(" · ");
             return <SidebarSessionItem key={`s:${s.machine_id}/${s.session_id}`} s={s} sides={sideChildren.get(agentKey(s))} reg={reg} hover={hover} activeKey={activeKey} go={go} hint={context} hideDispatchedBadge onRowMenu={onRowMenu} />;
@@ -934,34 +955,48 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
 /** "All" / "Needs you" / "Unread" / "Working" with their counts (iOS QuickFilterBar): "All" and the states that have agents now; the
  * chosen one stays while it empties, so it can be left. Then "botmux" (#2786), when there are botmux sessions: a
  * show / hide switch that stacks on any filter. Hidden when there is nothing to pick. */
-const FilterBar = memo(function FilterBar({ selection, counts, onChoose, botmux, allLabel }: { selection: AgentFilter; counts: FilterCounts; onChoose: (f: AgentFilter) => void; botmux?: { hidden: boolean; onToggle: () => void }; allLabel?: string }) {
+const FilterBar = memo(function FilterBar({ selection, counts, onChoose, botmux, allLabel, recentTab }: { selection: AgentFilter; counts: FilterCounts; onChoose: (f: AgentFilter) => void; botmux?: { hidden: boolean; onToggle: () => void }; allLabel?: string; recentTab?: { active: boolean; onSelect: () => void } }) {
   const keys = shownFilters(selection, counts);
-  if (keys.length < 2 && !botmux) return null;
+  if (keys.length < 2 && !botmux && !recentTab) return null;
+  const pillClass = (on: boolean) => cx(
+    "touch-hit relative z-10 flex h-6 items-center gap-1 whitespace-nowrap rounded-full px-[7px] text-[11.5px] transition-[background-color,color,box-shadow] duration-150",
+    on ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-2 hover:bg-hover hover:text-ink",
+  );
   return (
     <div className="mt-1.5 flex flex-wrap gap-0.5 px-1">
       <div role="radiogroup" aria-label={t("sidebar.quick_filters")} className="contents">
       {keys.map((k) => {
         const f = AGENT_FILTERS.find((x) => x.key === k)!;
         const label = k === "all" && allLabel ? allLabel : f.label;
-        const on = k === selection;
+        const on = k === selection && !recentTab?.active;
         const n = k === "all" ? undefined : counts[k];
         return (
-          <button
-            key={k}
-            type="button"
-            role="radio"
-            aria-checked={on}
-            aria-label={n === undefined ? label : `${label} ${n}`}
-            onClick={() => onChoose(k)}
-            className={cx(
-              "touch-hit relative z-10 flex h-6 items-center gap-1 whitespace-nowrap rounded-full px-[7px] text-[11.5px] transition-[background-color,color,box-shadow] duration-150",
-              on ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-2 hover:bg-hover hover:text-ink",
+          <span key={k} className="contents">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={on}
+              aria-label={n === undefined ? label : `${label} ${n}`}
+              onClick={() => onChoose(k)}
+              className={pillClass(on)}
+            >
+              {f.state && <StatusMark state={f.state} size="sm" waiting={k === "bg_waiting"} />}
+              {label}
+              {n !== undefined && <span className={cx("tabular-nums", on ? "text-ink-2" : "text-ink-3")}>{n}</span>}
+            </button>
+            {k === "all" && recentTab && (
+              <button
+                type="button"
+                role="radio"
+                aria-checked={recentTab.active}
+                aria-label={t("sidebar.recent_chats")}
+                onClick={recentTab.onSelect}
+                className={pillClass(recentTab.active)}
+              >
+                {t("sidebar.recent_chats")}
+              </button>
             )}
-          >
-            {f.state && <StatusMark state={f.state} size="sm" waiting={k === "bg_waiting"} />}
-            {label}
-            {n !== undefined && <span className={cx("tabular-nums", on ? "text-ink-2" : "text-ink-3")}>{n}</span>}
-          </button>
+          </span>
         );
       })}
       </div>
