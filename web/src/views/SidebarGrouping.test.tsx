@@ -112,21 +112,10 @@ describe("persistent 2-tab grouping (状态 | 仓库) and dispatched tasks", () 
     expect(allText).toContain("business-meta");
     expect(allText).toContain("其他");
     expect(allText.indexOf("weather")).toBeLessThan(allText.indexOf("其他"));
-    // Clicking a status filter pill switches to a flat list with repository hints; the first pill merges 全部 into 项目.
+    // Only 项目 | 最近 stay in the merged bar (no redundant 全部 / 完成未看 / 工作中 pills beside them).
     const filterBar = agentsBlock().querySelector<HTMLElement>(`[role="radiogroup"][aria-label="${t("sidebar.quick_filters")}"]`)!;
     const pills = [...filterBar.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-    expect(pills[0]!.textContent).toBe("项目");
-    expect(pills[1]!.textContent).toBe("最近");
-    expect(pills.some((b) => b.textContent === "全部")).toBe(false);
-    const workingPill = pills.find((b) => b.textContent?.includes("工作中"))!;
-    act(() => workingPill.click());
-    await flush();
-    const flat = agentsBlock().querySelector<HTMLElement>("[data-testid=agent-filtered-flat]");
-    expect(flat).not.toBeNull();
-    expect(flat!.textContent).toContain("改发布脚本");
-    expect(flat!.textContent).toContain("weather");
-    expect(flat!.textContent).not.toContain("已完成未看");
-    expect(host.querySelector("[data-sidebar-agents-controls] [data-testid=agents-fold-all]")).toBeNull();
+    expect(pills.map((b) => b.textContent)).toEqual(["项目", "最近"]);
   });
 
   it("shows ALL sessions in expanded mini-groups (进行中 / 完成未看 / 最近) under the 最近 pill without 40-row or 8-row caps", async () => {
@@ -152,15 +141,15 @@ describe("persistent 2-tab grouping (状态 | 仓库) and dispatched tasks", () 
     await render();
     const filterBar = agentsBlock().querySelector<HTMLElement>(`[role="radiogroup"][aria-label="${t("sidebar.quick_filters")}"]`)!;
     const pills = [...filterBar.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-    expect(pills[0]!.textContent).toBe("项目");
-    expect(pills[1]!.textContent).toBe("最近");
+    expect(pills.map((b) => b.textContent)).toEqual(["项目", "最近"]);
     act(() => pills[1]!.click());
     await flush();
     expect(localStorage.getItem("persona.agentFilter")).toBe("recent");
     const box = agentsBlock().querySelector<HTMLElement>("[data-testid=agent-recent-groups]");
     expect(box).not.toBeNull();
-    // Fold-all stays available because 最近 renders collapsible mini-groups.
+    // Fold-all stays available because 最近 renders collapsible mini-groups, and 完成未看 exposes compact mark-all-seen.
     expect(host.querySelector("[data-sidebar-agents-controls] [data-testid=agents-fold-all]")).not.toBeNull();
+    expect(box!.querySelector('button[aria-label="全部标为已看"]')).not.toBeNull();
     const text = box!.textContent ?? "";
     expect(text).toContain("进行中");
     expect(text).toContain("完成未看");

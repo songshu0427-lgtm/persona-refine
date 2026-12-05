@@ -929,7 +929,22 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
       ) : recentActive ? (
         <div data-testid="agent-recent-groups">
           {recentGroups.map((group) => (
-            <AgentSection key={group.key} group={group} machines={machines} sideChildren={sideChildren} reg={reg} hover={hover} activeKey={activeKey} go={go} onRowMenu={onRowMenu} onNavigate={onNavigate} />
+            <AgentSection
+              key={group.key}
+              group={group}
+              machines={machines}
+              sideChildren={sideChildren}
+              reg={reg}
+              hover={hover}
+              activeKey={activeKey}
+              go={go}
+              onRowMenu={onRowMenu}
+              onNavigate={onNavigate}
+              onMarkSeen={group.key === "recent:unread" ? () => {
+                const items = unreadOf(group.sessions);
+                if (items.length > 0) setConfirmSeen(items);
+              } : undefined}
+            />
           ))}
         </div>
       ) : flatFilteredMode ? (
@@ -965,7 +980,9 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
  * chosen one stays while it empties, so it can be left. Then "botmux" (#2786), when there are botmux sessions: a
  * show / hide switch that stacks on any filter. Hidden when there is nothing to pick. */
 const FilterBar = memo(function FilterBar({ selection, counts, onChoose, botmux, allLabel, recentTab }: { selection: AgentFilter; counts: FilterCounts; onChoose: (f: AgentFilter) => void; botmux?: { hidden: boolean; onToggle: () => void }; allLabel?: string; recentTab?: { active: boolean; onSelect: () => void } }) {
-  const keys = shownFilters(selection, counts);
+  const keys = recentTab
+    ? shownFilters(selection, counts).filter((k) => k === "all" || k === selection)
+    : shownFilters(selection, counts);
   if (keys.length < 2 && !botmux && !recentTab) return null;
   const pillClass = (on: boolean) => cx(
     "touch-hit relative z-10 flex h-6 items-center gap-1 whitespace-nowrap rounded-full px-[7px] text-[11.5px] transition-[background-color,color,box-shadow] duration-150",
@@ -1029,7 +1046,7 @@ const FilterBar = memo(function FilterBar({ selection, counts, onChoose, botmux,
 });
 
 // Every group in the sidebar is one of these: its title folds it, and the fold is kept in this browser (useFolded).
-function AgentSection({ group, machines, sideChildren, byTodo, showHost, reg, hover, activeKey, go, onRowMenu, onNavigate }: { group: AgentGroup; machines: Machine[]; sideChildren?: ReadonlyMap<string, Session[]>; byTodo?: boolean; showHost?: boolean; reg: RegFn; hover: (k: string | null) => void; activeKey: string; go: GoFn; onRowMenu: RowMenuFn; onNavigate?: () => void }) {
+function AgentSection({ group, machines, sideChildren, byTodo, showHost, reg, hover, activeKey, go, onRowMenu, onNavigate, onMarkSeen }: { group: AgentGroup; machines: Machine[]; sideChildren?: ReadonlyMap<string, Session[]>; byTodo?: boolean; showHost?: boolean; reg: RegFn; hover: (k: string | null) => void; activeKey: string; go: GoFn; onRowMenu: RowMenuFn; onNavigate?: () => void; onMarkSeen?: () => void }) {
   const holds = (s: Session) => rowKey(s) === activeKey || holdsRow(sideChildren?.get(agentKey(s)) ?? [], activeKey);
   const [folded, toggle] = useFolded(group.key, group.folded, { follow: true, holds: group.sessions.some(holds) });
   const [showAll, setShowAll] = useState(false);
@@ -1068,6 +1085,19 @@ function AgentSection({ group, machines, sideChildren, byTodo, showHost, reg, ho
   const rightNode = group.todoStatus ? (
     <span className={cx("text-[11px] font-semibold tracking-normal normal-case", statusTone)}>
       {statusInfo?.label}
+    </span>
+  ) : onMarkSeen ? (
+    <span className="flex shrink-0 items-center gap-1">
+      <button
+        type="button"
+        title={markAllSeenLabel()}
+        aria-label={markAllSeenLabel()}
+        onClick={(e) => { e.stopPropagation(); onMarkSeen(); }}
+        className="touch-hit relative z-10 flex size-5 shrink-0 items-center justify-center rounded-[5px] text-green hover:bg-hover"
+      >
+        <Icon name="check" size={12} stroke={2.4} />
+      </button>
+      <GroupCount n={group.sessions.length} label={t("sidebar.agent_count", { count: group.sessions.length })} />
     </span>
   ) : (
     <GroupCount n={group.sessions.length} label={t("sidebar.agent_count", { count: group.sessions.length })} />
