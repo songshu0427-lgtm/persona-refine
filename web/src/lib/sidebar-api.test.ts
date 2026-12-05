@@ -61,9 +61,9 @@ describe("the sidebar's grouping", () => {
     off();
     expect(groupingLabel("repo")).toBe("按仓库");
   });
-  it("starts from urgency (by state) when nothing was chosen and cycles to repo", () => {
+  it("starts from merged repo default when nothing was chosen and cycles to state", () => {
     vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
-    expect(cycleGrouping()).toBe("repo");
+    expect(cycleGrouping()).toBe("state");
   });
 });
 

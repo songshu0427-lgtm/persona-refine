@@ -230,12 +230,14 @@ describe("By repo catalog integration", () => {
     expect(disclosure("Renamed").getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("keeps matching Agent ancestors and hides standalone empties under a state filter", async () => {
+  it("flattens matching Agents and hides standalone empty workspaces under a state filter", async () => {
     sessions[0] = { ...sessions[0], status: "needs_you", state: "needs_you" };
     localStorage.setItem("persona.agentFilter", "needs");
     await render();
-    expect(title("root")).toBeTruthy(); expect(title("middle")).toBeTruthy();
-    expect(disclosure("leaf")).toBeTruthy(); expect(title("empty")).toBeUndefined();
+    const flat = host.querySelector<HTMLElement>("[data-testid=agent-filtered-flat]");
+    expect(flat).not.toBeNull();
+    expect(flat!.textContent).toContain(sessions[0]!.title!);
+    expect(title("empty")).toBeUndefined();
     expect(localStorage.getItem("persona.agentGrouping")).toBe("repo");
   });
 });

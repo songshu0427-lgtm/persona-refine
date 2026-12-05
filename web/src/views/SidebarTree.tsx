@@ -426,8 +426,9 @@ function RepoSection({ tree, machineId, online, machineLauncher, sideChildren, r
   const startInRepo = online && (w0?.target || primaryPath)
     ? () => openNewAgent(w0?.target && tree.worktrees.length === 1 ? { workspace: w0.target } : { machineId, cwd: primaryPath, launcher: repoLauncher })
     : undefined;
+  const repoName = tree.name || t("sidebar.other");
   if (singleWorkspace && w0) {
-    return <RepoWorktreeRows w={w0} repo={tree.name} topRepo onAdd={startInRepo} row={row} activeKey={activeKey} holdsSide={holdsSide} go={go} selected={selected} {...actions} />;
+    return <RepoWorktreeRows w={w0} repo={repoName} topRepo onAdd={startInRepo} row={row} activeKey={activeKey} holdsSide={holdsSide} go={go} selected={selected} {...actions} />;
   }
   const flatSessions = flat ? repoSessions : [];
   const shownFlat = showAll || flatSessions.length <= REPO_INITIAL_LIMIT
@@ -435,7 +436,7 @@ function RepoSection({ tree, machineId, online, machineLauncher, sideChildren, r
     : firstAndCurrent(flatSessions, REPO_INITIAL_LIMIT, (s) => rowKey(s) === activeKey || Boolean(sideChildren?.get(`${s.machine_id}/${s.session_id}`)?.some((c) => rowKey(c) === activeKey)));
   return (
     <Section
-      title={<span className="flex min-w-0 items-center gap-1.5"><Icon name="folder" size={12} stroke={2} className="shrink-0 text-ink-3" /><span className="truncate">{tree.name}</span></span>}
+      title={<span className="flex min-w-0 items-center gap-1.5"><Icon name="folder" size={12} stroke={2} className="shrink-0 text-ink-3" /><span className="truncate">{repoName}</span></span>}
       folded={folded}
       onToggle={toggle}
       right={
@@ -443,7 +444,7 @@ function RepoSection({ tree, machineId, online, machineLauncher, sideChildren, r
           <GroupCount n={tree.count} label={t("sidebar.agent_count", { count: tree.count })} />
           {startInRepo && (
             <span className="opacity-0 transition-opacity group-hover/sec:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
-              <SectionAdd label={`${t("sidebar.new_agent")} · ${tree.name}`} onClick={(e) => { e.stopPropagation(); startInRepo(); }} />
+              <SectionAdd label={`${t("sidebar.new_agent")} · ${repoName}`} onClick={(e) => { e.stopPropagation(); startInRepo(); }} />
             </span>
           )}
         </span>
@@ -456,7 +457,7 @@ function RepoSection({ tree, machineId, online, machineLauncher, sideChildren, r
             <ShowMoreRow label={showAll ? t("sidebar.show_less") : t("sidebar.show_more", { count: flatSessions.length - shownFlat.length })} onClick={() => setShowAll((x) => !x)} />
           )}
         </>
-      ) : tree.worktrees.map((w) => <RepoWorktreeRows key={w.key} w={w} repo={tree.name} row={row} activeKey={activeKey} holdsSide={holdsSide} go={go} selected={selected} {...actions} />)}
+      ) : tree.worktrees.map((w) => <RepoWorktreeRows key={w.key} w={w} repo={repoName} row={row} activeKey={activeKey} holdsSide={holdsSide} go={go} selected={selected} {...actions} />)}
     </Section>
   );
 }

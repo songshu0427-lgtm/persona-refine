@@ -765,11 +765,16 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
     : sessionsPending ? <p className="px-2 py-1 text-[12px] text-ink-3">{t("sidebar.loading")}</p>
     : null;
   const holdsSession = (s: Session) => rowKey(s) === activeKey || holdsRow(sideChildren.get(agentKey(s)) ?? [], activeKey);
+  const flatFilteredMode = !chatList && shownGrouping === "repo" && filter !== "all";
+  const flatFiltered = useMemo(
+    () => (flatFilteredMode ? [...unpinned].sort(byUpdate ? byUpdated : byRepoActivity) : []),
+    [flatFilteredMode, unpinned, byUpdate],
+  );
   const repoMachines = useMemo(() => {
-    if (shownGrouping !== "repo") return [];
+    if (shownGrouping !== "repo" || filter !== "all") return [];
     const built = buildRepoMachineTree(unpinned, machines, { ...catalog, hiddenSources: botmuxHidden ? ["botmux"] : undefined, navigationSessions: [...shown, ...pinnedAgents.filter((p) => !shown.includes(p))], hideEmpty: filtered, compareSessions: byUpdate ? byUpdated : byRepoActivity });
     return byUpdate ? repoMachinesByUpdate(built) : built;
-  }, [unpinned, machines, shownGrouping, byUpdate, catalog, shown, pinnedAgents, filtered, botmuxHidden]);
+  }, [unpinned, machines, shownGrouping, filter, byUpdate, catalog, shown, pinnedAgents, filtered, botmuxHidden]);
   const unreadShown = filter === "unread" ? unreadOf(shown) : [];
   // Stable event handlers read the last committed list, including pushes received since the bar last rendered.
   const filterInputs = useRef({ live, mutes });
@@ -825,7 +830,7 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
           <span className={AGENTS_TITLE}>Agents</span>
         )}
         {folded && <SessionTally sessions={live} folded />}
-        <GroupFoldButton groups={groupsRef} onAction={() => hover(null)} block={foldable ? { folded, toggle: toggleBlock } : undefined} flat={chatList} />
+        <GroupFoldButton groups={groupsRef} onAction={() => hover(null)} block={foldable ? { folded, toggle: toggleBlock } : undefined} flat={chatList || flatFilteredMode} />
         {/* the Filter beside the list's other menu buttons, its count on it (#6589; it sat beside the list's own search field) */}
         <AgentFilterButton filters={dimFilters} onChange={setDimFilters} facets={facets} chatList={chatList} onToggleChatList={toggleChatList} />
         {listItems.length > 0 && (
@@ -834,8 +839,7 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
         {add && <AgentsAdd onNewAgent={onNewAgent} onNavigate={onNavigate} />}
       </div>
       <Collapse open={!folded} sidebarFold>
-        <GroupingBar groupings={availableGroupings} selection={shownGrouping} onChoose={chooseGroupingOutOfChatList} />
-        {(shownGrouping !== "state" || filter !== "all" || Boolean(botmux)) && <FilterBar selection={filter} counts={filterTotals} onChoose={choose} botmux={botmux} />}
+        <FilterBar selection={filter} counts={filterTotals} onChoose={choose} botmux={botmux} />
       </Collapse>
       </div>
     }>
@@ -889,6 +893,13 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
             return <AgentChatListRow key={key} s={s} k={key} reg={reg} hover={hover} active={activeKey === key} to={{ name: "session", mid: s.machine_id, sid: s.session_id }} go={go} pinned={false} mutes={mutes} filters={dimFilters} ctx={evalCtx} onMenu={onRowMenu} />;
           }} />
         </div>
+      ) : flatFilteredMode ? (
+        <div className="mt-1 flex flex-col gap-px" data-testid="agent-filtered-flat">
+          <WindowedRows items={flatFiltered} holds={holdsSession} render={(s) => {
+            const context = [s.space_name || baseName(s.cwd), machines.length > 1 ? machineWithHub(s.machine_id, machines) : ""].filter(Boolean).join(" · ");
+            return <SidebarSessionItem key={`s:${s.machine_id}/${s.session_id}`} s={s} sides={sideChildren.get(agentKey(s))} reg={reg} hover={hover} activeKey={activeKey} go={go} hint={context} hideDispatchedBadge onRowMenu={onRowMenu} />;
+          }} />
+        </div>
       ) : shownGrouping === "repo" ? (
         repoMachines.map((m) => (
           <RepoMachineSection key={m.key} m={m} flat={repoMachines.length <= 1} machines={machines} sideChildren={sideChildren} reg={reg} hover={hover} activeKey={activeKey} go={go} onRowMenu={onRowMenu} {...workspaceActions} />
@@ -910,35 +921,6 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
     </div>
   );
 }
-
-/** How Agents are grouped (#2812): one segment per grouping, "By to-do" first, above the quick filter. The segments say
- *  the short name (To-do / Machine…) so all five fit the sidebar's width on one line; the full name is their label. */
-const GroupingBar = memo(function GroupingBar({ groupings, selection, onChoose }: { groupings: readonly { key: AgentGrouping; label: string; short: string }[]; selection: AgentGrouping; onChoose: (g: AgentGrouping) => void }) {
-  return (
-    <div role="radiogroup" aria-label={t("sidebar.grouping_header")} className="mt-1.5 mx-1 flex gap-0.5 rounded-full bg-inset p-0.5 shadow-hairline">
-      {groupings.map((g) => {
-        const on = g.key === selection;
-        return (
-          <button
-            key={g.key}
-            type="button"
-            role="radio"
-            aria-checked={on}
-            aria-label={g.label}
-            title={g.label}
-            onClick={() => onChoose(g.key)}
-            className={cx(
-              "touch-hit relative z-10 flex h-6 min-w-0 flex-auto items-center justify-center whitespace-nowrap rounded-full px-1.5 text-[11.5px] transition-[background-color,color,box-shadow] duration-150",
-              on ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-2 hover:bg-hover hover:text-ink",
-            )}
-          >
-            <span className="truncate">{g.short}</span>
-          </button>
-        );
-      })}
-    </div>
-  );
-});
 
 /** "All" / "Needs you" / "Unread" / "Working" with their counts (iOS QuickFilterBar): "All" and the states that have agents now; the
  * chosen one stays while it empties, so it can be left. Then "botmux" (#2786), when there are botmux sessions: a

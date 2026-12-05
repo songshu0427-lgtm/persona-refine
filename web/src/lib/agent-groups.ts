@@ -10,13 +10,13 @@ export type AgentGrouping = "repo" | "space" | "state" | "machine" | "todo";
 export type SidebarGrouping = "state" | "repo";
 
 export const SIDEBAR_GROUPINGS: { key: SidebarGrouping; label: string; short: string }[] = [
-  { key: "state", label: t("lib-agent-groups.by_state"), short: t("lib-agent-groups.seg_state") },
   { key: "repo", label: t("lib-agent-groups.by_repo"), short: t("lib-agent-groups.seg_repo") },
+  { key: "state", label: t("lib-agent-groups.by_state"), short: t("lib-agent-groups.seg_state") },
 ];
 
 export function sidebarGrouping(value: string | null): SidebarGrouping {
-  if (value === "repo" || value === "machine" || value === "space") return "repo";
-  return "state";
+  if (value === "state") return "state";
+  return "repo";
 }
 
 // Legacy 5-grouping metadata kept for low-level tree helpers.

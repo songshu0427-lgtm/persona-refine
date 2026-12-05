@@ -65,8 +65,6 @@ const flush = async () => {
   for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); });
 };
 const grouping = () => host.querySelector<HTMLElement>('[role="radiogroup"][aria-label="Agent 分组"]');
-const segments = () => [...(grouping()?.querySelectorAll<HTMLButtonElement>('[role="radio"]') ?? [])];
-const checked = () => segments().find((b) => b.getAttribute("aria-checked") === "true")?.getAttribute("aria-label");
 // the Agents block's body: the segments, the quick filter and the groups (the personal agents' Loading... is elsewhere)
 const agentsBlock = () => host.querySelector<HTMLElement>("[data-sidebar-agents]")!;
 const render = async () => {
@@ -96,7 +94,39 @@ afterEach(() => {
 });
 
 describe("persistent 2-tab grouping (状态 | 仓库) and dispatched tasks", () => {
-  it("renders 状态 | 仓库 persistently and shows supervised/worktree dispatched tasks in 派出任务 with 派出 badge", async () => {
+  it("defaults to merged repo grouping without the redundant 状态|仓库 bar, flattens status filters with repo hints, and renders 其他 for empty cwd", async () => {
+    const workingChat: Session = { ...agent, session_id: "s-work", title: "改发布脚本", cwd: "/code/weather", status: "working", state: "working" };
+    const unreadChat: Session = { machine_id: "mac", session_id: "s-unread", title: "已完成未看", cwd: "/code/business-meta", status: "idle", state: "unread" };
+    const blankCwdChat: Session = { machine_id: "mac", session_id: "s-blank", title: "无目录会话", cwd: "", status: "idle", state: "idle" };
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      if (url.endsWith("/api/v1/todos")) return json({ todos: [] });
+      if (url.endsWith("/api/v1/sessions")) return json({ sessions: [workingChat, unreadChat, blankCwdChat] });
+      if (url.endsWith("/api/v1/machines")) return json({ machines: [mac] });
+      return json({});
+    }));
+    await refresh();
+    await render();
+    expect(grouping()).toBeNull();
+    const allText = agentsBlock().textContent ?? "";
+    expect(allText).toContain("weather");
+    expect(allText).toContain("business-meta");
+    expect(allText).toContain("其他");
+    expect(allText.indexOf("weather")).toBeLessThan(allText.indexOf("其他"));
+    // Clicking a status filter pill switches to a flat list with repository hints.
+    const filterBar = agentsBlock().querySelector<HTMLElement>(`[role="radiogroup"][aria-label="${t("sidebar.quick_filters")}"]`)!;
+    const workingPill = [...filterBar.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((b) => b.textContent?.includes("工作中"))!;
+    act(() => workingPill.click());
+    await flush();
+    const flat = agentsBlock().querySelector<HTMLElement>("[data-testid=agent-filtered-flat]");
+    expect(flat).not.toBeNull();
+    expect(flat!.textContent).toContain("改发布脚本");
+    expect(flat!.textContent).toContain("weather");
+    expect(flat!.textContent).not.toContain("已完成未看");
+    expect(host.querySelector("[data-sidebar-agents-controls] [data-testid=agents-fold-all]")).toBeNull();
+  });
+
+  it("shows supervised/worktree dispatched tasks in 派出任务 with 派出 badge when By status is chosen", async () => {
+    localStorage.setItem("persona.agentGrouping", "state");
     const dispatchedWorker: Session = {
       machine_id: "mac",
       session_id: "s-dispatched",
@@ -130,8 +160,7 @@ describe("persistent 2-tab grouping (状态 | 仓库) and dispatched tasks", () 
     }));
     await refresh();
     await render();
-    expect(segments().map((b) => b.textContent)).toEqual(["状态", "仓库"]);
-    expect(checked()).toBe("按状态");
+    expect(grouping()).toBeNull();
     expect(agentsBlock().textContent).toContain("进行中");
     expect(agentsBlock().textContent).toContain("派出任务");
     expect(agentsBlock().textContent).toContain("修复 Persona 的 Codex 实例问题");
@@ -169,12 +198,15 @@ describe("persistent 2-tab grouping (状态 | 仓库) and dispatched tasks", () 
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("migrates legacy machine/space preferences to 仓库 and todo to 状态", async () => {
+  it("migrates legacy machine/space preferences to 仓库", async () => {
     localStorage.setItem("persona.agentGrouping", "machine");
     vi.stubGlobal("fetch", hub(() => json({ todos: [todo] })));
     await refresh();
     await render();
-    expect(checked()).toBe("按仓库");
+    expect(grouping()).toBeNull();
+    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Agent 列表选项"]')!.click());
+    const repoItem = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((el) => el.textContent === "按仓库")!;
+    expect(repoItem.getAttribute("aria-checked")).toBe("true");
     expect(agentsBlock().textContent).not.toContain("加载中…");
   });
 
@@ -418,9 +450,14 @@ describe("persistent 2-tab grouping (状态 | 仓库) and dispatched tasks", () 
     expect(text).not.toContain("临时探测脚本");
     expect(text).not.toContain("随手终端历史");
 
-    // Switching to By status still shows the active ~/.persona/scratch task in 进行中!
+    // Switching to By status via the list menu still shows the active ~/.persona/scratch task in 进行中!
     await act(async () => {
-      segments()[0]!.click();
+      host.querySelector<HTMLButtonElement>('button[aria-label="Agent 列表选项"]')!.click();
+      await Promise.resolve();
+    });
+    const stateItem = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((el) => el.textContent === "按状态")!;
+    await act(async () => {
+      stateItem.click();
       await Promise.resolve();
     });
     await flush();
@@ -475,7 +512,7 @@ describe("the fold-all button keeps the Agents controls", () => {
     filters: onScreen(agentsBlock().querySelector(`[role="radiogroup"][aria-label="${t("sidebar.quick_filters")}"]`)),
     filter: onScreen(agentsBlock().querySelector("[data-sidebar-agents-controls] [data-testid=agent-filter-button]")),
   });
-  const everyControl = { tabs: true, filters: true, filter: true };
+  const everyControl = { tabs: false, filters: true, filter: true };
   /** The agent's title, wherever the grouping draws it. */
   const agentShown = () => {
     const walk = document.createTreeWalker(agentsBlock(), NodeFilter.SHOW_TEXT);
@@ -495,7 +532,7 @@ describe("the fold-all button keeps the Agents controls", () => {
 
   it.each(["state", "repo"])("folds %s to its group headings and opens it again, the controls staying", async (mode) => {
     localStorage.setItem("persona.agentGrouping", mode);
-    const expectedControls = mode === "state" ? { tabs: true, filters: false, filter: true } : everyControl;
+    const expectedControls = everyControl;
     vi.stubGlobal("fetch", hub(() => json({ todos: [todo] })));
     await refresh();
     await render();
@@ -533,19 +570,18 @@ describe("the fold-all button keeps the Agents controls", () => {
 });
 
 describe("a hub without todos (GET /todos 404)", () => {
-  it("opens on 状态 cleanly with the 2-tab bar and omits legacy groupings from the list menu", async () => {
+  it("opens on merged 仓库 default without the grouping bar and exposes 按仓库 / 按状态 in the list menu", async () => {
     vi.stubGlobal("fetch", hub(() => json({ error: "not found" }, 404)));
     await refresh();
     await render();
-    expect(segments().map((b) => b.textContent)).toEqual(["状态", "仓库"]);
-    expect(checked()).toBe("按状态");
-    expect(agentsBlock().textContent).toContain("进行中");
+    expect(grouping()).toBeNull();
+    expect(agentsBlock().textContent).toContain("weather");
     expect(agentsBlock().textContent).toContain("改发布脚本");
     expect(agentsBlock().textContent).not.toContain("加载中…");
     expect(localStorage.getItem("persona.agentGrouping")).toBeNull();
     act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Agent 列表选项"]')!.click());
     const labels = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].map((el) => el.textContent);
-    expect(labels).toEqual(["按状态", "按仓库"]);
+    expect(labels).toEqual(["按仓库", "按状态"]);
   });
 });
 

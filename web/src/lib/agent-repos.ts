@@ -362,7 +362,7 @@ function buildRepos(sessions: Session[], machineId: string, compareSessions: (a:
     const worktrees = nestWorktrees(tree.worktrees, bucket.bySpace)
       .sort((a, b) => Number(b.main) - Number(a.main) || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
     return { ...tree, name: bucket.orca && !bucket.git ? orcaProjectName(tree.worktrees) : tree.name, worktrees };
-  }).sort((a, b) => a.name.localeCompare(b.name));
+  }).sort((a, b) => Number(!a.name) - Number(!b.name) || a.name.localeCompare(b.name));
 }
 
 /**
@@ -582,7 +582,7 @@ function catalogRepos(sessions: Session[], machine: Machine, options: RepoCatalo
   const navigation = options.navigationSessions?.filter((s) => !groupedNavigation.has(s)
     && (!query || `${s.title} ${s.cwd}`.toLocaleLowerCase().includes(query)));
   return [...repos.values(), ...legacyNavigationRepos(unmatched, machineId, { ...options, navigationSessions: navigation })]
-    .sort((a, b) => byWorkspacePin(a, b) || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
+    .sort((a, b) => byWorkspacePin(a, b) || Number(!a.name) - Number(!b.name) || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
 }
 
 export function buildRepoMachineTree(all: Session[], machines: Machine[], options?: RepoCatalogOptions): RepoMachine[] {

@@ -256,25 +256,21 @@ describe("folding a block of the sidebar", () => {
     expect(button("新建 Agent")).toBeDefined();
   });
 
-  it("tucks the grouping bar away under urgency default, showing segments once a non-state grouping is chosen", async () => {
+  it("hides the redundant grouping bar and switches grouping through the list menu", async () => {
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
-    const bar = host.querySelector<HTMLElement>('[role="radiogroup"][aria-label="Agent 分组"]')!;
-    expect(bar).not.toBeNull();
-    const segs = [...bar.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-    expect(segs.map((b) => b.textContent)).toEqual(["状态", "仓库"]);
-    expect(segs.map((b) => b.getAttribute("aria-label"))).toEqual(["按状态", "按仓库"]);
-    expect(segs[0].getAttribute("aria-checked")).toBe("true");
-    expect(segs.every((b) => b.className.includes("whitespace-nowrap"))).toBe(true);
-    act(() => segs[1].click());
-    expect(localStorage.getItem("persona.agentGrouping")).toBe("repo");
-    expect(segs[1].getAttribute("aria-checked")).toBe("true");
-    expect(segs[0].getAttribute("aria-checked")).toBe("false");
-    // Switching back to 状态 keeps the 2-tab bar visible
-    act(() => segs[0].click());
+    expect(host.querySelector('[role="radiogroup"][aria-label="Agent 分组"]')).toBeNull();
+    act(() => button("Agent 列表选项")!.click());
+    const menuItems = () => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')];
+    expect(menuItems().map((el) => el.textContent)).toEqual(["按仓库", "按状态"]);
+    expect(menuItems()[0].getAttribute("aria-checked")).toBe("true");
+    act(() => menuItems()[1].click());
     expect(localStorage.getItem("persona.agentGrouping")).toBe("state");
-    expect(host.querySelector('[role="radiogroup"][aria-label="Agent 分组"]')).not.toBeNull();
-    expect(segs[0].getAttribute("aria-checked")).toBe("true");
+    expect(host.querySelector('[role="radiogroup"][aria-label="Agent 分组"]')).toBeNull();
+    act(() => button("Agent 列表选项")!.click());
+    expect(menuItems()[1].getAttribute("aria-checked")).toBe("true");
+    act(() => menuItems()[0].click());
+    expect(localStorage.getItem("persona.agentGrouping")).toBe("repo");
   });
 
   it("keeps a grouping chosen before in the list menu", async () => {

@@ -20,8 +20,8 @@ describe("Agent 分组偏好", () => {
     expect(agentGrouping(null)).toBe("state");
     expect(agentGrouping("invalid")).toBe("state");
     for (const value of ["repo", "space", "state", "machine", "todo"]) expect(agentGrouping(value)).toBe(value);
-    expect(sidebarGrouping(null)).toBe("state");
-    expect(sidebarGrouping("todo")).toBe("state");
+    expect(sidebarGrouping(null)).toBe("repo");
+    expect(sidebarGrouping("todo")).toBe("repo");
     expect(sidebarGrouping("state")).toBe("state");
     expect(sidebarGrouping("repo")).toBe("repo");
     expect(sidebarGrouping("machine")).toBe("repo");
