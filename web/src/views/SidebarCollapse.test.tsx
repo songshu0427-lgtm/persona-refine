@@ -274,6 +274,7 @@ describe("folding a block of the sidebar", () => {
   });
 
   it("keeps a grouping chosen before in the list menu", async () => {
+    localStorage.setItem("persona.agentGrouping.v2", "1");
     localStorage.setItem("persona.agentGrouping", "state");
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
@@ -318,6 +319,7 @@ describe("ordering the Agents list (G099)", () => {
   });
 
   it("omits sorts under 按状态 while keeping grouping choices in the list menu", async () => {
+    localStorage.setItem("persona.agentGrouping.v2", "1");
     localStorage.setItem("persona.agentGrouping", "state");
     localStorage.setItem("persona.agentSort", "updated");
     await withAgent();

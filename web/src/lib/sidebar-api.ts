@@ -7,6 +7,7 @@ import { AGENT_GROUPINGS, SIDEBAR_GROUPINGS, sidebarGrouping, type AgentGrouping
 import { noteFoldAll } from "./fold-all";
 
 export const GROUPING_KEY = "persona.agentGrouping";
+export const GROUPING_MERGED_KEY = "persona.agentGrouping.v2";
 
 /** Both sidebar groupings (`state` and `repo`) read the complete list so dispatched tasks and repository worktrees separate cleanly. */
 export function pagedAgentList(o: { bounded: boolean; byTodo: boolean; todosSupported: boolean; pins: { sessions: string[]; spaces: string[] }; stored: string | null; several: boolean }): boolean {
@@ -85,6 +86,7 @@ export function nextGrouping(current: AgentGrouping, offered: readonly AgentGrou
 
 /** Choose a grouping from another navigation surface, keeping mounted sidebar and phone views in sync. */
 export function setAgentGrouping(grouping: AgentGrouping): void {
+  localStorage.setItem(GROUPING_MERGED_KEY, "1");
   storeValue(GROUPING_KEY, grouping);
   groupingListeners.forEach((listener) => listener(grouping));
 }

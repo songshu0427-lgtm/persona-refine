@@ -112,9 +112,12 @@ describe("persistent 2-tab grouping (状态 | 仓库) and dispatched tasks", () 
     expect(allText).toContain("business-meta");
     expect(allText).toContain("其他");
     expect(allText.indexOf("weather")).toBeLessThan(allText.indexOf("其他"));
-    // Clicking a status filter pill switches to a flat list with repository hints.
+    // Clicking a status filter pill switches to a flat list with repository hints; the first pill merges 全部 into 项目.
     const filterBar = agentsBlock().querySelector<HTMLElement>(`[role="radiogroup"][aria-label="${t("sidebar.quick_filters")}"]`)!;
-    const workingPill = [...filterBar.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((b) => b.textContent?.includes("工作中"))!;
+    const pills = [...filterBar.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    expect(pills[0]!.textContent).toBe("项目");
+    expect(pills.some((b) => b.textContent === "全部")).toBe(false);
+    const workingPill = pills.find((b) => b.textContent?.includes("工作中"))!;
     act(() => workingPill.click());
     await flush();
     const flat = agentsBlock().querySelector<HTMLElement>("[data-testid=agent-filtered-flat]");
@@ -125,7 +128,18 @@ describe("persistent 2-tab grouping (状态 | 仓库) and dispatched tasks", () 
     expect(host.querySelector("[data-sidebar-agents-controls] [data-testid=agents-fold-all]")).toBeNull();
   });
 
+  it("auto-migrates legacy saved state grouping to merged 项目 (repo) view once", async () => {
+    localStorage.setItem("persona.agentGrouping", "state");
+    vi.stubGlobal("fetch", hub(() => json({ todos: [] })));
+    await refresh();
+    await render();
+    expect(localStorage.getItem("persona.agentGrouping")).toBe("repo");
+    expect(localStorage.getItem("persona.agentGrouping.v2")).toBe("1");
+    expect(agentsBlock().textContent).toContain("weather");
+  });
+
   it("shows supervised/worktree dispatched tasks in 派出任务 with 派出 badge when By status is chosen", async () => {
+    localStorage.setItem("persona.agentGrouping.v2", "1");
     localStorage.setItem("persona.agentGrouping", "state");
     const dispatchedWorker: Session = {
       machine_id: "mac",
@@ -468,6 +482,7 @@ describe("persistent 2-tab grouping (状态 | 仓库) and dispatched tasks", () 
 
 describe("group controls in every Agents view", () => {
   it.each(["state", "repo"])("opens and folds all levels in %s without folding the block", async (mode) => {
+    localStorage.setItem("persona.agentGrouping.v2", "1");
     localStorage.setItem("persona.agentGrouping", mode);
     vi.stubGlobal("fetch", hub(() => json({ todos: [todo] })));
     await refresh();
@@ -531,6 +546,7 @@ describe("the fold-all button keeps the Agents controls", () => {
   };
 
   it.each(["state", "repo"])("folds %s to its group headings and opens it again, the controls staying", async (mode) => {
+    localStorage.setItem("persona.agentGrouping.v2", "1");
     localStorage.setItem("persona.agentGrouping", mode);
     const expectedControls = everyControl;
     vi.stubGlobal("fetch", hub(() => json({ todos: [todo] })));

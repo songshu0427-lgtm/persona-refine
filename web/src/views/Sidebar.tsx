@@ -51,7 +51,7 @@ import type { MenuAt } from "../ui/menu-model";
 import { lazyDialog } from "./LazyOverlay";
 import { FoldScope, useFolded } from "../lib/use-folded";
 import { clipsOverflow, glideBox, glideStyle, sameBox, type GlideBox, type Span } from "../lib/glide";
-import { AGENTS_FOLD, onGrouping } from "../lib/sidebar-api";
+import { AGENTS_FOLD, GROUPING_MERGED_KEY, onGrouping } from "../lib/sidebar-api";
 import { jumpHint, useBindings } from "../lib/shortcuts";
 import { markAllSeenLabel, stateCount } from "../lib/state-labels";
 import { ListError } from "../ui/ListError";
@@ -594,10 +594,19 @@ const agentsReadFailed = (error: string) => t("sidebar.agents_read_failed", { er
 
 function AgentsBlock(props: AgentsBlockProps) {
   const hubUnreachable = useHubUnreachable();
-  const [stored, setGrouping] = useState(() => storedValue("persona.agentGrouping"));
+  const [stored, setGrouping] = useState(() => {
+    const v = storedValue("persona.agentGrouping");
+    if (v === "state" && localStorage.getItem(GROUPING_MERGED_KEY) !== "1") {
+      storeValue("persona.agentGrouping", "repo");
+      localStorage.setItem(GROUPING_MERGED_KEY, "1");
+      return "repo";
+    }
+    return v;
+  });
   useEffect(() => onGrouping(setGrouping), []);
   const grouping: AgentGrouping = sidebarGrouping(stored);
   const chooseGrouping = useCallback((g: AgentGrouping) => {
+    localStorage.setItem(GROUPING_MERGED_KEY, "1");
     storeValue("persona.agentGrouping", g);
     setGrouping(g);
     props.hover(null);
@@ -839,7 +848,7 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
         {add && <AgentsAdd onNewAgent={onNewAgent} onNavigate={onNavigate} />}
       </div>
       <Collapse open={!folded} sidebarFold>
-        <FilterBar selection={filter} counts={filterTotals} onChoose={choose} botmux={botmux} />
+        <FilterBar selection={filter} counts={filterTotals} onChoose={choose} botmux={botmux} allLabel={shownGrouping === "repo" ? t("lib-agent-groups.seg_project") : undefined} />
       </Collapse>
       </div>
     }>
@@ -925,7 +934,7 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
 /** "All" / "Needs you" / "Unread" / "Working" with their counts (iOS QuickFilterBar): "All" and the states that have agents now; the
  * chosen one stays while it empties, so it can be left. Then "botmux" (#2786), when there are botmux sessions: a
  * show / hide switch that stacks on any filter. Hidden when there is nothing to pick. */
-const FilterBar = memo(function FilterBar({ selection, counts, onChoose, botmux }: { selection: AgentFilter; counts: FilterCounts; onChoose: (f: AgentFilter) => void; botmux?: { hidden: boolean; onToggle: () => void } }) {
+const FilterBar = memo(function FilterBar({ selection, counts, onChoose, botmux, allLabel }: { selection: AgentFilter; counts: FilterCounts; onChoose: (f: AgentFilter) => void; botmux?: { hidden: boolean; onToggle: () => void }; allLabel?: string }) {
   const keys = shownFilters(selection, counts);
   if (keys.length < 2 && !botmux) return null;
   return (
@@ -933,6 +942,7 @@ const FilterBar = memo(function FilterBar({ selection, counts, onChoose, botmux 
       <div role="radiogroup" aria-label={t("sidebar.quick_filters")} className="contents">
       {keys.map((k) => {
         const f = AGENT_FILTERS.find((x) => x.key === k)!;
+        const label = k === "all" && allLabel ? allLabel : f.label;
         const on = k === selection;
         const n = k === "all" ? undefined : counts[k];
         return (
@@ -941,7 +951,7 @@ const FilterBar = memo(function FilterBar({ selection, counts, onChoose, botmux 
             type="button"
             role="radio"
             aria-checked={on}
-            aria-label={n === undefined ? f.label : `${f.label} ${n}`}
+            aria-label={n === undefined ? label : `${label} ${n}`}
             onClick={() => onChoose(k)}
             className={cx(
               "touch-hit relative z-10 flex h-6 items-center gap-1 whitespace-nowrap rounded-full px-[7px] text-[11.5px] transition-[background-color,color,box-shadow] duration-150",
@@ -949,7 +959,7 @@ const FilterBar = memo(function FilterBar({ selection, counts, onChoose, botmux 
             )}
           >
             {f.state && <StatusMark state={f.state} size="sm" waiting={k === "bg_waiting"} />}
-            {f.label}
+            {label}
             {n !== undefined && <span className={cx("tabular-nums", on ? "text-ink-2" : "text-ink-3")}>{n}</span>}
           </button>
         );
