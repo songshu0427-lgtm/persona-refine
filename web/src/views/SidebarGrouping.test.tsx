@@ -129,8 +129,10 @@ describe("persistent 2-tab grouping (状态 | 仓库) and dispatched tasks", () 
     expect(host.querySelector("[data-sidebar-agents-controls] [data-testid=agents-fold-all]")).toBeNull();
   });
 
-  it("shows ALL live and offline sessions chronologically under the 最近 pill without 40-row or 8-row caps", async () => {
-    const liveChat: Session = { machine_id: "mac", session_id: "s-live", title: "最新活跃会话", cwd: "/code/alpha", status: "idle", state: "idle", updated_at: "2026-12-05T10:00:00Z" };
+  it("shows ALL sessions in expanded mini-groups (进行中 / 完成未看 / 最近) under the 最近 pill without 40-row or 8-row caps", async () => {
+    const workingOld: Session = { machine_id: "mac", session_id: "s-work-old", title: "昨天开始的工作中会话", cwd: "/code/alpha", status: "working", state: "working", updated_at: "2026-12-04T10:00:00Z" };
+    const unreadChat: Session = { machine_id: "mac", session_id: "s-unread", title: "完成未看会话", cwd: "/code/alpha", status: "idle", state: "unread", updated_at: "2026-12-05T08:00:00Z" };
+    const liveChat: Session = { machine_id: "mac", session_id: "s-live", title: "最新已读会话", cwd: "/code/alpha", status: "idle", state: "idle", updated_at: "2026-12-05T10:00:00Z" };
     const offlineChats: Session[] = Array.from({ length: 45 }, (_, i) => ({
       machine_id: "mac",
       session_id: `s-off-${i}`,
@@ -142,33 +144,56 @@ describe("persistent 2-tab grouping (状态 | 仓库) and dispatched tasks", () 
     }));
     vi.stubGlobal("fetch", vi.fn((url: string) => {
       if (url.endsWith("/api/v1/todos")) return json({ todos: [] });
-      if (url.endsWith("/api/v1/sessions")) return json({ sessions: [liveChat, ...offlineChats] });
+      if (url.endsWith("/api/v1/sessions")) return json({ sessions: [liveChat, unreadChat, workingOld, ...offlineChats] });
       if (url.endsWith("/api/v1/machines")) return json({ machines: [mac] });
       return json({});
     }));
     await refresh();
     await render();
-    // Even with zero active status counts (needs/unread/working = 0), 项目 | 最近 stay visible.
     const filterBar = agentsBlock().querySelector<HTMLElement>(`[role="radiogroup"][aria-label="${t("sidebar.quick_filters")}"]`)!;
     const pills = [...filterBar.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-    expect(pills.map((b) => b.textContent)).toEqual(["项目", "最近"]);
+    expect(pills[0]!.textContent).toBe("项目");
+    expect(pills[1]!.textContent).toBe("最近");
     act(() => pills[1]!.click());
     await flush();
     expect(localStorage.getItem("persona.agentFilter")).toBe("recent");
-    const recentFlat = agentsBlock().querySelector<HTMLElement>("[data-testid=agent-recent-flat]");
-    expect(recentFlat).not.toBeNull();
-    expect(host.querySelector("[data-sidebar-agents-controls] [data-testid=agents-fold-all]")).toBeNull();
-    const links = [...recentFlat!.querySelectorAll("a")];
-    expect(links).toHaveLength(46);
-    expect(links[0]!.textContent).toContain("最新活跃会话");
-    expect(links[45]!.textContent).toContain("历史会话-44");
-    expect(recentFlat!.textContent).not.toContain("再显示");
+    const box = agentsBlock().querySelector<HTMLElement>("[data-testid=agent-recent-groups]");
+    expect(box).not.toBeNull();
+    // Fold-all stays available because 最近 renders collapsible mini-groups.
+    expect(host.querySelector("[data-sidebar-agents-controls] [data-testid=agents-fold-all]")).not.toBeNull();
+    const text = box!.textContent ?? "";
+    expect(text).toContain("进行中");
+    expect(text).toContain("完成未看");
+    expect(text).toContain("最近");
+    expect(text.indexOf("昨天开始的工作中会话")).toBeLessThan(text.indexOf("完成未看会话"));
+    expect(text.indexOf("完成未看会话")).toBeLessThan(text.indexOf("最新已读会话"));
+    const links = [...box!.querySelectorAll("a")];
+    expect(links).toHaveLength(48);
+    expect(links[0]!.textContent).toContain("昨天开始的工作中会话");
+    expect(links[1]!.textContent).toContain("完成未看会话");
+    expect(links[2]!.textContent).toContain("最新已读会话");
+    expect(links[47]!.textContent).toContain("历史会话-44");
+    expect(text).not.toContain("再显示");
     // Clicking 项目 returns to repo folders.
     act(() => pills[0]!.click());
     await flush();
     expect(localStorage.getItem("persona.agentFilter")).toBe("all");
-    expect(agentsBlock().querySelector("[data-testid=agent-recent-flat]")).toBeNull();
+    expect(agentsBlock().querySelector("[data-testid=agent-recent-groups]")).toBeNull();
     expect(agentsBlock().textContent).toContain("alpha");
+  });
+
+  it("keeps 项目 | 最近 pills visible even when all status counts are zero", async () => {
+    const idleChat: Session = { machine_id: "mac", session_id: "s-idle", title: "空闲会话", cwd: "/code/alpha", status: "idle", state: "idle", updated_at: "2026-12-05T10:00:00Z" };
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      if (url.endsWith("/api/v1/todos")) return json({ todos: [] });
+      if (url.endsWith("/api/v1/sessions")) return json({ sessions: [idleChat] });
+      if (url.endsWith("/api/v1/machines")) return json({ machines: [mac] });
+      return json({});
+    }));
+    await refresh();
+    await render();
+    const filterBar = agentsBlock().querySelector<HTMLElement>(`[role="radiogroup"][aria-label="${t("sidebar.quick_filters")}"]`)!;
+    expect([...filterBar.querySelectorAll<HTMLButtonElement>('[role="radio"]')].map((b) => b.textContent)).toEqual(["项目", "最近"]);
   });
 
   it("auto-migrates legacy saved state grouping to merged 项目 (repo) view once", async () => {

@@ -298,3 +298,30 @@ export function buildAgentGroups(all: Session[], machines: Machine[], _grouping:
     sessions: g.key === "state:recent" ? g.sessions.sort(byAttention) : g.sessions.sort(byDate),
   }));
 }
+
+/** Mini-groups for the merged sidebar's 最近 tab: needs you, in progress, finished unread, all remaining recent
+ *  (live + offline, uncapped), and muted (folded), each sorted newest-updated first with no initialLimit truncation. */
+export function buildRecentGroups(all: Session[], mutes: AgentMutes = NO_MUTES): AgentGroup[] {
+  const groups: AgentGroup[] = [
+    { key: "recent:needs", name: stateName("needs_you"), state: "needs_you", sessions: [] },
+    { key: "recent:working", name: t("sidebar.in_progress"), state: "working", sessions: [] },
+    { key: "recent:unread", name: stateName("unread"), state: "unread", sessions: [] },
+    { key: "recent:all", name: t("sidebar.recent_chats"), sessions: [] },
+    { key: "recent:muted", name: t("lib-agent-groups.state_muted"), sessions: [], folded: true },
+  ];
+  for (const s of all) {
+    if (s.assistant) continue;
+    const state = stateOf(s);
+    const waiting = isWaiting(s);
+    const muted = isMuted(s, mutes);
+    const index = state === "needs_you" || awaitsReply(s, mutes) ? 0
+      : muted && (state === "working" || state === "unread" || waiting) ? 4
+      : state === "working" || backgroundWaiting(s) || waiting ? 1
+      : state === "unread" || justFinished(s, mutes) ? 2
+      : 3;
+    groups[index].sessions.push(s);
+  }
+  const byLatest = (a: Session, b: Session) =>
+    byTime(b.updated_at, a.updated_at) || a.session_id.localeCompare(b.session_id) || a.machine_id.localeCompare(b.machine_id);
+  return groups.filter((g) => g.sessions.length).map((g) => ({ ...g, sessions: g.sessions.sort(byLatest) }));
+}

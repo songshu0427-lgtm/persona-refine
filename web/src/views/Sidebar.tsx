@@ -12,7 +12,7 @@ import { applyDimensionFilters, buildAgentFacets, DEFAULT_DIMENSION_FILTERS, has
 import { setAgentListFilters, useAgentListFilters } from "../lib/agent-list-filters";
 import { AGENT_SORT_KEY, AGENT_SORTS, agentSort, byUpdated, repoMachinesByUpdate, type AgentSort } from "../lib/agent-sort";
 import { AgentChatListRow, AgentFilterButton, AgentFilterChips } from "./agents/AgentChatListControls";
-import { type AgentGrouping, buildAgentGroups, byRepoActivity, codexMachinesWithSidebarProjects, dispatchedSessionKeys, isDispatchedSession, isRepoOfflineRetained, sessionHost, SIDEBAR_GROUPINGS, sidebarGrouping, splitAgentSessions, todoSessionKeys, type AgentGroup } from "../lib/agent-groups";
+import { type AgentGrouping, buildAgentGroups, buildRecentGroups, byRepoActivity, codexMachinesWithSidebarProjects, dispatchedSessionKeys, isDispatchedSession, isRepoOfflineRetained, sessionHost, SIDEBAR_GROUPINGS, sidebarGrouping, splitAgentSessions, todoSessionKeys, type AgentGroup } from "../lib/agent-groups";
 import { buildRepoMachineTree, hasWorkspacePin } from "../lib/agent-repos";
 import { useWorkspaceCatalog } from "../lib/workspace-catalog";
 import { keyedRefs } from "../lib/keyed-refs";
@@ -780,14 +780,17 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
     : sessionsPending ? <p className="px-2 py-1 text-[12px] text-ink-3">{t("sidebar.loading")}</p>
     : null;
   const holdsSession = (s: Session) => rowKey(s) === activeKey || holdsRow(sideChildren.get(agentKey(s)) ?? [], activeKey);
-  const flatFilteredMode = !chatList && shownGrouping === "repo" && (filter !== "all" || recentActive);
-  const flatFiltered = useMemo(() => {
-    if (recentActive) {
-      const keys = new Set(pinnedAgents.map(agentKey));
-      return (keys.size ? allRecentPool.filter((s) => !keys.has(agentKey(s))) : [...allRecentPool]).sort(byUpdated);
-    }
-    return flatFilteredMode ? [...unpinned].sort(byUpdate ? byUpdated : byRepoActivity) : [];
-  }, [recentActive, pinnedAgents, allRecentPool, flatFilteredMode, unpinned, byUpdate]);
+  const flatFilteredMode = !chatList && shownGrouping === "repo" && filter !== "all";
+  const flatFiltered = useMemo(
+    () => (flatFilteredMode ? [...unpinned].sort(byUpdate ? byUpdated : byRepoActivity) : []),
+    [flatFilteredMode, unpinned, byUpdate],
+  );
+  const recentGroups = useMemo(() => {
+    if (!recentActive) return [];
+    const keys = new Set(pinnedAgents.map(agentKey));
+    const pool = keys.size ? allRecentPool.filter((s) => !keys.has(agentKey(s))) : allRecentPool;
+    return buildRecentGroups(pool, mutes);
+  }, [recentActive, pinnedAgents, allRecentPool, mutes]);
   const repoMachines = useMemo(() => {
     if (shownGrouping !== "repo" || filter !== "all" || recentActive) return [];
     const built = buildRepoMachineTree(unpinned, machines, { ...catalog, hiddenSources: botmuxHidden ? ["botmux"] : undefined, navigationSessions: [...shown, ...pinnedAgents.filter((p) => !shown.includes(p))], hideEmpty: filtered, compareSessions: byUpdate ? byUpdated : byRepoActivity });
@@ -892,7 +895,7 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
         </button>
       )}
 
-      {!listNote && filtered && (recentActive ? flatFiltered.length : shown.length) === 0 && pinnedAgents.length === 0 && (
+      {!listNote && filtered && (recentActive ? recentGroups.length : shown.length) === 0 && pinnedAgents.length === 0 && (
         <div className="mt-2 flex items-center gap-2 px-2 py-1.5 text-[12px] text-ink-3">
           <span className="min-w-0 flex-1 truncate">{filter !== "all" ? t("sidebar.filter_empty", { filter: AGENT_FILTERS.find((f) => f.key === filter)!.label }) : t("sidebar.no_match")}</span>
           <button type="button" onClick={() => { choose("all"); setDimFilters(DEFAULT_DIMENSION_FILTERS); }} className="touch-hit relative z-10 shrink-0 whitespace-nowrap rounded-control px-1.5 py-0.5 text-[12px] font-medium text-accent-ink hover:bg-hover">{t("sidebar.show_all")}</button>
@@ -923,8 +926,14 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
             return <AgentChatListRow key={key} s={s} k={key} reg={reg} hover={hover} active={activeKey === key} to={{ name: "session", mid: s.machine_id, sid: s.session_id }} go={go} pinned={false} mutes={mutes} filters={dimFilters} ctx={evalCtx} onMenu={onRowMenu} />;
           }} />
         </div>
+      ) : recentActive ? (
+        <div data-testid="agent-recent-groups">
+          {recentGroups.map((group) => (
+            <AgentSection key={group.key} group={group} machines={machines} sideChildren={sideChildren} reg={reg} hover={hover} activeKey={activeKey} go={go} onRowMenu={onRowMenu} onNavigate={onNavigate} />
+          ))}
+        </div>
       ) : flatFilteredMode ? (
-        <div className="mt-1 flex flex-col gap-px" data-testid={recentActive ? "agent-recent-flat" : "agent-filtered-flat"}>
+        <div className="mt-1 flex flex-col gap-px" data-testid="agent-filtered-flat">
           <WindowedRows items={flatFiltered} holds={holdsSession} render={(s) => {
             const context = [s.space_name || baseName(s.cwd), machines.length > 1 ? machineWithHub(s.machine_id, machines) : ""].filter(Boolean).join(" · ");
             return <SidebarSessionItem key={`s:${s.machine_id}/${s.session_id}`} s={s} sides={sideChildren.get(agentKey(s))} reg={reg} hover={hover} activeKey={activeKey} go={go} hint={context} hideDispatchedBadge onRowMenu={onRowMenu} />;
