@@ -49,7 +49,7 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Dat
 
   if (!top.length) return null;
   return (
-    <div ref={ref} className="relative shrink-0 px-2.5 pb-2.5 pt-1" data-usage-bars>
+    <div ref={ref} className="relative shrink-0 border-t border-line bg-canvas px-2.5 py-2" data-usage-bars>
       {open && <UsagePopover accounts={live} unconnected={unconnected} onClose={() => setOpen(false)} />}
       <button
         type="button"

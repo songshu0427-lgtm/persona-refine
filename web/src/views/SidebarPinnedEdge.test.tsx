@@ -60,8 +60,17 @@ const report = (mark: Element, where: "above" | "in" | "clipped") => act(() => w
 const edged = () => [...host.querySelectorAll("[data-sidebar-group-heading][data-edge]")].map((h) => h.textContent);
 
 describe("a pinned sidebar heading (audit item 51)", () => {
+  it("stays in normal document flow without sticky observers by default", () => {
+    const beforeObs = intersections.reduce((n, o) => n + o.targets.size, 0);
+    const beforeSize = sizes.reduce((n, o) => n + o.targets.size, 0);
+    act(() => root.render(<Section title="Static Group" folded={false} onToggle={() => {}}><p>row</p></Section>));
+    expect(heading("Static Group").classList.contains("sidebar-group-heading")).toBe(false);
+    expect(intersections.reduce((n, o) => n + o.targets.size, 0)).toBe(beforeObs);
+    expect(sizes.reduce((n, o) => n + o.targets.size, 0)).toBe(beforeSize);
+  });
+
   it("draws its edge while its group's top has gone under it and its end has not, and none at rest", () => {
-    act(() => root.render(<Section title="Persona 对话" folded={false} onToggle={() => {}}><p>再显示 3 个</p></Section>));
+    act(() => root.render(<Section sticky title="Persona 对话" folded={false} onToggle={() => {}}><p>再显示 3 个</p></Section>));
     const [start, end] = marks("Persona 对话");
     report(start!, "in");
     report(end!, "in");
@@ -80,8 +89,8 @@ describe("a pinned sidebar heading (audit item 51)", () => {
 
   it("puts the edge under the innermost pinned heading only, and gives it back to the outer one when that is pushed out", () => {
     act(() => root.render(
-      <SidebarGroup heading={<span>Agents</span>}>
-        <Section title="天气 App 发 1.3 版" folded={false} onToggle={() => {}}><p>row</p></Section>
+      <SidebarGroup sticky heading={<span>Agents</span>}>
+        <Section sticky title="天气 App 发 1.3 版" folded={false} onToggle={() => {}}><p>row</p></Section>
       </SidebarGroup>,
     ));
     const [outer] = marks("Agents");
@@ -98,8 +107,8 @@ describe("a pinned sidebar heading (audit item 51)", () => {
 
   it("gives the outer heading its edge back when a pinned inner group goes away", () => {
     const tree = (inner: boolean) => (
-      <SidebarGroup heading={<span>Agents</span>}>
-        {inner && <Section title="检查 PR #42" folded={false} onToggle={() => {}}><p>row</p></Section>}
+      <SidebarGroup sticky heading={<span>Agents</span>}>
+        {inner && <Section sticky title="检查 PR #42" folded={false} onToggle={() => {}}><p>row</p></Section>}
       </SidebarGroup>
     );
     act(() => root.render(tree(true)));
@@ -111,13 +120,13 @@ describe("a pinned sidebar heading (audit item 51)", () => {
   });
 
   it("does not take a mark clipped out of view inside the list (a fold opening) as pinned", () => {
-    act(() => root.render(<Section title="Pages" folded={false} onToggle={() => {}}><p>row</p></Section>));
+    act(() => root.render(<Section sticky title="Pages" folded={false} onToggle={() => {}}><p>row</p></Section>));
     report(marks("Pages")[0]!, "clipped");
     expect(edged()).toEqual([]);
   });
 
   it("raises its marks by where the heading sticks, the end one by the heading's height too, in a view open below the list", () => {
-    act(() => root.render(<Section title="Pages" folded={false} onToggle={() => {}}><p>row</p></Section>));
+    act(() => root.render(<Section sticky title="Pages" folded={false} onToggle={() => {}}><p>row</p></Section>));
     const [start, end] = marks("Pages");
     // the browser's layout reports the heading 24 px tall
     const h = heading("Pages");

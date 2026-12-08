@@ -60,7 +60,7 @@ afterEach(() => {
 });
 
 describe("hovering sidebar rows", () => {
-  it("moves the highlight without re-rendering the sidebar", async () => {
+  it("uses pure CSS row hover with zero JS overlay, zero layout reads, and zero sidebar re-renders", async () => {
     let commits = 0;
     await act(() => refresh());
     act(() =>
@@ -72,7 +72,7 @@ describe("hovering sidebar rows", () => {
     );
     await flush();
     const list = host.querySelector<HTMLElement>("[data-sidebar-rows]")!;
-    const glide = list.querySelector<HTMLElement>("[data-glide]")!;
+    expect(list.querySelector("[data-glide]")).toBeNull();
     const showMore = [...list.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("再显示"));
     if (showMore) {
       act(() => showMore.click());
@@ -81,24 +81,25 @@ describe("hovering sidebar rows", () => {
     const links = [...list.querySelectorAll<HTMLAnchorElement>("a")].filter((a) => a.textContent?.includes("task ")).slice(0, 10);
     expect(links).toHaveLength(10);
     expect(host.textContent).toContain("task 12");
+    for (const a of links) {
+      expect(a.className).toContain("hover:bg-hover");
+    }
     calls.sidebar = calls.agents = 0;
     commits = 0;
+    const rectSpy = vi.mocked(HTMLElement.prototype.getBoundingClientRect);
+    rectSpy.mockClear();
 
-    const places = new Set<string>();
     for (const a of links) {
       act(() => void a.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: null })));
-      expect(glide.style.opacity).toBe("1");
-      places.add(glide.style.transform);
     }
-    // each row put the box at its own place
-    expect(places.size).toBe(10);
-    console.info(`10 hovers: Sidebar renders ${calls.sidebar}, AgentsBlock renders ${calls.agents}, commits ${commits}`);
+    expect(rectSpy).not.toHaveBeenCalled();
     expect(calls.sidebar).toBe(0);
     expect(calls.agents).toBe(0);
+    expect(commits).toBe(0);
 
-    // the pointer leaves the list: the box goes back to the open row; this route has none in the list, so it fades out
     act(() => void links[9].dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body })));
-    expect(glide.style.opacity).toBe("0");
+    expect(rectSpy).not.toHaveBeenCalled();
     expect(calls.sidebar).toBe(0);
+    expect(commits).toBe(0);
   });
 });

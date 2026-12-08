@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../i18n";
 import { stateCount } from "../lib/state-labels";
-import { Collapse, cx, sidebarFoldMotion } from "../ui/atoms";
+import { cx, sidebarFoldMotion } from "../ui/atoms";
 import { contextMenuProps } from "../ui/context-menu";
 import { Icon } from "../ui/icons";
 import type { MenuAt } from "../ui/menu-model";
@@ -59,18 +59,19 @@ function PinMark({ mark, above }: { mark: React.RefObject<HTMLSpanElement | null
   return <span aria-hidden className="relative block h-0"><span ref={mark} className="pointer-events-none absolute left-0 h-px w-px" style={{ top: `calc(-1 * (var(--sidebar-sticky-top, 0px) + ${above}px))` }} /></span>;
 }
 
-/** Real headings stay interactive while pinned; each nested group reserves its parent's measured height. */
-export function SidebarGroup({ heading, children, className }: { heading: React.ReactNode; children: React.ReactNode; className?: string }) {
+/** Sidebar group container. Only top-level sticky controls (opt-in `sticky`) stay pinned; nested machine/project
+ *  headings stay in normal document flow so multiple sticky headers never stack, shift heights, or swallow clicks. */
+export function SidebarGroup({ heading, children, className, sticky = false }: { heading: React.ReactNode; children: React.ReactNode; className?: string; sticky?: boolean }) {
   const { offset: above, depth, pinned: toParent } = useContext(GroupHeadingOffset);
   const ref = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState(0);
   const start = useRef<HTMLSpanElement>(null);
   const end = useRef<HTMLSpanElement>(null);
-  // the edge goes under the innermost pinned heading only: a nested heading pinned below this one takes it
   const pin = useRef({ start: false, end: false, pinned: false, inner: 0 });
   const edge = useCallback(() => { ref.current?.toggleAttribute("data-edge", pin.current.pinned && pin.current.inner === 0); }, []);
   const innerPinned = useCallback((by: 1 | -1) => { pin.current.inner += by; edge(); }, [edge]);
   useEffect(() => {
+    if (!sticky) return;
     const scroller = start.current?.closest("[data-row-scroller]");
     if (!start.current || !end.current || !scroller || typeof IntersectionObserver === "undefined") return;
     const p = pin.current;
@@ -83,19 +84,28 @@ export function SidebarGroup({ heading, children, className }: { heading: React.
     };
     const stops = [watchPin(start.current, scroller, (a) => { p.start = a; update(); }), watchPin(end.current, scroller, (a) => { p.end = a; update(); })];
     return () => { for (const stop of stops) stop(); p.start = p.end = false; update(); };
-  }, [toParent, edge]);
+  }, [sticky, toParent, edge]);
   useLayoutEffect(() => {
+    if (!sticky) return;
     const el = ref.current;
     if (!el) return;
     const scroller = el.closest<HTMLElement>("[data-sidebar-rows]");
     const controls = el.querySelector("[data-sidebar-agents-controls]");
-    const stop = watchHeading(el, (height) => {
-      setHeight(height);
-      if (controls) scroller?.style.setProperty("--sidebar-controls-height", `${height}px`);
+    const stop = watchHeading(el, (h) => {
+      setHeight(h);
+      if (controls) scroller?.style.setProperty("--sidebar-controls-height", `${h}px`);
     });
     return () => { stop(); if (controls) scroller?.style.removeProperty("--sidebar-controls-height"); };
-  }, []);
-  const nested = useMemo(() => ({ offset: above + height, depth: depth + 1, pinned: innerPinned }), [above, height, depth, innerPinned]);
+  }, [sticky]);
+  const nested = useMemo(() => ({ offset: above + (sticky ? height : 0), depth: depth + 1, pinned: innerPinned }), [above, sticky, height, depth, innerPinned]);
+  if (!sticky) {
+    return (
+      <div className={className} data-sidebar-group>
+        <div ref={ref} data-sidebar-group-heading>{heading}</div>
+        {children}
+      </div>
+    );
+  }
   return <div className={className} data-sidebar-group>
     <PinMark mark={start} above={above} />
     <div ref={ref} data-sidebar-group-heading className="sidebar-group-heading" style={{ top: `calc(var(--sidebar-sticky-top, 0px) + ${above}px)`, zIndex: 24 - depth }}>{heading}</div>
@@ -104,24 +114,19 @@ export function SidebarGroup({ heading, children, className }: { heading: React.
   </div>;
 }
 
-/** A sidebar group: its heading folds it. The heading selects no text, so a press-and-drag over the list paints no
- *  selection behind it (#6458); what a group holds, when its name does not say, is an ⓘ in `right` (InfoTip).
- *  `top`: one of the sidebar's top-level headings (Pages, Persona chats, Personal Agents), whose row is the Agents
- *  title row's box, `sidebar-heading` (#10637), whatever `right` carries; a group's heading inside a list keeps its own. */
-export function Section({ title, children, folded, onToggle, right, onMenu, first, top }: { title: React.ReactNode; children: React.ReactNode; folded: boolean; onToggle: () => void; right?: React.ReactNode; onMenu?: (at: MenuAt, el: HTMLElement) => void; first?: boolean; top?: boolean }) {
+/** A sidebar group: its heading folds it instantaneously (no sluggish grid-row transition interfering with clicks). */
+export function Section({ title, children, folded, onToggle, right, onMenu, first, top, sticky }: { title: React.ReactNode; children: React.ReactNode; folded: boolean; onToggle: () => void; right?: React.ReactNode; onMenu?: (at: MenuAt, el: HTMLElement) => void; first?: boolean; top?: boolean; sticky?: boolean }) {
   return (
-    <SidebarGroup className={first ? "mt-1" : "mt-3"} heading={
-      <div className={cx("group/sec relative flex select-none items-center gap-1 px-2 pb-1", top && "sidebar-heading")} {...(onMenu ? contextMenuProps(onMenu) : {})}>
-        <button type="button" aria-expanded={!folded} onClick={onToggle} className="touch-hit relative z-10 flex min-w-0 flex-1 items-center gap-1 whitespace-nowrap text-left text-[11px] font-semibold text-ink-3 hover:text-ink-2">
-          <span className="min-w-0 truncate">{title}</span>
-          <Icon name="chevron" size={10} stroke={2.4} className="shrink-0 transition-transform" style={{ ...sidebarFoldMotion(!folded), transform: folded ? "rotate(-90deg)" : "none" }} />
+    <SidebarGroup sticky={sticky} className={first ? "mt-1" : "mt-2.5"} heading={
+      <div className={cx("group/sec relative flex select-none items-center gap-1 rounded-control px-2 py-1 hover:bg-hover", top && "sidebar-heading")} {...(onMenu ? contextMenuProps(onMenu) : {})}>
+        <button type="button" aria-expanded={!folded} onClick={onToggle} className="touch-hit relative z-10 flex min-w-0 flex-1 items-center gap-1.5 whitespace-nowrap text-left text-[11.5px] font-semibold text-ink-3 hover:text-ink-2">
+          <span className="min-w-0 flex-1 truncate">{title}</span>
+          <Icon name="chevron" size={10} stroke={2.4} className="shrink-0 opacity-70 transition-transform" style={{ ...sidebarFoldMotion(!folded), transform: folded ? "rotate(-90deg)" : "none" }} />
         </button>
         {right}
       </div>
     }>
-      <Collapse open={!folded} sidebarFold unclipped>
-        <div className="flex flex-col gap-px" inert={folded || undefined}>{children}</div>
-      </Collapse>
+      {!folded && <div className="mt-0.5 flex flex-col gap-px">{children}</div>}
     </SidebarGroup>
   );
 }

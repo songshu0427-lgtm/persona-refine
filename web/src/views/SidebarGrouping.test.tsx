@@ -112,10 +112,10 @@ describe("persistent 2-tab grouping (状态 | 仓库) and dispatched tasks", () 
     expect(allText).toContain("business-meta");
     expect(allText).toContain("其他");
     expect(allText.indexOf("weather")).toBeLessThan(allText.indexOf("其他"));
-    // Only 项目 | 最近 stay in the merged bar (no redundant 全部 / 完成未看 / 工作中 pills beside them).
+    // Only 项目 | 最近 | 主对话 stay in the merged bar (no redundant 全部 / 完成未看 / 工作中 pills beside them).
     const filterBar = agentsBlock().querySelector<HTMLElement>(`[role="radiogroup"][aria-label="${t("sidebar.quick_filters")}"]`)!;
     const pills = [...filterBar.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-    expect(pills.map((b) => b.textContent)).toEqual(["项目", "最近"]);
+    expect(pills.map((b) => b.textContent)).toEqual(["项目", "最近", "主对话"]);
   });
 
   it("shows ALL sessions in expanded mini-groups (进行中 / 完成未看 / 最近) under the 最近 pill without 40-row or 8-row caps", async () => {
@@ -141,7 +141,7 @@ describe("persistent 2-tab grouping (状态 | 仓库) and dispatched tasks", () 
     await render();
     const filterBar = agentsBlock().querySelector<HTMLElement>(`[role="radiogroup"][aria-label="${t("sidebar.quick_filters")}"]`)!;
     const pills = [...filterBar.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-    expect(pills.map((b) => b.textContent)).toEqual(["项目", "最近"]);
+    expect(pills.map((b) => b.textContent)).toEqual(["项目", "最近", "主对话"]);
     act(() => pills[1]!.click());
     await flush();
     expect(localStorage.getItem("persona.agentFilter")).toBe("recent");
@@ -171,18 +171,76 @@ describe("persistent 2-tab grouping (状态 | 仓库) and dispatched tasks", () 
     expect(agentsBlock().textContent).toContain("alpha");
   });
 
-  it("keeps 项目 | 最近 pills visible even when all status counts are zero", async () => {
+  it("keeps 项目 | 最近 | 主对话 pills visible even when all status counts are zero, and clicking 主对话 shows Persona chats", async () => {
     const idleChat: Session = { machine_id: "mac", session_id: "s-idle", title: "空闲会话", cwd: "/code/alpha", status: "idle", state: "idle", updated_at: "2026-12-05T10:00:00Z" };
+    const mainConv: Session = { machine_id: "hub", session_id: "main", title: "Persona", cwd: "/", status: "idle", state: "idle", assistant: true };
+    const dirConv: Session = { machine_id: "hub", session_id: "c-dir", title: "周报方向", cwd: "/", status: "idle", state: "idle", assistant: true };
+    const sideConv: Session = { machine_id: "hub", session_id: "c-chat", title: "临时讨论", cwd: "/", status: "idle", state: "idle", assistant: true };
     vi.stubGlobal("fetch", vi.fn((url: string) => {
       if (url.endsWith("/api/v1/todos")) return json({ todos: [] });
       if (url.endsWith("/api/v1/sessions")) return json({ sessions: [idleChat] });
       if (url.endsWith("/api/v1/machines")) return json({ machines: [mac] });
+      if (url.endsWith("/api/v1/assistant")) return json({ machine_id: "hub", main: "main", leaders: ["c-dir"], conversations: [mainConv, dirConv, sideConv] });
       return json({});
     }));
     await refresh();
     await render();
     const filterBar = agentsBlock().querySelector<HTMLElement>(`[role="radiogroup"][aria-label="${t("sidebar.quick_filters")}"]`)!;
-    expect([...filterBar.querySelectorAll<HTMLButtonElement>('[role="radio"]')].map((b) => b.textContent)).toEqual(["项目", "最近"]);
+    const pills = [...filterBar.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    expect(pills.map((b) => b.textContent)).toEqual(["项目", "最近", "主对话"]);
+    act(() => pills[2]!.click());
+    await flush();
+    expect(localStorage.getItem("persona.agentFilter")).toBe("main");
+    const panel = agentsBlock().querySelector<HTMLElement>('[data-testid="agent-main-chats"]');
+    expect(panel).not.toBeNull();
+    expect(panel!.textContent).toContain("新对话");
+    expect(panel!.textContent).toContain("主对话");
+    expect(panel!.textContent).toContain("周报方向");
+    expect(panel!.textContent).toContain("临时讨论");
+    expect(panel!.textContent).toContain("全部 Persona 对话");
+    // No pop-in Persona 对话 section above Agents
+    expect(host.querySelectorAll('[data-sidebar-group-heading]').length).toBeLessThanOrEqual(4);
+  });
+
+  it("never auto-scrolls on clicks inside the sidebar, while gently revealing off-screen rows on external navigation", async () => {
+    const s1: Session = { machine_id: "mac", session_id: "s1", title: "会话一", cwd: "/code/alpha", status: "idle", state: "idle", updated_at: "2026-12-05T10:00:00Z" };
+    const s2: Session = { machine_id: "mac", session_id: "s2", title: "会话二", cwd: "/code/alpha", status: "idle", state: "idle", updated_at: "2026-12-05T09:50:00Z" };
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      if (url.endsWith("/api/v1/todos")) return json({ todos: [] });
+      if (url.endsWith("/api/v1/sessions")) return json({ sessions: [s1, s2] });
+      if (url.endsWith("/api/v1/machines")) return json({ machines: [mac] });
+      return json({});
+    }));
+    await refresh();
+    act(() => root.render(<Sidebar route={{ name: "session", mid: "mac", sid: "s1" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    await flush();
+    const scroller = host.querySelector<HTMLElement>("[data-sidebar-rows]")!;
+    const link2 = [...scroller.querySelectorAll<HTMLAnchorElement>("a")].find((a) => a.textContent?.includes("会话二"))!;
+    const scrollIntoView = vi.fn();
+    link2.scrollIntoView = scrollIntoView;
+    vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue({ top: 0, bottom: 200, left: 0, right: 240, width: 240, height: 200, x: 0, y: 0, toJSON() {} } as DOMRect);
+    vi.spyOn(link2, "getBoundingClientRect").mockReturnValue({ top: 320, bottom: 350, left: 0, right: 240, width: 240, height: 30, x: 0, y: 320, toJSON() {} } as DOMRect);
+
+    // Clicking inside the sidebar MUST NOT call scrollIntoView / jump scrollTop
+    scroller.scrollTop = 120;
+    act(() => {
+      link2.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    act(() => root.render(<Sidebar route={{ name: "session", mid: "mac", sid: "s2" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    await flush();
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    expect(scroller.scrollTop).toBe(120);
+
+    // External navigation (after >1s without sidebar pointer interaction) gently reveals an off-screen row
+    const link1 = [...scroller.querySelectorAll<HTMLAnchorElement>("a")].find((a) => a.textContent?.includes("会话一"))!;
+    const scrollIntoView1 = vi.fn();
+    link1.scrollIntoView = scrollIntoView1;
+    vi.spyOn(link1, "getBoundingClientRect").mockReturnValue({ top: -60, bottom: -30, left: 0, right: 240, width: 240, height: 30, x: 0, y: -60, toJSON() {} } as DOMRect);
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5000);
+    act(() => root.render(<Sidebar route={{ name: "session", mid: "mac", sid: "s1" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    await flush();
+    expect(scrollIntoView1).toHaveBeenCalledWith({ block: "nearest" });
+    nowSpy.mockRestore();
   });
 
   it("auto-migrates legacy saved state grouping to merged 项目 (repo) view once", async () => {
@@ -388,12 +446,15 @@ describe("persistent 2-tab grouping (状态 | 仓库) and dispatched tasks", () 
 
     // 2. Single same-named catalog workspace (`agent-smoke`) renders no duplicate nested header and no `派出` badge
     expect(agentsBlock().querySelector('[data-persona-dispatched]')).toBeNull();
-    const smokeButtons = [...agentsBlock().querySelectorAll("button")].filter((b) => b.textContent?.trim() === "agent-smoke");
+    const smokeButtons = [...agentsBlock().querySelectorAll("button")].filter((b) => b.getAttribute("aria-expanded") !== null && b.textContent?.includes("agent-smoke"));
     expect(smokeButtons).toHaveLength(1);
+    // Session count sits inside the toggle button (full-row clickable hit target) and hidden `+` uses pointer-events-none until hovered
+    expect(smokeButtons[0]!.textContent).toContain("1");
 
     // 3. Clicking `+` on `business-meta` opens New Agent pre-filled with mac + project cwd + claude-desktop launcher
     const addBusinessMeta = agentsBlock().querySelector<HTMLButtonElement>('button[aria-label="新建 Agent · business-meta"]');
     expect(addBusinessMeta).not.toBeNull();
+    expect(addBusinessMeta!.parentElement?.className).toContain("pointer-events-none");
     act(() => addBusinessMeta!.click());
     expect(openedPresets).toEqual([{ machineId: "mac", cwd: "/Users/demo/code/business-meta", launcher: "claude-desktop" }]);
     offPreset();

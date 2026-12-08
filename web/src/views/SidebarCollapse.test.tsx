@@ -26,7 +26,7 @@ const flush = async () => {
   for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); });
 };
 const button = (name: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.getAttribute("aria-label") === name || b.textContent?.trim() === name);
-const sectionBody = (title: string) => button(title)!.closest(".mt-1, .mt-3")!.querySelector("[inert], .flex.flex-col") as HTMLElement;
+const sectionBody = (title: string) => button(title)!.closest("[data-sidebar-group]")!.querySelector(":scope > .flex.flex-col") as HTMLElement | null;
 /** A hub with one computer and one working agent, so the Agents list has a group (the fold-all button needs one, #6447). */
 const withAgent = async () => {
   const agent: Session = { machine_id: "mac", session_id: "s1", title: "改发布脚本", cwd: "/code/a", status: "working", state: "working" };
@@ -220,30 +220,28 @@ describe("folding a block of the sidebar", () => {
     await flush();
     const title = button("页面")!;
     expect(title.getAttribute("aria-expanded")).toBe("true");
+    expect(sectionBody("页面")).not.toBeNull();
     act(() => title.click());
     expect(title.getAttribute("aria-expanded")).toBe("false");
     expect(localStorage.getItem("fold:pages")).toBe("1");
-    expect(sectionBody("页面").hasAttribute("inert")).toBe(true);
+    expect(sectionBody("页面")).toBeNull();
     // the Persona row stays above it
     expect(host.querySelector('a[title="Persona 的主对话"]')).not.toBeNull();
   });
 
-  it("gives a section and its chevron the same fold tokens in both directions", async () => {
+  it("folds a section instantaneously while animating its chevron cleanly", async () => {
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
     const title = button("页面")!;
-    const section = title.closest(".mt-1, .mt-3")!;
-    const fold = [...section.children].find((el) => el.classList.contains("grid")) as HTMLElement;
     const chevron = title.querySelector("svg")!;
     const motion = (el: HTMLElement | SVGElement) => ({ duration: el.style.transitionDuration, curve: el.style.transitionTimingFunction });
-    expect(motion(fold)).toEqual({ duration: "var(--sidebar-fold-open)", curve: "var(--sidebar-fold-open-ease)" });
-    expect(motion(chevron)).toEqual(motion(fold));
-    expect(fold.style.opacity).toBe("1");
+    expect(motion(chevron)).toEqual({ duration: "var(--sidebar-fold-open)", curve: "var(--sidebar-fold-open-ease)" });
+    expect(chevron.style.transform).toBe("none");
 
     act(() => title.click());
-    expect(motion(fold)).toEqual({ duration: "var(--sidebar-fold-close)", curve: "var(--sidebar-fold-close-ease)" });
-    expect(motion(chevron)).toEqual(motion(fold));
-    expect(fold.style.opacity).toBe("1");
+    expect(motion(chevron)).toEqual({ duration: "var(--sidebar-fold-close)", curve: "var(--sidebar-fold-close-ease)" });
+    expect(chevron.style.transform).toBe("rotate(-90deg)");
+    expect(sectionBody("页面")).toBeNull();
   });
 
   it("folds the whole Agents block,「+」 staying on its title", async () => {
@@ -369,8 +367,8 @@ describe("the Agents fold-all button (#3027, #6447)", () => {
 describe("the main conversation: the column's first row, Main chat with its home symbol (#10544)", () => {
   const conv = (id: string, title: string): Session => ({ machine_id: "hub", session_id: id, title, cwd: "/", status: "idle", state: "idle", assistant: true, pending_interactions: id === "main" ? 2 : 0 });
   const assistant: AssistantInfo = { machine_id: "hub", main: "main", leaders: ["c1"], conversations: [conv("main", "Persona"), conv("c1", "整理周报")] };
-  const block = (title: string) => button(title)!.closest(".mt-1, .mt-3") as HTMLElement;
-  const mainRow = () => host.querySelector<HTMLAnchorElement>('a[title="Persona 的主对话"]')!;
+  const mainTabButton = () => [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((b) => b.textContent?.trim() === "主对话");
+  const mainRow = () => host.querySelector<HTMLAnchorElement>('[data-sidebar-sticky] a[title="Persona 的主对话"]')!;
   const load = async () => {
     vi.stubGlobal("fetch", vi.fn((url: string) => {
       const body = new URL(url, "http://x").pathname === "/api/v1/assistant" ? assistant : {};
@@ -381,31 +379,23 @@ describe("the main conversation: the column's first row, Main chat with its home
     await flush();
   };
 
-  it("offers New chat in「Persona 对话」, not above the main chat, and an icon in the rail, only with an assistant (#3231)", async () => {
+  it("puts Persona chats (New chat, directions, conversations) cleanly inside the 主对话 tab and rail without popping in above Agents", async () => {
     const newChats = () => [...host.querySelectorAll<HTMLAnchorElement>('a[href="/persona/new"]')];
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
     expect(newChats()).toEqual([]);
     await load();
-    // one entry: the compose icon at the end of the Persona chats title, as on the phone's sidebar, folded or not; not a row
+    // No surprise pop-in Persona 对话 section shifting layout above Agents
+    expect(button("Persona 对话")).toBeUndefined();
+    expect(mainTabButton()).toBeDefined();
+    act(() => mainTabButton()!.click());
+    await flush();
+    const panel = host.querySelector<HTMLElement>('[data-testid="agent-main-chats"]')!;
+    expect(panel).not.toBeNull();
     expect(newChats()).toHaveLength(1);
-    const icon = newChats()[0];
-    expect(icon.textContent).toBe("");
-    expect(icon.getAttribute("aria-label")).toBe("新对话");
-    expect(icon.getAttribute("title")).toBe("新对话");
-    expect(icon.closest(".group\\/sec")).not.toBeNull();
-    expect(block("Persona 对话").contains(icon)).toBe(true);
-    const chatRows = [...block("Persona 对话").querySelectorAll("a")];
-    expect(chatRows.some((a) => a.textContent?.includes("整理周报"))).toBe(true);
-    const all = [...host.querySelectorAll("a")];
-    expect(all.indexOf(icon)).toBeGreaterThan(all.indexOf(mainRow()));
-    expect(host.querySelector("[data-sidebar-sticky]")!.contains(icon)).toBe(false);
-    act(() => button("Persona 对话")!.click());
-    await flush();
-    expect(newChats().filter((a) => !a.closest("[inert]"))).toHaveLength(1);
-    act(() => button("Persona 对话")!.click());
-    await flush();
-    // the open new chat page lights the icon
+    expect(panel.contains(newChats()[0])).toBe(true);
+    expect(panel.textContent).toContain("整理周报");
+    // the open new chat page lights the row in the 主对话 tab and the icon in the rail
     act(() => root.render(<Sidebar route={{ name: "persona-new" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
     expect(newChats()[0].getAttribute("aria-current")).toBe("page");
@@ -415,7 +405,7 @@ describe("the main conversation: the column's first row, Main chat with its home
     expect(newChats()[0].getAttribute("aria-current")).toBe("page");
   });
 
-  it("is the first row, above the pages, with the app's mark, a 主对话 mark, a line under it, and nowhere else", async () => {
+  it("is the first row, above the pages, with the app's mark, a 主对话 mark, a line under it, and stays pinned", async () => {
     await load();
     const rows = [...host.querySelectorAll<HTMLAnchorElement>("[data-sidebar-rows] a")];
     expect(rows[0]).toBe(mainRow());
@@ -430,19 +420,15 @@ describe("the main conversation: the column's first row, Main chat with its home
     const line = host.querySelector("[data-persona-divider]")!;
     expect(mainRow().compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(line.compareDocumentPosition(button("页面")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(host.querySelectorAll('a[title="Persona 的主对话"]')).toHaveLength(1);
     expect(host.querySelectorAll("[data-persona-divider]")).toHaveLength(1);
     expect(host.querySelector('a[href="/persona/main"]')).toBeNull();
-    // "Persona chats"starts with the other conversations, the main one not in it
-    expect(block("Persona 对话").querySelector('a[title="Persona 的主对话"]')).toBeNull();
-    expect(block("Persona 对话").textContent).toContain("整理周报");
     // its ⋯ opens the conversation's menu
     expect(mainRow().parentElement!.querySelector('button[aria-label="对话的操作"]')).not.toBeNull();
   });
 
-  it("stays on show however 页面 and「Persona 对话」are folded", async () => {
+  it("stays on show however 页面 and Agents are folded", async () => {
     await load();
-    act(() => button("Persona 对话")!.click());
+    act(() => button("Agents")!.click());
     act(() => button("页面")!.click());
     expect(mainRow()).not.toBeNull();
     expect(mainRow().closest("[inert]")).toBeNull();

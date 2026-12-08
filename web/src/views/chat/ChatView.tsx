@@ -47,7 +47,8 @@ import { sendDraft } from "../../lib/drafts";
 import { chatLines, freshWords, insideFold, openRecap, parseUserText, segments, type ChatLine, type UserMessage } from "../../lib/turns";
 import { foldsBackgroundRounds } from "../../lib/background-fold";
 import type { Interaction, Item, Session, Subagent } from "../../lib/types";
-import { anchoredScroll, followsAgain, isScrollbarPress, jumpLabel, leavesOnKey, leavesOnScrollbarDrag, leavesOnTouch, leavesOnWheel, followsAfterUnfold, UNFOLD_PAUSE, type ScrollAnchor } from "../../lib/disclosure";
+import { anchoredScroll, followsAgain, jumpLabel, leavesOnKey, leavesOnScrollbarDrag, leavesOnTouch, leavesOnWheel, followsAfterUnfold, UNFOLD_PAUSE, type ScrollAnchor } from "../../lib/disclosure";
+import { canAutoLoadEarlier, canPinEndInLayout, canTrimOlderAtBottom, CHAT_TRIM_KEEP, createScrollWriterState, decideToEndStrategy, isScrollbarTrackPress, SHORT_HOP_OFFSET_MAX_PX, writeScrollTop, type ScrollMode } from "../../lib/chat-scroll-fsm";
 import { Button, copyText, cx, Dialog, IconButton, Loading, Menu, toast, useMenu, useNow, type MenuItem } from "../../ui/atoms";
 import { StatusMark } from "../../ui/StatusMark";
 import { Icon } from "../../ui/icons";
@@ -69,8 +70,9 @@ import { AWAIT_MS, awaitingTurn, DOCK_MAX, turnStart } from "./dock";
 import { HEADER_SLOT, HEADER_SLOT_END, HEADER_SLOT_START } from "./header";
 import { AgentModelPill, AssistantModelPill, useAssistantTurnFix } from "./ModelPill";
 import { switchRefused } from "../../lib/session-models";
-import { mediaMatches, NARROW, NO_HOVER, SHORT, useFinePointer, useMedia } from "../../lib/viewport";
+import { mediaMatches, NARROW, SHORT, useFinePointer, useMedia } from "../../lib/viewport";
 import { UserBubble } from "./SegmentView";
+import { createSegmentWindow, type SegmentWindowController } from "./segment-window";
 import { LatestMessageTime } from "./latest-message-time";
 import { scrollsAFold } from "./fold-scroll";
 import { CommentMarks } from "./CommentMarks";
@@ -181,8 +183,8 @@ const UndeliveredBubble = lazyPage(() => import("./UndeliveredBubbles").then((m)
 const NO_FEED: FeedItem[] = [];
 const NO_DISPLAY_LINES: DisplayLine[] = [];
 // Below this many exchanges the ordinary immediate mount is cheaper than observing rows. Past it, completed off-screen
-// bodies mount a viewport at a time (SegmentView); their sections, estimates and live / final-two rules stay as they were.
-const CHAT_WINDOW_MIN_SEGMENTS = 40;
+// segments mount & unmount bidirectionally through one shared SegmentWindow controller with cached exact heights.
+const CHAT_WINDOW_MIN_SEGMENTS = 12;
 // A worker's card as its own conversation shows it (#5180): without the fold that makes it "From worker" on its lead's page.
 // One copy per card object, so a push that leaves the card alone leaves its copy alone too.
 const ownCopies = new WeakMap<Interaction, Interaction>();
@@ -739,11 +741,26 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
   // following the end (an agent's page opened by its address did not keep its live text in view, #1309)
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
   useChatScrollbar(scrollEl);
+  const [segmentWindow, setSegmentWindow] = useState<SegmentWindowController | null>(null);
+  useEffect(() => {
+    const win = createSegmentWindow(scrollEl);
+    setSegmentWindow(win);
+    return () => {
+      win?.dispose();
+      setSegmentWindow((cur) => (cur === win ? null : cur));
+    };
+  }, [scrollEl, mid, sid]);
+  const segmentWindowRef = useRef<SegmentWindowController | null>(null);
+  segmentWindowRef.current = segmentWindow;
   const scrollRef = useCallback((el: HTMLDivElement | null) => {
     scroller.current = el;
     if (el) setScrollEl(el);
   }, []);
   const atEnd = useRef(true);
+  const scrollMode = useRef<ScrollMode>("following");
+  const scrollWriter = useRef(createScrollWriterState(0));
+  const touchFling = useRef(false);
+  const touchFlingTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // the jump's smooth scroll running: its first frames, a few px off the end, do not start following again
   const jumping = useRef(0);
   const [away, setAway] = useState(false);
@@ -755,11 +772,15 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
     const l = landing.current;
     if (!l) return;
     clearTimeout(l.quiet);
-    l.quiet = window.setTimeout(() => (landing.current = null), ms);
+    l.quiet = window.setTimeout(() => {
+      landing.current = null;
+      if (scrollMode.current === "landing_target") scrollMode.current = atEnd.current ? "following" : "reading";
+    }, ms);
   }, []);
   const land = useCallback((row: Element | Range, at: number) => {
     clearTimeout(landing.current?.quiet);
     landing.current = { row, at, quiet: 0 };
+    scrollMode.current = "landing_target";
     holdLanding(1200);
   }, [holdLanding]);
   // a smooth jump on its way (glide.ts): it reads where to go each frame, and the ResizeObserver leaves the view to it
@@ -767,23 +788,53 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
   const stopGlide = useCallback(() => {
     gliding.current?.();
     gliding.current = null;
+    segmentWindowRef.current?.setJumping(false);
+    if (scrollMode.current === "jumping_to_end") scrollMode.current = atEnd.current ? "following" : "reading";
   }, []);
-  useEffect(() => stopGlide, [stopGlide]);
+  useEffect(() => () => {
+    stopGlide();
+    clearTimeout(touchFlingTimer.current);
+  }, [stopGlide]);
   const glideTo = useCallback((aim: () => number) => {
     const sc = scroller.current;
     stopGlide();
     if (!sc) return;
-    if (scrollBehavior() === "auto") sc.scrollTop = aim();
-    else gliding.current = glide(sc, aim, () => (gliding.current = null));
+    const target = aim();
+    const strategy = decideToEndStrategy({
+      distance: Math.abs(target - sc.scrollTop),
+      clientHeight: sc.clientHeight,
+      hasDeferredBetween: Boolean(sc.querySelector("[data-segment-placeholder]")),
+      reducedMotion: scrollBehavior() === "auto",
+    });
+    if (strategy === "instant") {
+      writeScrollTop(sc, target, scrollWriter.current);
+      return;
+    }
+    scrollMode.current = "jumping_to_end";
+    segmentWindowRef.current?.setJumping(true);
+    if (strategy === "short_hop_glide" && target > sc.scrollTop) {
+      writeScrollTop(sc, Math.max(sc.scrollTop, target - SHORT_HOP_OFFSET_MAX_PX), scrollWriter.current);
+    }
+    gliding.current = glide(sc, aim, () => {
+      gliding.current = null;
+      segmentWindowRef.current?.setJumping(false);
+      scrollMode.current = atEnd.current ? "following" : "reading";
+    });
   }, [stopGlide]);
   // something came in since the reader left the end: the pill says "New messages"
   const [newSince, setNewSince] = useState(false);
+  const trimTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const scheduleTrimAtBottom = useRef<() => void>(() => {});
   const follow = useCallback((on: boolean) => {
     atEnd.current = on;
+    scrollMode.current = on ? "following" : "reading";
     setAway(!on);
     if (on) {
       setNewSince(false);
       landing.current = null;
+      scheduleTrimAtBottom.current();
+    } else {
+      clearTimeout(trimTimer.current);
     }
   }, []);
   const lastTop = useRef(0);
@@ -900,8 +951,9 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
       land(row, place.offset);
       return;
     }
-    if (atEnd.current || first.current) {
-      el.scrollTop = el.scrollHeight;
+    if (canPinEndInLayout(scrollMode.current) || first.current) {
+      writeScrollTop(el, el.scrollHeight, scrollWriter.current);
+      lastTop.current = scrollWriter.current.lastTop;
       if (tr.items.length) first.current = false;
     }
     // Live updates below the viewport can change the height while a history page is held.
@@ -995,10 +1047,15 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
       a.quiet = window.setTimeout(() => (anchor.current = null), 600);
       return;
     }
-    if (atEnd.current) sc.scrollTop = sc.scrollHeight;
-    else {
+    if (atEnd.current) {
+      writeScrollTop(sc, sc.scrollHeight, scrollWriter.current);
+      lastTop.current = scrollWriter.current.lastTop;
+    } else if (!touchFling.current) {
       const shift = shiftAbove(changes, viewTop);
-      if (shift) sc.scrollTop += shift;
+      if (shift) {
+        writeScrollTop(sc, sc.scrollTop + shift, scrollWriter.current);
+        lastTop.current = scrollWriter.current.lastTop;
+      }
     }
   }, [holdLanding]);
   const sizes = useCallback(() => (resized.current ??= new ResizeObserver((entries) => {
@@ -1047,54 +1104,110 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
     // a wheel or a finger scrolling a folded message (fold-scroll.tsx) stays in it: the chat does not move
     const wheel = (e: WheelEvent) => atEnd.current && !scrollsAFold(e.target, sc, e.deltaY) && leavesOnWheel({ deltaX: e.deltaX, deltaY: e.deltaY, ...size() }) && leave();
     let startY: number | null = null;
-    const touchStart = (e: TouchEvent) => (startY = e.touches[0]?.clientY ?? null);
+    const touchStart = (e: TouchEvent) => {
+      startY = e.touches[0]?.clientY ?? null;
+      touchFling.current = true;
+      clearTimeout(touchFlingTimer.current);
+    };
     const touchMove = (e: TouchEvent) => {
       const y = e.touches[0]?.clientY;
+      touchFling.current = true;
+      clearTimeout(touchFlingTimer.current);
       if (atEnd.current && startY !== null && y !== undefined && !scrollsAFold(e.target, sc, startY - y) && leavesOnTouch({ startY, y, ...size() })) leave();
+    };
+    const touchEnd = () => {
+      clearTimeout(touchFlingTimer.current);
+      touchFlingTimer.current = globalThis.setTimeout(() => (touchFling.current = false), 450);
     };
     const key = (e: KeyboardEvent) => {
       const t = e.target instanceof Element ? e.target : null;
       if (t?.closest("input, textarea, [contenteditable=true]")) return;
       if (atEnd.current && leavesOnKey({ key: e.key, ...size() })) leave();
     };
-    const down = (e: PointerEvent) => (dragging.current = isScrollbarPress({ targetIsView: e.target === sc }));
+    const down = (e: PointerEvent) => {
+      const rect = sc.getBoundingClientRect();
+      dragging.current = isScrollbarTrackPress({
+        targetIsView: e.target === sc,
+        clientX: e.clientX,
+        rectLeft: rect.left,
+        rectRight: rect.right,
+        clientWidth: sc.clientWidth,
+        offsetWidth: sc.offsetWidth,
+        dir: getComputedStyle(sc).direction,
+      });
+    };
     const up = () => (dragging.current = false);
     sc.addEventListener("wheel", wheel, { passive: true });
     sc.addEventListener("touchstart", touchStart, { passive: true });
     sc.addEventListener("touchmove", touchMove, { passive: true });
+    sc.addEventListener("touchend", touchEnd, { passive: true });
+    sc.addEventListener("touchcancel", touchEnd, { passive: true });
     sc.addEventListener("pointerdown", down);
     window.addEventListener("pointerup", up);
+    window.addEventListener("blur", up);
     window.addEventListener("keydown", key);
     return () => {
       sc.removeEventListener("wheel", wheel);
       sc.removeEventListener("touchstart", touchStart);
       sc.removeEventListener("touchmove", touchMove);
+      sc.removeEventListener("touchend", touchEnd);
+      sc.removeEventListener("touchcancel", touchEnd);
       sc.removeEventListener("pointerdown", down);
       window.removeEventListener("pointerup", up);
+      window.removeEventListener("blur", up);
       window.removeEventListener("keydown", key);
     };
   }, [follow, scrollEl]);
 
   const loadEarlierNearTop = () => {
     const el = scroller.current;
-    if (!el || el.scrollTop >= 300 || !earlier.hasMore || earlier.loadingEarlier || first.current) return;
+    if (!el || !canAutoLoadEarlier({
+      mode: scrollMode.current,
+      detached: !el.isConnected,
+      scrollTop: el.scrollTop,
+      hasMore: earlier.hasMore,
+      loadingEarlier: earlier.loadingEarlier,
+      loading: tr.loading,
+      first: first.current,
+      hasPendingEarlierRead: Boolean(before.current?.readers),
+    })) return;
     void loadWithScrollAnchor(earlier.loadEarlier);
   };
+
+  const scrollRaf = useRef(0);
+  useEffect(() => () => {
+    if (scrollRaf.current) cancelAnimationFrame(scrollRaf.current);
+    clearTimeout(trimTimer.current);
+  }, []);
 
   const onScroll = () => {
     const el = scroller.current;
     if (!el) return;
     const saved = before.current;
     if (saved?.el === el && saved.scope === historyScope) saved.top = el.scrollTop;
-    const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const delta = el.scrollTop - lastTop.current;
-    lastTop.current = el.scrollTop;
-    holdLanding(600);
+    const top = el.scrollTop;
+    const delta = top - lastTop.current;
+    lastTop.current = top;
+    if (landing.current) holdLanding(600);
+    if (touchFling.current) {
+      clearTimeout(touchFlingTimer.current);
+      touchFlingTimer.current = globalThis.setTimeout(() => (touchFling.current = false), 300);
+    }
     if (atEnd.current) {
       if (leavesOnScrollbarDrag({ dragging: dragging.current, delta })) follow(false);
-    } else if (!anchor.current && !jumping.current && followsAgain({ gap, delta })) follow(true);
-    if (!first.current && !atEnd.current && el.scrollTop < 300) revealLoadedInputs();
-    loadEarlierNearTop();
+    } else if (!anchor.current && !jumping.current) {
+      const gap = el.scrollHeight - top - el.clientHeight;
+      if (followsAgain({ gap, delta })) follow(true);
+    }
+    if (scrollRaf.current) return;
+    scrollRaf.current = requestAnimationFrame(() => {
+      scrollRaf.current = 0;
+      const cur = scroller.current;
+      if (!cur) return;
+      if (!first.current && !atEnd.current && cur.scrollTop < 300) revealLoadedInputs();
+      loadEarlierNearTop();
+      if (atEnd.current) scheduleTrimAtBottom.current();
+    });
   };
 
   // Reaching the top only loads older pages through a scroll event, and a view that cannot scroll (a page shorter than
@@ -1426,12 +1539,10 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
   // the last exchange while the chat is at work, even while a message of yours on its way draws it finished (live needs
   // !outgoing above): its words get no reply bar until the work is over (#5314, SegmentView `busy`)
   const busySegment = useMemo(() => (lastLive ? lines.findLast((line) => line.kind === "segment")?.id : undefined), [lastLive, lines]);
-  // the last two exchanges are always drawn (the one going on, the one just done); those before them skip drawing while
-  // off screen (SegmentView `offscreen`). Not on a touch-only screen: a script moving the view (keeping it still as one
-  // is drawn) can stop a fling there.
-  const touch = useMedia(NO_HOVER);
+  // the last two exchanges are always drawn (the one going on, the one just done); those before them virtualize
+  // bidirectionally on both desktop and mobile through the shared SegmentWindow controller.
   const drawnLast = useMemo(() => new Set(lines.filter((l) => l.kind === "segment").slice(-2).map((l) => l.id)), [lines]);
-  const offscreen = (line: ChatLine) => (!touch && line.kind === "segment" && !line.live && !drawnLast.has(line.id) ? watchSegment : undefined);
+  const offscreen = (line: ChatLine) => (line.kind === "segment" && !line.live && !drawnLast.has(line.id) ? watchSegment : undefined);
   const linesNow = useRef(lines);
   linesNow.current = lines;
   const limitOn = limitLine ? lines.reduce((id, line) => (line.kind === "apiError" ? line.id : id), "") : "";
@@ -1650,8 +1761,8 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
   // what runs its subagents: its own agent (a Paseo provider's subagent cards say "Grok", #8142)
   const harness = session && !assistant ? sessionAgentName(session) : undefined;
   const ctx = useMemo<ChatContextValue>(
-    () => ({ tasks, subagents: assistant ? NO_SUBAGENTS : (subagents ?? NO_SUBAGENTS), scope: `${mid}/${sid}:`, jumpToCall: jump, workflowCalls: wfCalls, lineStyle, harness, opening: openingId && openingOrigin ? { id: openingId, origin: openingOrigin, opened_by: openingBy, manager: openingManager } : undefined, closeoutSegment: closeoutSegment?.id, children: places, embedded, windowHistory: segs.length >= CHAT_WINDOW_MIN_SEGMENTS, windowDrawn }),
-    [tasks, subagents, assistant, mid, sid, jump, wfCalls, lineStyle, harness, openingId, openingOrigin, openingBy, openingManager, closeoutSegment, places, embedded, segs.length, windowDrawn],
+    () => ({ tasks, subagents: assistant ? NO_SUBAGENTS : (subagents ?? NO_SUBAGENTS), scope: `${mid}/${sid}:`, jumpToCall: jump, workflowCalls: wfCalls, lineStyle, harness, opening: openingId && openingOrigin ? { id: openingId, origin: openingOrigin, opened_by: openingBy, manager: openingManager } : undefined, closeoutSegment: closeoutSegment?.id, children: places, embedded, windowHistory: segs.length >= CHAT_WINDOW_MIN_SEGMENTS, windowDrawn, segmentWindow }),
+    [tasks, subagents, assistant, mid, sid, jump, wfCalls, lineStyle, harness, openingId, openingOrigin, openingBy, openingManager, closeoutSegment, places, embedded, segs.length, windowDrawn, segmentWindow],
   );
   // ── "Search in chat" (ChatSearch.tsx, Android ChatSearchState): where the reader was when it opened, going to a hit (the
   // rows that hold it open, search-reveal.ts), lit for HIT_MS, and "Back to where you were" ──
@@ -1675,6 +1786,31 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
     unlight();
     forgetReveals();
   }, [mid, sid, unlight]);
+  // Collie-style bottom tail trimming: once settled back at bottom with no search/jump/anchor active, drop excess
+  // loaded older history so long chats stay bounded in DOM and RAM; scrolling up reloads older pages seamlessly.
+  scheduleTrimAtBottom.current = () => {
+    clearTimeout(trimTimer.current);
+    if (typeof window === "undefined") return;
+    trimTimer.current = globalThis.setTimeout(() => {
+      const sc = scroller.current;
+      if (!sc) return;
+      const gap = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
+      if (!canTrimOlderAtBottom({
+        mode: scrollMode.current,
+        itemCount: tr.items.length,
+        loadingEarlier: earlier.loadingEarlier,
+        loading: tr.loading,
+        searchOpen: search.open,
+        hasPickedHit: picked,
+        gliding: Boolean(gliding.current),
+        nearBottom: gap <= 48,
+      })) return;
+      tr.trimToTail?.(CHAT_TRIM_KEEP);
+    }, 500);
+  };
+  useEffect(() => {
+    if (atEnd.current) scheduleTrimAtBottom.current();
+  }, [tr.items.length]);
   const openSearch = useCallback(() => {
     const sc = scroller.current;
     if (sc && !origin.current) {
@@ -2663,10 +2799,9 @@ export const Header = memo(function Header({
   const allowed = session ? sessionMenuActions(session) : [];
   // Live link loads with the click (lib/attach-live.ts), off the first screen
   const attach = () => session && import("../../lib/attach-live").then((m) => m.attachLive(session));
-  // Resume in terminal (#5521): a stopped Agent comes back in a terminal on its computer. The same action as its stopped
-  // line's Resume: the terminal shown as that line's Terminal shows it, then the Resume both share.
-  const machine = useStore((s) => s.machines.find((m) => m.id === session?.machine_id));
-  const resumeOffer = onTerminal ? terminalResume(session, machine) : "hidden";
+  // Resume in terminal (#5521): subscribe only to `engine_hosts` so machine load/memory telemetry pushes do not redraw Header.
+  const engineHosts = useStore((s) => s.machines.find((m) => m.id === session?.machine_id)?.engine_hosts);
+  const resumeOffer = onTerminal ? terminalResume(session, engineHosts ? { engine_hosts: engineHosts } : undefined) : "hidden";
   const resumeHere = () => {
     if (session && onTerminal) void resumeInTerminal(session.machine_id, session.session_id, onTerminal);
   };
@@ -2820,7 +2955,7 @@ export const Header = memo(function Header({
   const sideLabel = sides ? [t("chat-chatview.side_sessions_count", { count: sides.count }), sides.needs ? t("chat-chatview.side_sessions_needs_you") : ""].filter(Boolean).join(" · ") : "";
 
   return (
-    <header className="@container flex h-14 shrink-0 items-center gap-2 border-b border-line bg-page/85 px-3 backdrop-blur-md sm:px-4">
+    <header className="@container flex h-14 shrink-0 items-center gap-2 border-b border-line bg-page px-3 sm:px-4">
       <div className={headerSlot(Boolean(topCenter), "start")}>
         {onToggleSidebar && <ChatSidebarButton session={session} counted={!topCenter} onClick={onToggleSidebar} />}
       </div>

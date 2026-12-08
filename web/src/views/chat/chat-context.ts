@@ -9,6 +9,7 @@ import { emptyTaskIndex, type TaskIndex } from "../../lib/tasks";
 import type { Subagent } from "../../lib/types";
 import { NO_WORKFLOW_CALLS, type WorkflowCalls } from "../../lib/workflows";
 import type { WorkLineStyle } from "../../lib/work-groups";
+import type { SegmentWindowController } from "./segment-window";
 
 export interface ChatContextValue {
   tasks: TaskIndex;
@@ -42,6 +43,8 @@ export interface ChatContextValue {
   /** A deferred body just replaced its estimated placeholder. ChatView compensates it now and advances its observer
    *  baseline; the old height was read before that commit. */
   windowDrawn?: (section: HTMLElement, was: number) => void;
+  /** Shared bidirectional virtualization controller (one observer pair per chat scroller, zero flushSync during scroll). */
+  segmentWindow?: SegmentWindowController | null;
   /** The chat is drawn inside another page's panel (the Team panel's worker, ChatView `embedded`): what would open in
    *  the side panel opens in place instead, since that panel is the one it is drawn in (a workflow card, #5421). */
   embedded?: boolean;

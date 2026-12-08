@@ -364,35 +364,33 @@ export function RepoMachineSection({ m, flat, machines, sideChildren, reg, hover
   const repos = m.repos.map((tree) => <RepoSection key={tree.key} tree={tree} machineId={m.machine.id} online={online} machineLauncher={machineLauncher} sideChildren={sideChildren} reg={reg} hover={hover} activeKey={activeKey} go={go} onRowMenu={onRowMenu} selected={selected} {...actions} onSelectWorkspace={onSelectWorkspace} />);
   if (flat) return <>{repos}</>;
   return (
-    <SidebarGroup className="mt-3" heading={
-      <div className="group/sec flex items-center gap-1 px-2 pb-0.5">
+    <SidebarGroup className="mt-2.5" heading={
+      <div className="group/sec flex items-center gap-1 rounded-control px-2 py-0.5 hover:bg-hover">
         <button type="button" aria-expanded={!folded} onClick={toggle} className="relative z-10 flex min-h-7 min-w-0 flex-1 items-center gap-1.5 whitespace-nowrap text-left [@media(pointer:coarse)]:min-h-11">
           <span aria-hidden className={cx("size-1.5 shrink-0 rounded-full", online ? "bg-green" : "bg-line-strong")} />
           <span className={cx("min-w-0 truncate text-[12.5px] font-semibold", online ? "text-ink" : "text-ink-3")}>{machineName}</span>
           <span className="sr-only">{online ? t("sidebar.online") : neverConnected(m.machine) ? t("sidebar.not_connected_yet") : t("sidebar.offline")}</span>
           <Icon name="chevron" size={10} stroke={2.4} className="shrink-0 text-ink-3 transition-transform" style={{ ...sidebarFoldMotion(!folded), transform: folded ? "rotate(-90deg)" : "none" }} />
-        </button>
-        {m.needs > 0 && !(folded && online) ? (
-          <span title={stateCount("needs_you", m.needs)} className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-field px-1 text-[10.5px] font-semibold text-attention tabular-nums">
-            {m.needs}<span className="sr-only"> {t("sidebar.needs_you_suffix", { count: m.needs })}</span>
+          <span className="ml-auto flex shrink-0 items-center gap-1">
+            {m.needs > 0 && !(folded && online) ? (
+              <span title={stateCount("needs_you", m.needs)} className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-field px-1 text-[10.5px] font-semibold text-attention tabular-nums">
+                {m.needs}<span className="sr-only"> {t("sidebar.needs_you_suffix", { count: m.needs })}</span>
+              </span>
+            ) : !online ? (
+              <span className="shrink-0 text-[10.5px] whitespace-nowrap text-ink-3">{neverConnected(m.machine) ? t("sidebar.not_connected_yet") : t("sidebar.offline")}</span>
+            ) : (
+              <SessionTally sessions={m.sessions} folded={folded} />
+            )}
           </span>
-        ) : !online ? (
-          <span className="shrink-0 text-[10.5px] whitespace-nowrap text-ink-3">{neverConnected(m.machine) ? t("sidebar.not_connected_yet") : t("sidebar.offline")}</span>
-        ) : (
-          <SessionTally sessions={m.sessions} folded={folded} />
-        )}
+        </button>
         {online && (
-          <span className="opacity-0 transition-opacity group-hover/sec:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
+          <span className="pointer-events-none opacity-0 transition-opacity group-hover/sec:pointer-events-auto group-hover/sec:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
             <SectionAdd label={`${t("sidebar.new_agent")} · ${machineName}`} onClick={(e) => { e.stopPropagation(); openNewAgent({ machineId: m.machine.id, launcher: machineLauncher }); }} />
           </span>
         )}
       </div>
       }>
-      <Collapse open={!folded} sidebarFold unclipped>
-        <div className="flex flex-col gap-px" inert={folded || undefined}>
-          {repos}
-        </div>
-      </Collapse>
+      {!folded && <div className="flex flex-col gap-px">{repos}</div>}
     </SidebarGroup>
   );
 }
@@ -436,19 +434,20 @@ function RepoSection({ tree, machineId, online, machineLauncher, sideChildren, r
     : firstAndCurrent(flatSessions, REPO_INITIAL_LIMIT, (s) => rowKey(s) === activeKey || Boolean(sideChildren?.get(`${s.machine_id}/${s.session_id}`)?.some((c) => rowKey(c) === activeKey)));
   return (
     <Section
-      title={<span className="flex min-w-0 items-center gap-1.5"><Icon name="folder" size={12} stroke={2} className="shrink-0 text-ink-3" /><span className="truncate">{repoName}</span></span>}
-      folded={folded}
-      onToggle={toggle}
-      right={
-        <span className="flex shrink-0 items-center gap-1">
-          <GroupCount n={tree.count} label={t("sidebar.agent_count", { count: tree.count })} />
-          {startInRepo && (
-            <span className="opacity-0 transition-opacity group-hover/sec:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
-              <SectionAdd label={`${t("sidebar.new_agent")} · ${repoName}`} onClick={(e) => { e.stopPropagation(); startInRepo(); }} />
-            </span>
-          )}
+      title={
+        <span className="flex min-w-0 items-center gap-1.5">
+          <Icon name="folder" size={12} stroke={2} className="shrink-0 text-ink-3" />
+          <span className="min-w-0 flex-1 truncate">{repoName}</span>
+          <GroupCount n={tree.count} label={t("sidebar.agent_count", { count: tree.count })} className="shrink-0" />
         </span>
       }
+      folded={folded}
+      onToggle={toggle}
+      right={startInRepo ? (
+        <span className="pointer-events-none opacity-0 transition-opacity group-hover/sec:pointer-events-auto group-hover/sec:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
+          <SectionAdd label={`${t("sidebar.new_agent")} · ${repoName}`} onClick={(e) => { e.stopPropagation(); startInRepo(); }} />
+        </span>
+      ) : undefined}
     >
       {flat ? (
         <>

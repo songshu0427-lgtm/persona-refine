@@ -6,7 +6,7 @@ import { getSession, getState, useStore } from "../../lib/store";
 import { withChildSessions } from "../../lib/child-cards";
 import { agentStatus, isNestedSubagentStep, nestedSubagentStatus, nestingKey, subagentFor, withNestedSubagents } from "../../lib/tasks";
 import { turnImages } from "../../lib/turn-images";
-import { exchangeSteps, segmentIdentity, isLoopTick, isOwnMessage, toolChip, type Context, type Segment, type UserMessage } from "../../lib/turns";
+import { exchangeSteps, segmentIdentity, isLoopTick, isOwnMessage, type Context, type Segment, type UserMessage } from "../../lib/turns";
 import { usageKey } from "../../lib/turn-usage";
 import type { Item } from "../../lib/types";
 import { ENGINE_SWITCH_KIND } from "../../lib/engine-switch";
@@ -340,17 +340,21 @@ export const SegmentView = memo(function SegmentView({
    *  bar does not come and go (#5314). */
   busy?: boolean;
 }) {
-  const { subagents, tasks, scope, workflowCalls = NO_WORKFLOW_CALLS, lineStyle, closeoutSegment, children, windowHistory, windowDrawn } = useChatContext();
+  const { subagents, tasks, scope, workflowCalls = NO_WORKFLOW_CALLS, lineStyle, closeoutSegment, children, windowHistory, windowDrawn, segmentWindow } = useChatContext();
   const own = useMemo(() => exchangeSteps(seg), [seg]);
-  // A long chat creates every section and its estimate up front, but not every rich body. Once drawn (including while it
-  // was live or among the final two) an exchange stays mounted: scrolling cannot throw away a menu, focus or selection.
-  const defer = offscreen && windowHistory && typeof IntersectionObserver !== "undefined";
+  // A long chat mounts completed exchanges through a single shared bidirectional SegmentWindow (no per-segment
+  // IntersectionObserver and no flushSync during scroll) and unmounts far-offscreen segments back to exact-height
+  // placeholders once they leave the keep band. Standalone tests without `segmentWindow` fall back to one-way defer.
+  const sharedWindow = Boolean(offscreen && windowHistory && segmentWindow);
+  const defer = Boolean(offscreen && windowHistory && (segmentWindow || typeof IntersectionObserver !== "undefined"));
   const revealIds = useMemo(() => segmentItemIds(seg), [seg]);
   const revealed = useReveal(scope, revealIds, () => {});
   const [near, setNear] = useState(false);
   const kept = useRef(!defer);
   if (!defer || revealed) kept.current = true;
-  const mounted = kept.current || near;
+  const mounted = sharedWindow ? (!defer || revealed || near || (!offscreen && kept.current)) : (kept.current || near);
+  const wasMounted = useRef(mounted);
+  wasMounted.current = mounted;
   // the subagents its subagents launched, each a card of its own by when it started (#5030); a trace shows the calls only.
   // Keyed by what places them, not the list: that changes with every subagent's tokens and steps.
   const nesting = trace ? "" : nestingKey(subagents);
@@ -393,18 +397,23 @@ export const SegmentView = memo(function SegmentView({
   const box = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const el = box.current;
-    if (!defer || mounted || !el) return;
+    if (!defer || !el) return;
+    if (segmentWindow) {
+      return segmentWindow.observe(seg.id, el, wasMounted.current, (next) => {
+        setNear(next);
+      });
+    }
+    if (mounted) return;
     const nearView = new IntersectionObserver((entries) => {
       if (!entries[0]?.isIntersecting) return;
       const was = el.getBoundingClientRect().height;
-      // Commit and compensate with the observer's frame: a deferred update would move the rows below first and let
-      // ResizeObserver correct them a frame later. ChatView advances its baseline, so this is not applied twice.
+      // Standalone fallback (when ChatView's shared SegmentWindow is absent, e.g. unit tests).
       flushSync(() => setNear(true));
       windowDrawn?.(el, was);
     }, { root: el.closest<HTMLElement>("[data-chat-scroll]"), rootMargin: "100% 0px" });
     nearView.observe(el);
     return () => nearView.disconnect();
-  }, [defer, mounted, windowDrawn]);
+  }, [defer, mounted, seg.id, segmentWindow, windowDrawn]);
   useLayoutEffect(() => {
     const el = box.current;
     return offscreen && el ? offscreen(el) : undefined;
@@ -425,15 +434,13 @@ export const SegmentView = memo(function SegmentView({
   const usageMs = groups.length === 1 ? groups[0].durationMs : undefined;
   const switched = Boolean(seg.engineSwitch);
   const guess = useMemo(() => (offscreen ? ({ "--seg-est": `${segmentHeight(seg.user, nodes, divided, switched) + (changes ? 12 + turnChangesHeight(changes) : 0) + (sourced ? 14 + SOURCES_HEIGHT : 0)}px` } as CSSProperties) : undefined), [offscreen, seg.user, nodes, divided, switched, changes, sourced]);
-  // Native browser find can still land on the raw words (content-visibility keeps them searchable); the observer then
-  // mounts their rich representation. In-chat search uses `revealed` above and goes straight to the exact item instead.
-  // The placeholder holds the section's estimate too: otherwise Chrome caches its shorter raw-text height in
-  // `contain-intrinsic-block-size: auto`, and the later rich mount starts from a different height than the old body did.
+  const cachedHeight = !mounted && segmentWindow ? segmentWindow.measuredHeight(seg.id) : undefined;
+  // Keep offscreen placeholders lightweight: avoid dumping tens of KB of raw tool output into hidden DOM text nodes.
   const placeholder = useMemo(() => {
     if (mounted) return "";
-    const user = trace && seg.user?.rawInput ? seg.user.rawInput.map((i) => i.text) : [seg.user?.text, ...(seg.user?.contexts.map((c) => c.text) ?? [])];
-    return [...user, ...own.flatMap((s) => s.kind === "tool" ? [toolChip(s.use), s.result?.text] : [s.item.text])].filter(Boolean).join("\n");
-  }, [mounted, own, seg.user, trace]);
+    const text = (trace && seg.user?.rawInput ? seg.user.rawInput[0]?.text : seg.user?.text) ?? "";
+    return text.length > 160 ? text.slice(0, 160) : text;
+  }, [mounted, seg.user, trace]);
   return (
     <section ref={box} className={offscreen ? "seg-cv flex flex-col gap-3.5" : "flex flex-col gap-3.5"} style={guess} data-segment>
       {mounted ? <Fragment>
@@ -454,7 +461,7 @@ export const SegmentView = memo(function SegmentView({
       {(latestItem || streaming !== undefined) && !onlyCloseout && <div key="latest-text" data-latest-text><LatestAnswer item={latestItem} streaming={streaming} mid={mid} sid={sid} noCloseout={noCloseout || undefined} done={(!live && !busy) || undefined} cut={(!live && seg.cut) || undefined} usage={usage} usageMs={usageMs} /></div>}
       {sourced && <Suspense key="turn-sources" fallback={null}><TurnSources steps={own} /></Suspense>}
       {changes && <LazyTurnChanges key="turn-changes" changes={changes} mid={mid} sid={sid} cwd={cwd} />}
-      </Fragment> : <div className="whitespace-pre-wrap" style={{ blockSize: "var(--seg-est)" }} data-segment-placeholder>{placeholder}</div>}
+      </Fragment> : <div className="whitespace-pre-wrap overflow-hidden text-transparent select-none" style={{ blockSize: cachedHeight ? `${cachedHeight}px` : "var(--seg-est)" }} data-segment-placeholder>{placeholder}</div>}
     </section>
   );
 });

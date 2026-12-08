@@ -70,6 +70,8 @@ export interface Transcript {
   earlierPage?: symbol;
   /** Returns the page's identity if older items were queued. Navigation may wait out a failed read's backoff. */
   loadEarlier: (options?: { waitForRetry: boolean }) => Promise<symbol | undefined>;
+  /** Collie-style tail trim: when back at bottom, drop excess loaded older history so DOM & memory stay bounded. */
+  trimToTail?: (keepCount: number) => boolean;
   expandFold: (fold: Item) => Promise<boolean | void>;
   /** The reply as it is written, before the transcript has it: the headless assistant's, or an agent's as Claude shows it
    *  (a Claude session Persona started; docs/integrations/claude-integration.md "Live replies"). "" for none. */
@@ -660,5 +662,20 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
     [mid, sid, apply],
   );
 
-  return { items, history: history.current, loading, firstRead, error, hasMore, loadingEarlier, earlierPage, loadEarlier, expandFold, streaming: assistant ? assistantStreamText(streaming, streamingTurn, items) : streaming, notLive, reload: () => setNonce((x) => x + 1) };
+  const trimToTail = useCallback((keepCount: number): boolean => {
+    if (earlierInFlight.current) return false;
+    const cur = itemsRef.current;
+    if (cur.length <= keepCount) return false;
+    let cut = cur.length - keepCount;
+    // Prefer cutting on a user message boundary so we never split a turn in half.
+    for (let i = cut; i >= Math.max(1, cut - 24); i--) {
+      if (cur[i]?.role === "user") { cut = i; break; }
+    }
+    if (cut <= 0) return false;
+    setItems((have) => (have.length > keepCount ? have.slice(Math.min(cut, have.length - keepCount)) : have));
+    updateHasMore(true);
+    return true;
+  }, [updateHasMore]);
+
+  return { items, history: history.current, loading, firstRead, error, hasMore, loadingEarlier, earlierPage, loadEarlier, trimToTail, expandFold, streaming: assistant ? assistantStreamText(streaming, streamingTurn, items) : streaming, notLive, reload: () => setNonce((x) => x + 1) };
 }
