@@ -825,3 +825,142 @@ func TestOutsideClaudePluginQuestionAnswersAndFreeTextWithoutInbox(t *testing.T)
 		t.Fatalf("expected 0 peer inbox messages when modern plugin rejected send, got %d", got)
 	}
 }
+
+func TestOutsideClaudePermissionSkipsNonInteractiveSubagents(t *testing.T) {
+	n, f, home := herdrNode(t)
+	noPaneEnv(t)
+	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
+	p := bgTranscript(t, home, home, sidA, "run parallel workflow")
+	inbox := newFakeInbox(t, p)
+	writeOutsideClaude(t, home, sidA, "claude-desktop-3p", "busy", inbox, nil)
+	client := pluginSocket(t, n)
+
+	subDir := filepath.Join(strings.TrimSuffix(p, ".jsonl"), "subagents")
+	wfDir := filepath.Join(subDir, "workflows", "wf_demo")
+	if err := os.MkdirAll(wfDir, 0o755); err != nil {
+		t.Fatalf("mkdir workflows: %v", err)
+	}
+	writeMeta := func(path, body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	writeMeta(filepath.Join(wfDir, "agent-wf1.meta.json"),
+		`{"agentType":"workflow-subagent","requestShape":"foreground","requestNonInteractive":true,"inWorkflowRun":true}`)
+	writeMeta(filepath.Join(subDir, "agent-bg1.meta.json"),
+		`{"agentType":"general-purpose","requestShape":"background","requestNonInteractive":true}`)
+	writeMeta(filepath.Join(subDir, "agent-fgni1.meta.json"),
+		`{"agentType":"general-purpose","requestShape":"foreground","requestNonInteractive":true}`)
+	writeMeta(filepath.Join(subDir, "agent-fg1.meta.json"),
+		`{"agentType":"general-purpose","requestShape":"foreground","requestNonInteractive":false}`)
+
+	// 1. Workflow subagent (by meta.json even when agent_type is omitted) passes through immediately.
+	for _, tc := range []struct {
+		name      string
+		agentID   string
+		agentType string
+	}{
+		{name: "workflow meta", agentID: "wf1"},
+		{name: "background meta", agentID: "bg1"},
+		{name: "foreground requestNonInteractive meta", agentID: "fgni1"},
+		{name: "explicit workflow-subagent type without meta", agentID: "wf_nometa", agentType: "workflow-subagent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, out := pluginPost(t, client, "permission", map[string]any{
+				"session_id":      sidA,
+				"request_id":      "req_" + tc.agentID,
+				"agent_id":        tc.agentID,
+				"agent_type":      tc.agentType,
+				"tool_name":       "Bash",
+				"tool_input":      map[string]any{"command": "for s in 'a b'; do set -- ${(z)s}; done"},
+				"cwd":             home,
+				"transcript_path": p,
+				"permission_mode": "bypassPermissions",
+				"wait_ms":         500,
+			})
+			if st != 200 || out["status"] != "passthrough" {
+				t.Fatalf("expected passthrough for %s, got status=%d body=%+v", tc.name, st, out)
+			}
+			if cards := n.outsidePermCards(); len(cards) != 0 {
+				t.Fatalf("expected 0 cards for %s, got %+v", tc.name, cards)
+			}
+		})
+	}
+
+	// 2. RunHook fast path for explicit agent_type=workflow-subagent returns immediately with empty stdout.
+	var hookOut bytes.Buffer
+	inJSON, _ := json.Marshal(map[string]any{
+		"session_id":      sidA,
+		"hook_event_name": "PermissionRequest",
+		"agent_id":        "wf_fast",
+		"agent_type":      "workflow-subagent",
+		"tool_name":       "Bash",
+		"tool_input":      map[string]any{"command": "echo hi"},
+		"cwd":             home,
+		"permission_mode": "bypassPermissions",
+	})
+	nodeclient.RunHook(context.Background(), []string{nodeclient.PluginPermissionFlag}, bytes.NewReader(inJSON), &hookOut)
+	if hookOut.Len() != 0 {
+		t.Fatalf("expected empty stdout for workflow-subagent RunHook fast path, got %q", hookOut.String())
+	}
+
+	// 3. Interactive foreground subagent (requestNonInteractive: false) still surfaces a permission card.
+	st, out := pluginPost(t, client, "permission", map[string]any{
+		"session_id":      sidA,
+		"request_id":      "req_fg1",
+		"agent_id":        "fg1",
+		"agent_type":      "general-purpose",
+		"tool_name":       "Bash",
+		"tool_input":      map[string]any{"command": "ls"},
+		"cwd":             home,
+		"transcript_path": p,
+		"permission_mode": "default",
+		"wait_ms":         20,
+	})
+	if st != 200 || out["status"] != "pending" {
+		t.Fatalf("expected interactive foreground subagent to create pending card, got status=%d body=%+v", st, out)
+	}
+	cards := n.outsidePermCards()
+	if len(cards) != 1 || cards[0].AgentID != "fg1" || cards[0].AgentType != "general-purpose" {
+		t.Fatalf("expected 1 card for fg1, got %+v", cards)
+	}
+	waitFor(t, "syncCodexCards published fg1", func() bool {
+		n.cx.mu.Lock()
+		defer n.cx.mu.Unlock()
+		return n.cx.sent == cards[0].ID
+	})
+	_, _ = pluginPost(t, client, "permission", map[string]any{
+		"session_id": sidA,
+		"request_id": "req_fg1",
+		"cancel":     true,
+	})
+	waitFor(t, "syncCodexCards cleared fg1", func() bool {
+		n.cx.mu.Lock()
+		defer n.cx.mu.Unlock()
+		return n.cx.sent == ""
+	})
+
+	// 4. Persona-managed terminal hook (handleHook) also passes through PermissionRequest for non-interactive subagents.
+	rawHook, _ := json.Marshal(hookInput{
+		HookEventName:  "PermissionRequest",
+		SessionID:      sidA,
+		TranscriptPath: p,
+		AgentID:        "wf1",
+		ToolName:       "Bash",
+		ToolInput:      json.RawMessage(`{"command":"echo hi"}`),
+	})
+	hookResp, err := n.handleHook(context.Background(), sockRequest{Kind: "hook", Input: rawHook})
+	if err != nil || hookResp != nil {
+		t.Fatalf("expected handleHook passthrough for wf1, got resp=%+v err=%v", hookResp, err)
+	}
+	if !n.isNonInteractiveSubagent(sidA, p, "wf1", "") {
+		t.Fatal("expected wf1 to be recognized as non-interactive subagent")
+	}
+	if n.isNonInteractiveSubagent(sidA, p, "fg1", "general-purpose") {
+		t.Fatal("expected fg1 to remain interactive")
+	}
+	if n.isNonInteractiveSubagent(sidA, p, "", "") {
+		t.Fatal("expected main session to remain interactive")
+	}
+}

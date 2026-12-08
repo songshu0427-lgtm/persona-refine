@@ -162,6 +162,7 @@ func PluginPermissionHook(ctx context.Context, input json.RawMessage, pane strin
 	var in struct {
 		SessionID      string          `json:"session_id"`
 		AgentID        string          `json:"agent_id"`
+		AgentType      string          `json:"agent_type"`
 		ToolName       string          `json:"tool_name"`
 		ToolInput      json.RawMessage `json:"tool_input"`
 		Cwd            string          `json:"cwd"`
@@ -169,6 +170,10 @@ func PluginPermissionHook(ctx context.Context, input json.RawMessage, pane strin
 		PermissionMode string          `json:"permission_mode"`
 	}
 	if json.Unmarshal(input, &in) != nil || !ValidSessionID(in.SessionID) {
+		return nil
+	}
+	// Workflow subagents run non-interactively in Claude Desktop: never hold them on a remote card.
+	if strings.EqualFold(strings.TrimSpace(in.AgentType), "workflow-subagent") {
 		return nil
 	}
 	toolName := strings.TrimSpace(in.ToolName)
@@ -201,6 +206,7 @@ func PluginPermissionHook(ctx context.Context, input json.RawMessage, pane strin
 		"session_id":      in.SessionID,
 		"request_id":      requestID,
 		"agent_id":        in.AgentID,
+		"agent_type":      in.AgentType,
 		"tool_name":       toolName,
 		"tool_input":      in.ToolInput,
 		"cwd":             in.Cwd,

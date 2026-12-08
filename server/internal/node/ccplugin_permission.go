@@ -43,6 +43,7 @@ type ccPluginPermInput struct {
 	SessionID      string          `json:"session_id"`
 	RequestID      string          `json:"request_id"`
 	AgentID        string          `json:"agent_id"`
+	AgentType      string          `json:"agent_type"`
 	ToolName       string          `json:"tool_name"`
 	ToolInput      json.RawMessage `json:"tool_input"`
 	Cwd            string          `json:"cwd"`
@@ -480,6 +481,10 @@ func (n *Node) ccPluginPermission(ctx context.Context, c net.Conn, body []byte) 
 		return http.StatusOK, map[string]any{"status": "passthrough"}
 	}
 	in.ToolName = toolName
+	if n.isNonInteractiveSubagent(in.SessionID, in.TranscriptPath, in.AgentID, in.AgentType) {
+		n.logf("ccplugin permission passthrough %s: non-interactive subagent %s (%s)", in.SessionID, in.AgentID, in.ToolName)
+		return http.StatusOK, map[string]any{"status": "passthrough"}
+	}
 	n.ccPlugins.clearAborted(in.SessionID, claude.pid)
 	ix, ok := n.buildOutsidePermCard(claude, in)
 	if !ok {
@@ -555,6 +560,7 @@ func (n *Node) buildOutsidePermCard(c claudeProc, in ccPluginPermInput) (proto.I
 		SessionID: in.SessionID,
 		Agent:     "claude",
 		AgentID:   clipReason(in.AgentID),
+		AgentType: clipReason(in.AgentType),
 		ToolName:  in.ToolName,
 		ToolInput: in.ToolInput,
 		Cwd:       cwd,

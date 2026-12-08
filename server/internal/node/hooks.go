@@ -410,6 +410,10 @@ func (n *Node) handleHook(ctx context.Context, req sockRequest) (any, error) {
 	if in.HookEventName == "PreToolUse" && in.ToolName == "Bash" && !bashNamesCua(in.ToolInput) && !n.isAssistantSession(in.SessionID) {
 		return nil, nil
 	}
+	if in.HookEventName == "PermissionRequest" && n.isNonInteractiveSubagent(in.SessionID, in.TranscriptPath, in.AgentID, in.AgentType) {
+		n.logf("hook permission passthrough %s: non-interactive subagent %s (%s)", in.SessionID, in.AgentID, in.ToolName)
+		return nil, nil
+	}
 
 	ix := proto.Interaction{
 		ID: interactionID(in, req.Attempt), SessionID: in.SessionID, Cwd: in.Cwd, CreatedAt: time.Now().UTC(),

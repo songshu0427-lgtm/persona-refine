@@ -57,15 +57,73 @@ func (n *Node) subagentFile(id string) (*transcript.File, error) {
 }
 
 type subagentMeta struct {
-	AgentType    string `json:"agentType"`
-	Description  string `json:"description"`
-	ToolUseID    string `json:"toolUseId"`
-	RequestShape string `json:"requestShape"`
-	Finished     bool   `json:"finished"`
-	ParentID     string `json:"parentAgentId"`
-	Fork         bool   `json:"isFork"`
-	Phase        string `json:"workflowPhase"` // a workflow agent's (workflows.go)
-	TaskKind     string `json:"taskKind"`      // "in_process_teammate": a team's worker (agent_usage.go)
+	AgentType             string `json:"agentType"`
+	Description           string `json:"description"`
+	ToolUseID             string `json:"toolUseId"`
+	RequestShape          string `json:"requestShape"`
+	RequestNonInteractive bool   `json:"requestNonInteractive"`
+	InWorkflowRun         bool   `json:"inWorkflowRun"`
+	Finished              bool   `json:"finished"`
+	ParentID              string `json:"parentAgentId"`
+	Fork                  bool   `json:"isFork"`
+	Phase                 string `json:"workflowPhase"` // a workflow agent's (workflows.go)
+	TaskKind              string `json:"taskKind"`      // "in_process_teammate": a team's worker (agent_usage.go)
+}
+
+// nonInteractive reports whether Claude Code suppresses interactive permission dialogs for this subagent
+// (workflow workers, background subagents, or any subagent spawned with requestNonInteractive: true).
+func (m subagentMeta) nonInteractive() bool {
+	return m.RequestNonInteractive ||
+		m.InWorkflowRun ||
+		strings.EqualFold(strings.TrimSpace(m.RequestShape), "background") ||
+		strings.EqualFold(strings.TrimSpace(m.AgentType), "workflow-subagent")
+}
+
+// subagentMetaFor locates and reads agent-<agentID>.meta.json for a subagent under sessionID or transcriptPath,
+// checking both direct subagents/ and subagents/workflows/*/.
+func (n *Node) subagentMetaFor(sessionID, transcriptPath, agentID string) (subagentMeta, bool) {
+	agentID = strings.TrimSpace(agentID)
+	if !agentFileID(agentID) || strings.ContainsAny(agentID, "*?[]") {
+		return subagentMeta{}, false
+	}
+	tpath := strings.TrimSpace(transcriptPath)
+	if tpath != "" && filepath.Base(tpath) == "agent-"+agentID+".jsonl" {
+		if m, ok := subagentMetaCached(strings.TrimSuffix(tpath, ".jsonl") + ".meta.json"); ok {
+			return m, true
+		}
+	}
+	var dirs []string
+	if d := n.subagentDir(sessionID); d != "" {
+		dirs = append(dirs, d)
+	}
+	if d := subagentsDirOf(tpath); d != "" && (len(dirs) == 0 || dirs[0] != d) {
+		dirs = append(dirs, d)
+	}
+	metaName := "agent-" + agentID + ".meta.json"
+	for _, dir := range dirs {
+		if m, ok := subagentMetaCached(filepath.Join(dir, metaName)); ok {
+			return m, true
+		}
+		if matches, _ := filepath.Glob(filepath.Join(dir, "workflows", "*", metaName)); len(matches) > 0 {
+			if m, ok := subagentMetaCached(matches[0]); ok {
+				return m, true
+			}
+		}
+	}
+	return subagentMeta{}, false
+}
+
+// isNonInteractiveSubagent reports whether a PermissionRequest belongs to a non-interactive subagent (such as a
+// workflow worker or background subagent) that Claude Code resolves without an interactive UI dialog.
+func (n *Node) isNonInteractiveSubagent(sessionID, transcriptPath, agentID, agentType string) bool {
+	if strings.EqualFold(strings.TrimSpace(agentType), "workflow-subagent") {
+		return true
+	}
+	if strings.TrimSpace(agentID) == "" {
+		return false
+	}
+	m, ok := n.subagentMetaFor(sessionID, transcriptPath, agentID)
+	return ok && m.nonInteractive()
 }
 
 // maxFinishedSubagents bounds how many completed subagents a session row carries in sessions.changed.
