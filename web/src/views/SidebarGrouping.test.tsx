@@ -112,10 +112,12 @@ describe("persistent 2-tab grouping (状态 | 仓库) and dispatched tasks", () 
     expect(allText).toContain("business-meta");
     expect(allText).toContain("其他");
     expect(allText.indexOf("weather")).toBeLessThan(allText.indexOf("其他"));
-    // Only 项目 | 最近 | 主对话 stay in the merged bar (no redundant 全部 / 完成未看 / 工作中 pills beside them).
+    // Primary big tabs separate 主对话 from Agents; inside Agents only 项目 | 最近 stay in the sub-bar.
+    const primaryTabs = [...agentsBlock().querySelectorAll<HTMLButtonElement>('[data-testid="sidebar-primary-tabs"] [role="tab"]')];
+    expect(primaryTabs.map((b) => b.textContent)).toEqual(["主对话", "Agents"]);
     const filterBar = agentsBlock().querySelector<HTMLElement>(`[role="radiogroup"][aria-label="${t("sidebar.quick_filters")}"]`)!;
     const pills = [...filterBar.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-    expect(pills.map((b) => b.textContent)).toEqual(["项目", "最近", "主对话"]);
+    expect(pills.map((b) => b.textContent)).toEqual(["项目", "最近"]);
   });
 
   it("shows ALL sessions in expanded mini-groups (进行中 / 完成未看 / 最近) under the 最近 pill without 40-row or 8-row caps", async () => {
@@ -141,7 +143,7 @@ describe("persistent 2-tab grouping (状态 | 仓库) and dispatched tasks", () 
     await render();
     const filterBar = agentsBlock().querySelector<HTMLElement>(`[role="radiogroup"][aria-label="${t("sidebar.quick_filters")}"]`)!;
     const pills = [...filterBar.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-    expect(pills.map((b) => b.textContent)).toEqual(["项目", "最近", "主对话"]);
+    expect(pills.map((b) => b.textContent)).toEqual(["项目", "最近"]);
     act(() => pills[1]!.click());
     await flush();
     expect(localStorage.getItem("persona.agentFilter")).toBe("recent");
@@ -171,7 +173,7 @@ describe("persistent 2-tab grouping (状态 | 仓库) and dispatched tasks", () 
     expect(agentsBlock().textContent).toContain("alpha");
   });
 
-  it("keeps 项目 | 最近 | 主对话 pills visible even when all status counts are zero, and clicking 主对话 shows Persona chats", async () => {
+  it("splits 主对话 and Agents into two primary big tabs while keeping 项目 | 最近 as sub-tabs inside Agents", async () => {
     const idleChat: Session = { machine_id: "mac", session_id: "s-idle", title: "空闲会话", cwd: "/code/alpha", status: "idle", state: "idle", updated_at: "2026-12-05T10:00:00Z" };
     const mainConv: Session = { machine_id: "hub", session_id: "main", title: "Persona", cwd: "/", status: "idle", state: "idle", assistant: true };
     const dirConv: Session = { machine_id: "hub", session_id: "c-dir", title: "周报方向", cwd: "/", status: "idle", state: "idle", assistant: true };
@@ -185,12 +187,23 @@ describe("persistent 2-tab grouping (状态 | 仓库) and dispatched tasks", () 
     }));
     await refresh();
     await render();
+    const primaryTabs = () => [...agentsBlock().querySelectorAll<HTMLButtonElement>('[data-testid="sidebar-primary-tabs"] [role="tab"]')];
+    expect(primaryTabs().map((b) => b.textContent)).toEqual(["主对话", "Agents"]);
+    expect(primaryTabs()[0]!.getAttribute("aria-selected")).toBe("false");
+    expect(primaryTabs()[1]!.getAttribute("aria-selected")).toBe("true");
+    // Agents sub-bar has ONLY 项目 | 最近
     const filterBar = agentsBlock().querySelector<HTMLElement>(`[role="radiogroup"][aria-label="${t("sidebar.quick_filters")}"]`)!;
     const pills = [...filterBar.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-    expect(pills.map((b) => b.textContent)).toEqual(["项目", "最近", "主对话"]);
-    act(() => pills[2]!.click());
+    expect(pills.map((b) => b.textContent)).toEqual(["项目", "最近"]);
+    // Switch to 最近, then 主对话, then back to Agents -> remembers 最近!
+    act(() => pills[1]!.click());
+    await flush();
+    expect(agentsBlock().querySelector("[data-testid=agent-recent-groups]")).not.toBeNull();
+    act(() => primaryTabs()[0]!.click());
     await flush();
     expect(localStorage.getItem("persona.agentFilter")).toBe("main");
+    expect(primaryTabs()[0]!.getAttribute("aria-selected")).toBe("true");
+    expect(agentsBlock().querySelector(`[role="radiogroup"][aria-label="${t("sidebar.quick_filters")}"]`)).toBeNull();
     const panel = agentsBlock().querySelector<HTMLElement>('[data-testid="agent-main-chats"]');
     expect(panel).not.toBeNull();
     expect(panel!.textContent).toContain("新对话");
@@ -198,8 +211,11 @@ describe("persistent 2-tab grouping (状态 | 仓库) and dispatched tasks", () 
     expect(panel!.textContent).toContain("周报方向");
     expect(panel!.textContent).toContain("临时讨论");
     expect(panel!.textContent).toContain("全部 Persona 对话");
-    // No pop-in Persona 对话 section above Agents
-    expect(host.querySelectorAll('[data-sidebar-group-heading]').length).toBeLessThanOrEqual(4);
+    // Switching back to Agents big tab restores 最近 sub-tab cleanly
+    act(() => primaryTabs()[1]!.click());
+    await flush();
+    expect(localStorage.getItem("persona.agentFilter")).toBe("recent");
+    expect(agentsBlock().querySelector("[data-testid=agent-recent-groups]")).not.toBeNull();
   });
 
   it("never auto-scrolls on clicks inside the sidebar, while gently revealing off-screen rows on external navigation", async () => {

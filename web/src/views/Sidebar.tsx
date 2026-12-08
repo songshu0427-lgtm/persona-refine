@@ -545,7 +545,7 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
   // A session can change its text or timestamp without changing any filter's count.
   const filterTotals = useMemo(() => ({ needs, unread, working, bg_waiting, feishu, terminal }), [needs, unread, working, bg_waiting, feishu, terminal]);
   const shown = useMemo(() => applyFilter(live, filter, mutes, kept), [live, filter, mutes, kept]);
-  const mainActive = !chatList && mainView && Boolean(mainChats) && filter === "all";
+  const mainActive = mainView && Boolean(mainChats);
   const recentActive = !chatList && shownGrouping === "repo" && recentView && !mainActive && filter === "all";
   const allRecentPool = useMemo(
     () => (recentActive ? groupedSessions.filter((s) => !s.assistant) : []),
@@ -608,19 +608,17 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
   }, [hover]);
   const chooseMain = useCallback(() => {
     setMainView(true);
-    setRecentView(false);
-    setFilter("all");
-    setKept(new Set());
     storeValue("persona.agentFilter", "main");
     hover(null);
   }, [hover]);
+  const chooseAgentsTab = useCallback(() => {
+    setMainView(false);
+    storeValue("persona.agentFilter", recentView ? "recent" : filter);
+    hover(null);
+  }, [recentView, filter, hover]);
   const recentTab = useMemo(
     () => (shownGrouping === "repo" ? { active: recentActive, onSelect: chooseRecent } : undefined),
     [shownGrouping, recentActive, chooseRecent],
-  );
-  const mainTab = useMemo(
-    () => (mainChats ? { active: mainActive, onSelect: chooseMain } : undefined),
-    [mainChats, mainActive, chooseMain],
   );
   const toggleBotmux = useCallback(() => {
     const next = botmuxAndFilter(filter, !botmuxHidden, "botmux");
@@ -641,7 +639,7 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
   // the whole block folds under its title in the sidebar (#2524); the phone's Agents page is the block, it doesn't
   // and opens by itself when ⌘K puts words on the list, so what was asked for is in view (#6589)
   const [blockFolded, toggleBlock] = useFolded("agents", false, { all: false, holds: dimFilters.query.trim() !== "" });
-  const folded = foldable && blockFolded;
+  const folded = !mainChats && foldable && blockFolded;
   const groupsRef = useRef<HTMLDivElement>(null);
   const [linkTargetSession, setLinkTargetSession] = useState<Session | undefined>();
   const closeLinkSession = useCallback(() => setLinkTargetSession(undefined), []);
@@ -651,31 +649,65 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
   // the list menu, the paged list's too (agentListItems); with nothing in it the menu's button goes
   const listItems = agentListItems({ groupings: availableGroupings, grouping: shownGrouping, chooseGrouping: chooseGroupingOutOfChatList, sorts: shownGrouping !== "state", sort: sortChoice, chooseSort, archives, hover, onNavigate });
 
+  const primaryTabClass = (on: boolean) => cx(
+    "touch-hit relative z-10 flex h-7 items-center justify-center gap-1.5 rounded-[7px] px-2 text-[12px] whitespace-nowrap transition-[background-color,color,box-shadow] duration-150",
+    on ? "bg-surface font-semibold text-ink shadow-btn" : "font-medium text-ink-2 hover:text-ink",
+  );
+  const agentTools = (
+    <div className="ml-auto flex shrink-0 items-center gap-0.5">
+      <GroupFoldButton groups={groupsRef} onAction={() => hover(null)} block={!mainChats && foldable ? { folded, toggle: toggleBlock } : undefined} flat={chatList || flatFilteredMode || mainActive} />
+      {/* the Filter beside the list's other menu buttons, its count on it (#6589; it sat beside the list's own search field) */}
+      <AgentFilterButton filters={dimFilters} onChange={setDimFilters} facets={facets} chatList={chatList} onToggleChatList={toggleChatList} />
+      {listItems.length > 0 && (
+        <ListMenuButton sorted={byUpdate} open={Boolean(listMenu.anchor)} onClick={listMenu.open} />
+      )}
+      {add && <AgentsAdd onNewAgent={onNewAgent} onNavigate={onNavigate} />}
+    </div>
+  );
+
   return (
     <div data-sidebar-agents ref={groupsRef}>
     <SidebarGroup sticky className="mt-2.5" heading={
       <div data-sidebar-agents-controls className="pb-1">
-      {/* the sidebar's top-level heading box (#10637): its controls never make it taller than Pages' or Persona chats' */}
-      <div className="group/sec relative flex sidebar-heading items-center gap-1 px-2">
-        {foldable ? (
-          <button type="button" aria-expanded={!folded} onClick={toggleBlock} className="touch-hit relative z-10 flex min-w-0 flex-1 items-center gap-1 whitespace-nowrap text-left text-[11px] font-semibold text-ink-3 hover:text-ink-2">
-            <span className="min-w-0 truncate">Agents</span>
-            <Icon name="chevron" size={10} stroke={2.4} className="shrink-0 opacity-0 transition-[opacity,transform] group-hover/sec:opacity-100 [@media(hover:none)]:opacity-100" style={{ ...sidebarFoldMotion(!folded), transform: folded ? "rotate(-90deg)" : "none" }} />
-          </button>
-        ) : (
-          <span className={AGENTS_TITLE}>Agents</span>
-        )}
-        {folded && <SessionTally sessions={live} folded />}
-        <GroupFoldButton groups={groupsRef} onAction={() => hover(null)} block={foldable ? { folded, toggle: toggleBlock } : undefined} flat={chatList || flatFilteredMode || mainActive} />
-        {/* the Filter beside the list's other menu buttons, its count on it (#6589; it sat beside the list's own search field) */}
-        <AgentFilterButton filters={dimFilters} onChange={setDimFilters} facets={facets} chatList={chatList} onToggleChatList={toggleChatList} />
-        {listItems.length > 0 && (
-          <ListMenuButton sorted={byUpdate} open={Boolean(listMenu.anchor)} onClick={listMenu.open} />
-        )}
-        {add && <AgentsAdd onNewAgent={onNewAgent} onNavigate={onNavigate} />}
-      </div>
-      {!folded && (
-        <FilterBar selection={filter} counts={filterTotals} onChoose={choose} botmux={botmux} allLabel={shownGrouping === "repo" ? t("lib-agent-groups.seg_project") : undefined} recentTab={recentTab} mainTab={mainTab} />
+      {mainChats ? (
+        <>
+          {/* Two top-level primary tabs: 主对话 (Persona chats) vs Agents (项目 / 最近) */}
+          <div role="tablist" aria-label={t("sidebar.main_chat")} data-testid="sidebar-primary-tabs" className="grid grid-cols-2 gap-0.5 rounded-[9px] bg-inset p-0.5">
+            <button type="button" role="tab" aria-selected={mainActive} onClick={chooseMain} className={primaryTabClass(mainActive)}>
+              {t("sidebar.main_chat")}
+            </button>
+            <button type="button" role="tab" aria-selected={!mainActive} onClick={chooseAgentsTab} className={primaryTabClass(!mainActive)}>
+              Agents
+            </button>
+          </div>
+          {!mainActive && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-1 gap-y-1 px-0.5">
+              <div className="min-w-0 flex-1">
+                <FilterBar inline selection={filter} counts={filterTotals} onChoose={choose} botmux={botmux} allLabel={shownGrouping === "repo" ? t("lib-agent-groups.seg_project") : undefined} recentTab={recentTab} />
+              </div>
+              {agentTools}
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          {/* Standalone Agents header when the hub has no assistant */}
+          <div className="group/sec relative flex sidebar-heading items-center gap-1 px-2">
+            {foldable ? (
+              <button type="button" aria-expanded={!folded} onClick={toggleBlock} className="touch-hit relative z-10 flex min-w-0 flex-1 items-center gap-1 whitespace-nowrap text-left text-[11px] font-semibold text-ink-3 hover:text-ink-2">
+                <span className="min-w-0 truncate">Agents</span>
+                <Icon name="chevron" size={10} stroke={2.4} className="shrink-0 opacity-0 transition-[opacity,transform] group-hover/sec:opacity-100 [@media(hover:none)]:opacity-100" style={{ ...sidebarFoldMotion(!folded), transform: folded ? "rotate(-90deg)" : "none" }} />
+              </button>
+            ) : (
+              <span className={AGENTS_TITLE}>Agents</span>
+            )}
+            {folded && <SessionTally sessions={live} folded />}
+            {agentTools}
+          </div>
+          {!folded && (
+            <FilterBar selection={filter} counts={filterTotals} onChoose={choose} botmux={botmux} allLabel={shownGrouping === "repo" ? t("lib-agent-groups.seg_project") : undefined} recentTab={recentTab} />
+          )}
+        </>
       )}
       </div>
     }>
@@ -684,7 +716,7 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
       {!folded && (
       <div>
       {/* what filters the list, only while something does: the chips and Reset, Search as Code's plan bar */}
-      <AgentFilterChips filters={dimFilters} onChange={setDimFilters} facets={facets} plan={searchPlan} />
+      {!mainActive && <AgentFilterChips filters={dimFilters} onChange={setDimFilters} facets={facets} plan={searchPlan} />}
       {/* the one line about the hub (#2897): updating, rolled back, a newer version or image */}
       <HubNoticeLine />
       {/* a GitHub star, once this browser started enough Agents and nothing waits (#5761) */}
@@ -873,22 +905,22 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
 /** "All" / "Needs you" / "Unread" / "Working" with their counts (iOS QuickFilterBar): "All" and the states that have agents now; the
  * chosen one stays while it empties, so it can be left. Then "botmux" (#2786), when there are botmux sessions: a
  * show / hide switch that stacks on any filter. Hidden when there is nothing to pick. */
-const FilterBar = memo(function FilterBar({ selection, counts, onChoose, botmux, allLabel, recentTab, mainTab }: { selection: AgentFilter; counts: FilterCounts; onChoose: (f: AgentFilter) => void; botmux?: { hidden: boolean; onToggle: () => void }; allLabel?: string; recentTab?: { active: boolean; onSelect: () => void }; mainTab?: { active: boolean; onSelect: () => void } }) {
+const FilterBar = memo(function FilterBar({ selection, counts, onChoose, botmux, allLabel, recentTab, inline }: { selection: AgentFilter; counts: FilterCounts; onChoose: (f: AgentFilter) => void; botmux?: { hidden: boolean; onToggle: () => void }; allLabel?: string; recentTab?: { active: boolean; onSelect: () => void }; inline?: boolean }) {
   const keys = recentTab
     ? shownFilters(selection, counts).filter((k) => k === "all" || k === selection)
     : shownFilters(selection, counts);
-  if (keys.length < 2 && !botmux && !recentTab && !mainTab) return null;
+  if (keys.length < 2 && !botmux && !recentTab) return null;
   const pillClass = (on: boolean) => cx(
     "touch-hit relative z-10 flex h-6 items-center gap-1 whitespace-nowrap rounded-full px-[8px] text-[11.5px] transition-[background-color,color,box-shadow] duration-150",
     on ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-2 hover:bg-hover hover:text-ink",
   );
   return (
-    <div className="mt-1.5 flex flex-wrap gap-0.5 px-1">
+    <div className={cx("flex flex-wrap gap-0.5", !inline && "mt-1.5 px-1")}>
       <div role="radiogroup" aria-label={t("sidebar.quick_filters")} className="contents">
       {keys.map((k) => {
         const f = AGENT_FILTERS.find((x) => x.key === k)!;
         const label = k === "all" && allLabel ? allLabel : f.label;
-        const on = k === selection && !recentTab?.active && !mainTab?.active;
+        const on = k === selection && !recentTab?.active;
         const n = k === "all" ? undefined : counts[k];
         return (
           <span key={k} className="contents">
@@ -914,18 +946,6 @@ const FilterBar = memo(function FilterBar({ selection, counts, onChoose, botmux,
                 className={pillClass(recentTab.active)}
               >
                 {t("sidebar.recent_chats")}
-              </button>
-            )}
-            {k === "all" && mainTab && (
-              <button
-                type="button"
-                role="radio"
-                aria-checked={mainTab.active}
-                aria-label={t("sidebar.main_chat")}
-                onClick={mainTab.onSelect}
-                className={pillClass(mainTab.active)}
-              >
-                {t("sidebar.main_chat")}
               </button>
             )}
           </span>

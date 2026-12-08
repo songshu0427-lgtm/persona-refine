@@ -115,13 +115,14 @@ export function SidebarGroup({ heading, children, className, sticky = false }: {
 }
 
 /** A sidebar group: its heading folds it instantaneously (no sluggish grid-row transition interfering with clicks). */
-export function Section({ title, children, folded, onToggle, right, onMenu, first, top, sticky }: { title: React.ReactNode; children: React.ReactNode; folded: boolean; onToggle: () => void; right?: React.ReactNode; onMenu?: (at: MenuAt, el: HTMLElement) => void; first?: boolean; top?: boolean; sticky?: boolean }) {
+export function Section({ title, count, children, folded, onToggle, right, onMenu, first, top, sticky }: { title: React.ReactNode; count?: React.ReactNode; children: React.ReactNode; folded: boolean; onToggle: () => void; right?: React.ReactNode; onMenu?: (at: MenuAt, el: HTMLElement) => void; first?: boolean; top?: boolean; sticky?: boolean }) {
   return (
     <SidebarGroup sticky={sticky} className={first ? "mt-1" : "mt-2.5"} heading={
       <div className={cx("group/sec relative flex select-none items-center gap-1 rounded-control px-2 py-1 hover:bg-hover", top && "sidebar-heading")} {...(onMenu ? contextMenuProps(onMenu) : {})}>
         <button type="button" aria-expanded={!folded} onClick={onToggle} className="touch-hit relative z-10 flex min-w-0 flex-1 items-center gap-1.5 whitespace-nowrap text-left text-[11.5px] font-semibold text-ink-3 hover:text-ink-2">
-          <span className="min-w-0 flex-1 truncate">{title}</span>
+          <span className="min-w-0 truncate">{title}</span>
           <Icon name="chevron" size={10} stroke={2.4} className="shrink-0 opacity-70 transition-transform" style={{ ...sidebarFoldMotion(!folded), transform: folded ? "rotate(-90deg)" : "none" }} />
+          {count && <span className="ml-auto shrink-0">{count}</span>}
         </button>
         {right}
       </div>

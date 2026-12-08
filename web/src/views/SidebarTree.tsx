@@ -437,10 +437,10 @@ function RepoSection({ tree, machineId, online, machineLauncher, sideChildren, r
       title={
         <span className="flex min-w-0 items-center gap-1.5">
           <Icon name="folder" size={12} stroke={2} className="shrink-0 text-ink-3" />
-          <span className="min-w-0 flex-1 truncate">{repoName}</span>
-          <GroupCount n={tree.count} label={t("sidebar.agent_count", { count: tree.count })} className="shrink-0" />
+          <span className="min-w-0 truncate">{repoName}</span>
         </span>
       }
+      count={<GroupCount n={tree.count} label={t("sidebar.agent_count", { count: tree.count })} className="shrink-0" />}
       folded={folded}
       onToggle={toggle}
       right={startInRepo ? (
@@ -492,27 +492,27 @@ function RepoWorktreeRows({ w, repo, topRepo = false, onAdd, row, activeKey, hol
           {topRepo ? w.sessions.length : running > 0 ? t("sidebar.worktree_agents", { count: w.sessions.length }) : t("sidebar.idle")}
         </span>
         {onAdd && (
-          <span className="opacity-0 transition-opacity group-hover/sec:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
+          <span className="pointer-events-none opacity-0 transition-opacity group-hover/sec:pointer-events-auto group-hover/sec:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
             <SectionAdd label={`${t("sidebar.new_agent")} · ${w.name}`} onClick={(e) => { e.stopPropagation(); onAdd(); }} />
           </span>
         )}
         {w.target && actions.onWorkspaceMenu && <button type="button" data-row-menu aria-label={t("workspace-tree.actions", { name: w.name })} aria-haspopup="menu" onClick={(e) => actions.onWorkspaceMenu!(w.target!, e.currentTarget)} className="touch-hit relative flex size-5 shrink-0 items-center justify-center rounded-control text-ink-3 hover:bg-hover-2 focus-visible:text-ink [@media(hover:none)]:size-8"><Icon name="more" size={12} /></button>}
       </div>
-      <Collapse open={!folded} sidebarFold>
-        <div inert={folded || undefined}>
+      {!folded && (
+        <div>
           <div className={cx("flex flex-col gap-px", topRepo ? "pl-1" : "pl-2")}><WindowedRows items={w.sessions} holds={(s) => rowKey(s) === activeKey || Boolean(holdsSide?.([s]))} render={(s) => row(s, subHint)} /></div>
           {w.children.length > 0 && (
             <>
               <RepoChildToggle count={w.children.length} counts={w.childStates} folded={childrenFolded} onToggle={toggleChildren} />
-              <Collapse open={!childrenFolded} sidebarFold>
-                <div className="ml-3.5 flex w-[calc(100%-0.875rem)] flex-col gap-px" inert={childrenFolded || undefined}>
+              {!childrenFolded && (
+                <div className="ml-3.5 flex w-[calc(100%-0.875rem)] flex-col gap-px">
                   {w.children.map((c) => <RepoWorktreeRows key={c.key} w={c} repo={repo} row={row} activeKey={activeKey} holdsSide={holdsSide} go={go} selected={selected} {...actions} />)}
                 </div>
-              </Collapse>
+              )}
             </>
           )}
         </div>
-      </Collapse>
+      )}
     </div>
   );
 }

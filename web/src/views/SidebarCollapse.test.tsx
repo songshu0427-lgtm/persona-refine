@@ -360,14 +360,14 @@ describe("the Agents fold-all button (#3027, #6447)", () => {
     await flush();
     expect(localStorage.getItem("fold:space:mac/a")).toBe("0");
     expect(localStorage.getItem("fold:persona")).toBeNull();
-    expect(button("Agents")!.getAttribute("aria-expanded")).toBe("true");
+    expect(button("Agents")!.getAttribute("aria-selected") ?? button("Agents")!.getAttribute("aria-expanded")).toBe("true");
   });
 });
 
 describe("the main conversation: the column's first row, Main chat with its home symbol (#10544)", () => {
   const conv = (id: string, title: string): Session => ({ machine_id: "hub", session_id: id, title, cwd: "/", status: "idle", state: "idle", assistant: true, pending_interactions: id === "main" ? 2 : 0 });
   const assistant: AssistantInfo = { machine_id: "hub", main: "main", leaders: ["c1"], conversations: [conv("main", "Persona"), conv("c1", "整理周报")] };
-  const mainTabButton = () => [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((b) => b.textContent?.trim() === "主对话");
+  const mainTabButton = () => [...host.querySelectorAll<HTMLButtonElement>('[data-testid="sidebar-primary-tabs"] [role="tab"]')].find((b) => b.textContent?.trim() === "主对话");
   const mainRow = () => host.querySelector<HTMLAnchorElement>('[data-sidebar-sticky] a[title="Persona 的主对话"]')!;
   const load = async () => {
     vi.stubGlobal("fetch", vi.fn((url: string) => {
