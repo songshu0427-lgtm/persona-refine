@@ -84,13 +84,15 @@ export function useAssistantMenu(session: Session | undefined): { items: MenuIte
 const COMPACT_REQUESTED = "persona:compact-requested";
 
 /** Asks the hub to compact the conversation; its progress comes on the session (`compaction`). */
-async function startCompaction(session: Session) {
+export async function startCompaction(session: Session): Promise<boolean> {
   try {
     await api(compactPath(session.session_id), { method: "POST", json: compactBody(session.machine_id) });
     window.dispatchEvent(new CustomEvent(COMPACT_REQUESTED, { detail: { mid: session.machine_id, sid: session.session_id } }));
+    return true;
   } catch (e) {
     // 409: busy (answering), compacting, gone, unsupported — the hub's words say which
     toast(t("assistant-assistantchat.compact_start_failed", { error: errorText(e) }), "error");
+    return false;
   }
 }
 

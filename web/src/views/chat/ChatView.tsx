@@ -60,6 +60,7 @@ import { glide } from "./glide";
 import { AGENT_COMMANDS, Composer, type Outgoing } from "./Composer";
 import { agentCommands } from "../../lib/composer-commands";
 import { CLEAR_MAIN_FEATURE, clearMainContext, isClearCommand, mainCommands } from "../../lib/main-clear";
+import { COMPACT_FEATURE } from "../../lib/compaction";
 import { PendingCards } from "./Interactions";
 import { focusedCard, focusedFirst } from "../../lib/card-focus";
 import { lostWith } from "../../lib/dock-focus";
@@ -122,7 +123,7 @@ import { pairPhotoOnly, parseQueued, sameMessage } from "../../lib/queue";
 import { DeliveryStatus, OutboxBubbles } from "./OutboxBubbles";
 import { useQueuedMessages } from "./useQueuedMessages";
 import { MainRuntimeSlot } from "../assistant/MainRuntimeSlot";
-import { AssistantFace, CompactionStrip, useAssistantMenu } from "../assistant/AssistantChat";
+import { AssistantFace, CompactionStrip, startCompaction, useAssistantMenu } from "../assistant/AssistantChat";
 import { PageBoundary } from "../PageBoundary";
 import { ViewLayer } from "../session/ViewLayer";
 import { conversationTitle } from "../assistant/conversations";
@@ -345,6 +346,8 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
   const [cameFrom, setCameFrom] = useState<HandoffFrom | null | undefined>(() => (backPage ? handoffFrom() : undefined));
   // the main conversation, with a hub that clears its context in place: /clear in its command list (#5095)
   const clears = useStore((s) => Boolean(assistant) && s.assistant?.main === sid && hubHas(s.features, CLEAR_MAIN_FEATURE));
+  // any Persona conversation on a hub supporting manual compaction: /compact in its command list
+  const compacts = useStore((s) => Boolean(assistant && session) && hubHas(s.features, COMPACT_FEATURE));
   // an archived agent (lib/agent-archives.ts) is not in the lists: its chat says so and offers Restore
   const archivedHere = useArchived(mid, sid);
   // its manager offline (several managers): nothing can be sent, wherever it was opened from; the page's own word first
@@ -1347,6 +1350,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
     // /clear in the main conversation clears its context in place, it is not words for Persona (#5095); an edit of the
     // last message stays an edit (its rewind already ran)
     if (clears && !out.edit && isClearCommand(out.text, out.images.length)) return clearMainContext(sid);
+    if (compacts && session && !out.edit && out.images.length === 0 && out.text.trim().toLowerCase() === "/compact") return startCompaction(session);
     // /workflows opens the Agent's Background tasks panel at its latest workflow, as cindy's does (#5421): not words for it.
     // Not in a chat drawn inside a panel, whose page shows another session
     if (!assistant && !embedded && !out.edit && isWorkflowsCommand(out.text, out.images.length)) {
@@ -2143,8 +2147,14 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
   // the main conversation's /clear (#5095, lib/main-clear.ts) and every Persona conversation's /permissions (#6476)
   // /workflows opens this page's side panel: a chat drawn inside a panel (the Team panel's worker) does not offer it (#5421)
   const commands = useMemo(
-    () => (assistant ? [...(clears ? mainCommands() : []), ...(session ? [permissionsCommand()] : [])] : agentCommands(AGENT_COMMANDS, session).filter((c) => !(embedded && c.text === WORKFLOWS_COMMAND))),
-    [assistant, clears, session, embedded],
+    () => (assistant
+      ? [
+        ...(compacts ? [{ word: "/compact", desc: t("chat-composer.cmd_compact_desc"), text: "/compact" }] : []),
+        ...(clears ? mainCommands() : []),
+        ...(session ? [permissionsCommand()] : []),
+      ]
+      : agentCommands(AGENT_COMMANDS, session).filter((c) => !(embedded && c.text === WORKFLOWS_COMMAND))),
+    [assistant, compacts, clears, session, embedded],
   );
   // the permission picker after the + (#5324), where the mode can be switched: a Persona conversation whatever its state
   // (the hub applies it, #2416), an agent with modes while it runs; Plan mode is the + panel's check row. An agent that
