@@ -26,11 +26,11 @@ const assistantCompactTimeout = 10 * time.Minute
 // (the hub compacting a meeting's room, #8253) it refuses not_running instead: a process that exited since the hub saw it
 // running is never started only to be compacted.
 func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool) error {
+	if n.runtimeAssistant(id) {
+		return n.assistantCompactRuntime(ctx, id, onlyRunning)
+	}
 	if id == "" || !validID(id) {
 		return errors.New("invalid session id")
-	}
-	if n.runtimeAssistant(id) {
-		return refusal("unsupported", "这个对话由 runtime 运行，不能在这里压缩", nil)
 	}
 	if saved, ok := n.state.get(id); ok && proto.IsExternalLauncher(saved.Launcher) {
 		var finish func()

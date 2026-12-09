@@ -48,6 +48,8 @@ type runtimeRegistry struct {
 	// it and when. Another runtime that comes to run one (pi's companion starts sessions in pi-web) is told the hub
 	// drove it (runtime.driven), so its cards go to the phone first as the starter's would.
 	started map[string]startedSession
+	// compactions: in-flight and recent explicit compactions on runtime assistant sessions (assistant_runtime_compact.go).
+	compactions map[string]*runtimeCompaction
 }
 
 // startedSession is who started a session for the hub, and when (runtimeRegistry.started).
@@ -418,6 +420,7 @@ func (b *runtimeRegistry) remove(h *runtimeConn) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	delete(b.conns, h.serial)
+	b.disconnectCompactionsLocked(h)
 	b.leftUnlisted(id)
 	b.leftRows(h, id)
 	b.recomputeOwners()
@@ -495,6 +498,7 @@ func (b *runtimeRegistry) setSessions(h *runtimeConn, list []proto.Session) (map
 		if startedHere(s) {
 			b.remember(h, s.SessionID, now)
 		}
+		b.observeCompactionLocked(h, s)
 		if st, ok := b.started[s.SessionID]; ok && st.runtime != h.hello.Runtime && now.Sub(st.at) < drivenFor &&
 			s.Status != proto.StatusOffline && !h.drivenTold[s.SessionID] {
 			if h.drivenTold == nil {

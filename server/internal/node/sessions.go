@@ -255,6 +255,9 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 			continue
 		}
 		n.decorateState(s)
+		if c := n.runtimes.compactionOf(s.SessionID); c != nil {
+			s.Compaction = c
+		}
 		if n.runtimeAssistant(s.SessionID) { // the assistant keeps its mode (assistant_runtime.go)
 			if m := n.assistantModeOf(s.SessionID); m != "" {
 				s.PermissionMode = m

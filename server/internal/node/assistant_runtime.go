@@ -167,18 +167,25 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		awaitList(n.notifySessionsSoon())
 		return id, nil
 	}
-	live, commit := n.turnContext(id, n.assistantContext(id))
-	// Antigravity loads .agents/rules on every turn. Other generic runtimes have no verified native
-	// rule-directory contract, so carry the exact split remainder alongside their bounded AGENTS.md.
-	if h.agent() != "agy" {
-		remainder, err := assistantInstructionRemainder(cwd)
-		if err != nil {
-			return "", err
+	compactCmd := isRuntimeCompactCommand(text, images)
+	var live string
+	var commit func()
+	if compactCmd {
+		text = strings.TrimSpace(text)
+	} else {
+		live, commit = n.turnContext(id, n.assistantContext(id))
+		// Antigravity loads .agents/rules on every turn. Other generic runtimes have no verified native
+		// rule-directory contract, so carry the exact split remainder alongside their bounded AGENTS.md.
+		if h.agent() != "agy" {
+			remainder, err := assistantInstructionRemainder(cwd)
+			if err != nil {
+				return "", err
+			}
+			live = joinInstructionRemainderAndPolicy(remainder, live)
 		}
-		live = joinInstructionRemainderAndPolicy(remainder, live)
-	}
-	if st.AwaitingFirstMessage {
-		live = strings.TrimSpace(n.runtimeInstructions(cwd, memDir) + "\n" + live)
+		if st.AwaitingFirstMessage {
+			live = strings.TrimSpace(n.runtimeInstructions(cwd, memDir) + "\n" + live)
+		}
 	}
 	params := map[string]any{"session_id": id, "text": text, "images": images}
 	// The message's own client_msg_id, none when it came without one (#5225): a runtime may put the id it is sent with
@@ -209,7 +216,11 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		cur.SupervisionInstructions = policy
 		n.state.put(id, cur)
 	}
-	commit()
+	if compactCmd {
+		n.contextCompacted(id)
+	} else if commit != nil {
+		commit()
+	}
 	if st.AwaitingFirstMessage {
 		n.noteRuntimeWorking(h, id)
 	}
