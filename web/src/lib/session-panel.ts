@@ -10,6 +10,7 @@
 // effort and speed only. Loaded with the panel, not with the composer.
 import { t } from "../i18n";
 import { agentId, agentName, providerAgent } from "./agent-kind";
+import { currentAgyState, groupAgyPanelModels, isAgyEngine, resolveAgyVariant } from "./agy-variants";
 import { ALL_EFFORTS, defaultModel, launcherAgent, modelName, typedModelOffered, type AgentModel, type LauncherModels } from "./launcher-models";
 import { launcherBlock } from "./launcher-health";
 import { validModelId } from "./model-id";
@@ -25,7 +26,7 @@ const hasFast = (s: Session) => Boolean(s.service_tiers?.some((x) => x.id === "p
  *  takes the variant's own); the model a thread runs takes the thread's own levels (a Codex thread says them); an ID
  *  typed by hand into Claude Code takes any, as nobody knows. */
 function rowEfforts(engine: string, m: AgentModel, listed: boolean, current: boolean, s: Session): string[] {
-  if (engine === "agy") return [];
+  if (isAgyEngine(engine)) return [];
   if (current && !sessionSwitches(s).effort) return [];
   if (current && s.efforts?.length) return s.efforts;
   if (listed && !m.custom) return m.efforts ?? [];
@@ -118,9 +119,12 @@ export function sessionPanel(s: Session, launchers: Launcher[] | undefined, list
       // as the old popover's tabs did with no list
       if (mine && s.model) p.models = [panelModel({ id: s.model, name: modelLabel(s.model) }, kind, true, s, false)];
     } else {
-      let models = (e.list?.models ?? []).map((m) => panelModel(m, kind, mine && m === row, s));
+      const rawModels = e.list?.models ?? [];
+      let models = isAgyEngine(kind)
+        ? groupAgyPanelModels(rawModels, (m) => panelModel(m, kind, mine && m === row, s), mine ? { currentModel: s.model, contextWindow: s.context_window } : undefined)
+        : rawModels.map((m) => panelModel(m, kind, mine && m === row, s));
       // a launcher that fixes its own --model takes no model with a switch: its default entry, only
-      if (other && e.list?.locked) models = models.filter((m) => m.id === defaultModel(e.list?.models ?? [])?.id);
+      if (other && e.list?.locked) models = models.filter((m) => m.id === defaultModel(rawModels)?.id);
       // the model it runs, when the list doesn't name it (a list that couldn't be read, an older hub, a model it lacks)
       if (mine && !row && s.model) models.push(panelModel({ id: s.model, name: modelLabel(s.model) }, kind, true, s, false));
       p.models = models;
@@ -140,9 +144,11 @@ export function sessionPanel(s: Session, launchers: Launcher[] | undefined, list
   // Keep the session's own launcher at the top so its models are immediately in view.
   const providers = built.sort((a, b) => (a.id === own ? -1 : b.id === own ? 1 : 0));
 
-  const model = row?.id ?? s.model;
+  const agyNow = isAgyEngine(engine) ? currentAgyState(ownList?.models, row?.id ?? s.model, s.effort) : undefined;
+  const model = agyNow?.model ?? row?.id ?? s.model;
+  const effort = agyNow?.effort ?? s.effort;
   const state: PanelState = {
-    current: model ? cleanSetup({ provider: own, model, effort: s.effort, fast: s.service_tier === "priority" }) : null,
+    current: model ? cleanSetup({ provider: own, model, effort, fast: s.service_tier === "priority" }) : null,
     // the models that switch at once: the session's own launcher's
     recommended: modelSwitch ? [own] : [],
   };
@@ -171,16 +177,21 @@ export type ModeStep = { model: string } | { effort: string } | { service_tier: 
 export function pickPlan(s: Session, config: PanelConfig, listOf: (launcher: string) => LauncherModels | null | undefined, o: PanelOptions = {}): ModeStep[] | null {
   const own = sessionLauncher(s);
   if (config.provider !== own) return switchPlan(s, config, listOf(config.provider), o);
+  const engine = sessionEngine(s);
   const models = listOf(own)?.models ?? [];
-  const row = models.find((m) => m.id === config.model);
+  const resolved = isAgyEngine(engine) ? resolveAgyVariant(models, config.model, config.effort) : undefined;
+  const targetModel = resolved?.id ?? config.model;
+  const row = resolved ?? models.find((m) => m.id === targetModel);
   const current = currentModelRow(models, s.model);
-  const same = row ? row === current || isCurrentModel(row, s.model) : config.model === s.model;
-  if (!same && (!canSwitchModel(s) || (!row && !validModelId(config.model)))) return null;
+  const same = row ? row === current || isCurrentModel(row, s.model) : targetModel === s.model;
+  if (!same && (!canSwitchModel(s) || (!row && !validModelId(targetModel)))) return null;
   const steps: ModeStep[] = [];
   if (s.pending_switch?.launcher && s.pending_switch.launcher !== own) steps.push({ launcher: own, from: own });
-  if (!same) steps.push({ model: config.model });
-  const effort = config.effort || (sessionEngine(s) === "agy" ? row?.default_effort : undefined);
-  if (effort && effort !== s.effort) steps.push({ effort });
+  if (!same) steps.push({ model: targetModel });
+  if (engine !== "antigravity-desktop") {
+    const effort = engine === "agy" ? (row?.default_effort ?? (!resolved ? config.effort : undefined)) : config.effort;
+    if (effort && effort !== s.effort) steps.push({ effort });
+  }
   // a saved setup without Fast is Standard (cleanSetup drops `fast: false`)
   const speed = speedStep(s, Boolean(config.fast));
   if (speed) steps.push(speed);

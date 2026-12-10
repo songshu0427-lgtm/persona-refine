@@ -30,10 +30,10 @@ export function modelFamily(model: { id: string; resolved?: string }): ModelFami
   // a gateway's vendor path, a context-size mark, a date stamp: none of them makes another family or version
   const id = (raw.split("/").pop() ?? raw).replace(/\[[^\]]*\]$/, "").replace(/(?:-\d{8}|-\d{4}-\d{2}-\d{2}|@[\w.-]+)$/, "");
 
-  let m = /^claude-(fable|opus|sonnet|haiku)-(\d{1,2}(?:-\d{1,2})?)$/.exec(id);
+  let m = /^claude-(fable|opus|sonnet|haiku)-(\d{1,2}(?:-\d{1,2})?)(?:-(?:minimal|low|medium|high|xhigh|max))?$/.exec(id);
   if (m) return claude(m[1], numbers(m[2]));
   // the older order: claude-3-5-sonnet
-  m = /^claude-(\d{1,2}(?:-\d{1,2})?)-(opus|sonnet|haiku)$/.exec(id);
+  m = /^claude-(\d{1,2}(?:-\d{1,2})?)-(opus|sonnet|haiku)(?:-(?:minimal|low|medium|high|xhigh|max))?$/.exec(id);
   if (m) return claude(m[2], numbers(m[1]));
 
   m = /^gpt-(\d+(?:\.\d+)*)(?:-([a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)*))?$/.exec(id);

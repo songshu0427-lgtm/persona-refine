@@ -148,6 +148,93 @@ export function cleanGenericOutput(content) {
   return content
 }
 
+const BG_TASK_ID_RE = /Tool is running as a background task with task id:\s*(\S+)/
+const SUBAGENT_UUID_RE = /\b([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\b/i
+const SYS_SENDER_RE = /\bsender=([^\s]+)/
+const SYS_CONTENT_RE = /\bcontent=([\s\S]*)$/
+const TASK_FINISHED_RE = /^Task id "([^"]+)" finished with result:/
+const TASK_CANCELED_RE = /^Task id "([^"]+)" was canceled/
+const TASK_EXIT_RE = /Command exited with code (\d+)/
+const BG_STILL_RUNNING_RE = /^Background command is still running after (\d+s):/
+
+function firstNonEmptyLine(s, max = 80) {
+  if (typeof s !== 'string') return ''
+  const line = s.split(/\r?\n/).map((l) => l.trim()).find(Boolean) || ''
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line
+}
+
+function parseWakeSystemMessage(raw, taskInfo) {
+  const textRaw = typeof raw === 'string' ? raw : ''
+  const sender = SYS_SENDER_RE.exec(textRaw)?.[1] || ''
+  const body = (SYS_CONTENT_RE.exec(textRaw)?.[1] || textRaw).replace(/<\/SYSTEM_MESSAGE>\s*$/i, '').trim()
+
+  const fin = TASK_FINISHED_RE.exec(body)
+  if (fin) {
+    const taskId = fin[1]
+    const info = taskInfo.get(taskId) || taskInfo.get(sender)
+    const exitMatch = TASK_EXIT_RE.exec(body)
+    const exitCode = exitMatch ? Number(exitMatch[1]) : undefined
+    const failed = exitCode !== undefined && exitCode !== 0
+    const title = info?.title || ''
+    const label = failed ? `后台任务失败（退出码 ${exitCode}）` : '后台任务已完成'
+    return {
+      text: title ? `${label} · ${title}` : label,
+      task: {
+        kind: 'shell',
+        status: failed ? 'failed' : 'completed',
+        title: title || taskId,
+        task_id: taskId,
+        ...(exitCode !== undefined ? { exit_code: exitCode } : {}),
+      },
+    }
+  }
+
+  const canceled = TASK_CANCELED_RE.exec(body)
+  if (canceled) {
+    const taskId = canceled[1]
+    const info = taskInfo.get(taskId) || taskInfo.get(sender)
+    const title = info?.title || ''
+    return {
+      text: title ? `后台任务已取消 · ${title}` : '后台任务已取消',
+      task: {
+        kind: 'shell',
+        status: 'stopped',
+        title: title || taskId,
+        task_id: taskId,
+      },
+    }
+  }
+
+  const running = BG_STILL_RUNNING_RE.exec(body)
+  if (running) {
+    const dur = running[1]
+    const info = taskInfo.get(sender)
+    const title = info?.title || ''
+    return {
+      text: title ? `后台任务仍在运行（${dur}）· ${title}` : `后台任务仍在运行（${dur}）`,
+      task: {
+        kind: 'shell',
+        status: 'running',
+        title: title || sender || dur,
+        ...(sender ? { task_id: sender } : {}),
+      },
+    }
+  }
+
+  const info = sender ? taskInfo.get(sender) : undefined
+  if (info?.kind === 'agent' || (sender && !sender.includes('/') && SUBAGENT_UUID_RE.test(sender))) {
+    const title = info?.title || ''
+    return {
+      text: title ? `子智能体汇报 · ${title}` : '子智能体汇报',
+    }
+  }
+
+  const head = firstNonEmptyLine(body, 60)
+  return {
+    text: head ? `后台消息唤醒 · ${head}` : '后台消息唤醒',
+  }
+}
+
 /**
  * Parse a transcript.jsonl file (or array of parsed step objects) into Persona items.
  * @param {object[]} steps
@@ -167,10 +254,12 @@ export function stepsToItems(steps, opts = {}) {
 
   const items = []
   const pendingCalls = []
+  const taskInfo = new Map()
   let maxSeq = 0
   let lastText = ''
   let turnError
   let afterWork = false
+  let turnClosed = false
   let userOrdinal = 0
 
   for (let i = 0; i < steps.length; i++) {
@@ -190,6 +279,7 @@ export function stepsToItems(steps, opts = {}) {
         lastText = ''
         turnError = undefined
         afterWork = false
+        turnClosed = false
         userOrdinal++
         const text = cleanUserText(step.content)
         const msgId = (typeof step.client_msg_id === 'string' && step.client_msg_id) || opts.clientMsgIdFor?.(idx, text, userOrdinal)
@@ -216,7 +306,8 @@ export function stepsToItems(steps, opts = {}) {
           const item = { id: `${line}#${sub++}`, seq, role: 'assistant', kind: 'thinking', text: step.thinking.trim(), ts }
           items.push(opts.full ? item : light(item))
         }
-        if (typeof step.content === 'string' && step.content.trim()) {
+        const hasText = typeof step.content === 'string' && Boolean(step.content.trim())
+        if (hasText) {
           const text = step.content.trim()
           lastText = snippet(text)
           afterWork = true
@@ -224,13 +315,23 @@ export function stepsToItems(steps, opts = {}) {
           items.push(opts.full ? item : light(item))
         }
         const calls = Array.isArray(step.tool_calls) ? step.tool_calls : []
-        if (calls.length) afterWork = true
+        if (calls.length) {
+          afterWork = true
+          turnClosed = false
+        } else if (hasText) {
+          turnClosed = true
+        }
         for (let k = 0; k < calls.length; k++) {
           const tc = calls[k]
           if (!tc || typeof tc !== 'object') continue
+          const rawName = tc.name || 'tool'
           const callId = `call_${line}_${k}`
-          const { toolName, toolInput } = mapToolCall(tc.name || 'tool', tc.args)
-          pendingCalls.push({ callId, idx })
+          const { toolName, toolInput } = mapToolCall(rawName, tc.args)
+          const summary =
+            (typeof tc.args?.toolSummary === 'string' && tc.args.toolSummary.trim()) ||
+            (typeof tc.args?.Role === 'string' && tc.args.Role.trim()) ||
+            firstNonEmptyLine(tc.args?.CommandLine, 80)
+          pendingCalls.push({ callId, idx, summary, rawName })
           const item = {
             id: `${line}#${sub++}`,
             seq,
@@ -247,9 +348,18 @@ export function stepsToItems(steps, opts = {}) {
       }
       case 'GENERIC': {
         afterWork = true
+        turnClosed = false
         const paired = pendingCalls.shift()
         const callId = paired ? paired.callId : `call_${line}_0`
         let rawOut = step.error || step.content || ''
+        if (typeof rawOut === 'string') {
+          const bg = BG_TASK_ID_RE.exec(rawOut)
+          if (bg) taskInfo.set(bg[1], { title: paired?.summary || '', kind: 'shell' })
+          else if (paired?.rawName === 'invoke_subagent') {
+            const subId = SUBAGENT_UUID_RE.exec(rawOut)?.[1]
+            if (subId) taskInfo.set(subId, { title: paired.summary || '', kind: 'agent' })
+          }
+        }
         if (opts.full && opts.brainDir && Array.isArray(step.truncated_fields) && step.truncated_fields.includes('content')) {
           const outFile = join(opts.brainDir, '.system_generated', 'steps', String(idx), 'output.txt')
           if (existsSync(outFile)) {
@@ -274,7 +384,27 @@ export function stepsToItems(steps, opts = {}) {
         // No session.image handler can resolve step.media. Read/view_file images use ViewedImages instead.
         break
       }
+      case 'SYSTEM_MESSAGE': {
+        // A SYSTEM_MESSAGE arriving after a finished assistant reply wakes the idle agent (e.g. a background
+        // command finishing). Emit a wake notice so the prior reply stays visible as its turn's answer instead
+        // of being folded into the work block behind a later follow-up (#9140).
+        if (!turnClosed) break
+        const wake = parseWakeSystemMessage(step.content, taskInfo)
+        items.push({
+          id: `${line}#0`,
+          seq,
+          role: 'system',
+          kind: 'notice',
+          text: wake.text,
+          wake: true,
+          ...(wake.task ? { task: wake.task } : {}),
+          ts,
+        })
+        turnClosed = false
+        break
+      }
       case 'ERROR_MESSAGE': {
+        turnClosed = false
         const text = step.error || step.content || 'Error'
         turnError = { turn_error: String(text), ...step.turn_error, turn_error_after_work: afterWork }
         // Clients display this shared API-error format outside the collapsed work summary.

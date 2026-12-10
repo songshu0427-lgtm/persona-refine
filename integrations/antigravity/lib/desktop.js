@@ -277,7 +277,7 @@ export function createDesktopRuntime({
       userImage: media => userImage(media, brainDir),
       userImageKey: 'desktop-v1',
     })
-    return { ...mapped, steps, history: [id, 'user-media-v1', branch, revision].join(':') }
+    return { ...mapped, steps, history: [id, 'user-media-v1:wake-v1', branch, revision].join(':') }
   }
 
   async function getHub(force = false) {

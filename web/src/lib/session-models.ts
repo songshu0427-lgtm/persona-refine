@@ -10,6 +10,7 @@ import { useSyncExternalStore } from "react";
 import { t } from "../i18n";
 import { ApiError, credentialOwner, errorText, onCredentialChange } from "./api";
 import { agentId, providerAgent, sessionAgent } from "./agent-kind";
+import { isAgyEngine } from "./agy-variants";
 import { modelShort } from "./context-usage";
 import { sessionCan, stateOf } from "./format";
 import { runsAssistant, type AssistantLauncher } from "./assistant-chat";
@@ -34,7 +35,8 @@ export interface ModelList {
 // ── what was read, kept for the page's life ──────────────────────────────────
 
 const lists = new Map<string, ModelList>();
-const machines = new Map<string, { launchers?: Launcher[]; loading?: boolean }>();
+const machines = new Map<string, { launchers?: Launcher[]; loading?: boolean; fetchedAt?: number }>();
+const LAUNCHER_LIST_TTL_MS = 60_000;
 const reads = new Map<string, { promise: Promise<void>; hidden: Set<string> }>();
 const machineReads = new Map<string, Promise<void>>();
 // Typed IDs belong to the launcher in both catalogs. Each read keeps the deletions it overlapped even after they finish.
@@ -194,18 +196,21 @@ export function readModels(mid: string, launcher: string, o: { again?: boolean; 
   return read;
 }
 
-/** Reads the computer's launchers (the providers), the last ones shown meanwhile. */
-function readLaunchers(mid: string): Promise<void> {
+/** Reads the computer's launchers (the providers), reusing a recent list so panel opens stay instant. */
+function readLaunchers(mid: string, o: { force?: boolean } = {}): Promise<void> {
   const scope = catalogScope();
   const key = machineKey(mid, scope);
   const reading = machineReads.get(key);
   if (reading) return reading;
   const had = machines.get(key);
-  machines.set(key, { launchers: had?.launchers, loading: true });
+  if (!o.force && had?.launchers && had.fetchedAt && Date.now() - had.fetchedAt < LAUNCHER_LIST_TTL_MS) {
+    return Promise.resolve();
+  }
+  machines.set(key, { launchers: had?.launchers, loading: true, fetchedAt: had?.fetchedAt });
   changed();
   const read = machineLaunchers(mid, { purpose: "agent.new", manager: scope.manager }).then(
-    (r) => void machines.set(key, { launchers: r.launchers ?? [] }),
-    () => void machines.set(key, { launchers: had?.launchers }),
+    (r) => void machines.set(key, { launchers: r.launchers ?? [], fetchedAt: Date.now() }),
+    () => void machines.set(key, { launchers: had?.launchers, fetchedAt: had?.fetchedAt }),
   ).finally(() => {
     machineReads.delete(key);
     changed();
@@ -220,10 +225,11 @@ export function readAgentLauncherNames(mid: string): Promise<void> {
 }
 
 /** An opening of the panel on computer `mid` for a session of launcher `own`: every list read again behind the one shown,
- *  the session's own first. */
+ *  the session's own first. Single-launcher Antigravity runtimes skip the slow `/launchers?purpose=agent.new` probe. */
 export function readForPanel(mid: string, own: string, engine?: string): void {
   const want = engine ? agentId(engine) : "";
   void readModels(mid, own, { again: true, first: true });
+  if (isAgyEngine(want) && own === want) return;
   void readLaunchers(mid).then(() => {
     for (const l of machineLauncherList(mid) ?? []) {
       if (l.name === own) continue;

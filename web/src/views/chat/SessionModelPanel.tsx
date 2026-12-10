@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { agentName } from "../../lib/agent-kind";
+import { isAgyEngine, resolveAgyVariant } from "../../lib/agy-variants";
 import { asksEngineSwitch, skipEngineSwitchQuestion } from "../../lib/engine-switch-ask";
 import type { PanelConfig } from "../../lib/model-panel";
 import { usePanelQuotas } from "../../lib/panel-quotas";
@@ -105,8 +106,17 @@ export function SessionModelPanel({ session, anchor, onClose }: { session: Sessi
   };
   const onApplyCurrent = async (patch: { effort?: string; fast?: boolean }) => {
     const s = latest.current;
+    const engine = sessionEngine(s);
     const steps: ModeStep[] = [];
-    if (patch.effort && patch.effort !== s.effort) steps.push({ effort: patch.effort });
+    if (patch.effort) {
+      if (isAgyEngine(engine)) {
+        const target = resolveAgyVariant(listOf(own)?.models, s.model || state.current?.model || "", patch.effort);
+        if (target && target.id !== s.model) steps.push({ model: target.id });
+        if (engine === "agy" && target?.default_effort && target.default_effort !== s.effort) steps.push({ effort: target.default_effort });
+      } else if (patch.effort !== s.effort) {
+        steps.push({ effort: patch.effort });
+      }
+    }
     const speed = speedStep(s, patch.fast, true);
     if (speed) steps.push(speed);
     return apply(steps);

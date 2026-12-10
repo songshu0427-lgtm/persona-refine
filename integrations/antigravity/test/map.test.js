@@ -234,4 +234,34 @@ describe('antigravity transcript and tool mapping', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('emits wake notices for post-answer SYSTEM_MESSAGE wakeups without splitting mid-turn notifications', () => {
+    const steps = [
+      { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: '<USER_REQUEST>\nCheck P0s\n</USER_REQUEST>' },
+      { step_index: 1, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'python3 scan.py', toolSummary: 'Run full 4,409-template scan' } }] },
+      { step_index: 2, type: 'GENERIC', status: 'RUNNING', content: 'Tool is running as a background task with task id: conv-1/task-2\nTask Description: scan' },
+      { step_index: 3, type: 'SYSTEM_MESSAGE', source: 'SYSTEM', content: '<SYSTEM_MESSAGE>\n[Message] sender=conv-1/task-0 content=Task id "conv-1/task-0" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>' },
+      { step_index: 4, type: 'PLANNER_RESPONSE', content: 'Full P0 report with tables and details.' },
+      { step_index: 5, type: 'SYSTEM_MESSAGE', source: 'SYSTEM', content: '<SYSTEM_MESSAGE>\n[Message] sender=conv-1/task-2 content=Task id "conv-1/task-2" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>' },
+      { step_index: 6, type: 'PLANNER_RESPONSE', content: '（补充确认：后台扫描收尾，与上面一致。）' },
+    ]
+    const { items } = stepsToItems(steps)
+    const wakes = items.filter((it) => it.wake)
+    assert.equal(wakes.length, 1)
+    assert.equal(wakes[0].kind, 'notice')
+    assert.equal(wakes[0].seq, 6)
+    assert.equal(wakes[0].text, '后台任务已完成 · Run full 4,409-template scan')
+    assert.deepEqual(wakes[0].task, {
+      kind: 'shell',
+      status: 'completed',
+      title: 'Run full 4,409-template scan',
+      task_id: 'conv-1/task-2',
+      exit_code: 0,
+    })
+    // Full report sits before the wake notice, follow-up sits after it.
+    const reportIdx = items.findIndex((it) => it.text === 'Full P0 report with tables and details.')
+    const wakeIdx = items.findIndex((it) => it.wake)
+    const followIdx = items.findIndex((it) => it.text === '（补充确认：后台扫描收尾，与上面一致。）')
+    assert.ok(reportIdx >= 0 && wakeIdx > reportIdx && followIdx > wakeIdx)
+  })
 })

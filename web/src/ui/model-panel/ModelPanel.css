@@ -8,14 +8,13 @@
   --effort-minimal: #2aae5b; --effort-low: #2aae5b; --effort-medium: #14b8a6; --effort-high: #3b82f6; --effort-xhigh: #4f46e5; --effort-max: #8b5cf6;
   --fast: #3b9eff; --fast-tint: color-mix(in srgb, var(--fast) 16%, transparent);
   --favorite-star: #d99a06;
-  --model-panel-morph: 220ms; --model-panel-fade: 140ms; --model-panel-fade-delay: 50ms; --model-panel-glide: 80ms; --model-panel-ease: var(--ease-out-strong);
+  --model-panel-morph: 130ms; --model-panel-fade: 110ms; --model-panel-fade-delay: 0ms; --model-panel-glide: 80ms; --model-panel-ease: var(--ease-out-strong);
   --effort-move: 200ms; --effort-resize: 150ms; --effort-ease: var(--ease-link);
 }
 .dark { --favorite-star: #e8b425; }
-/* From the pill's shape (--model-panel-from, set where it opens) to the panel; the clip ends past the panel's edges so
-   its shadow is whole, and goes when the animation does. */
-@keyframes model-panel-morph{0%{clip-path:var(--model-panel-from);transform:translateY(var(--model-panel-shift,0px))}to{clip-path:inset(-32px round 44px);transform:none}}
-@keyframes model-panel-content{0%{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
+/* GPU-composited pop animation (avoids main-thread clip-path + shadow repaints over long chats). */
+@keyframes model-panel-morph{0%{opacity:0;transform:translateY(4px) scale(0.985)}to{opacity:1;transform:none}}
+@keyframes model-panel-content{0%{opacity:0}to{opacity:1}}
 @media (prefers-reduced-motion: reduce) { :root { --model-panel-fade-delay: 0ms; } }
 
 /* A zero-length morph can leave Chromium's clip in its first composited frame. Reduce Motion skips the morph

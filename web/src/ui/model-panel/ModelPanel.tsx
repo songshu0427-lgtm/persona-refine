@@ -99,6 +99,14 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
   const store = usePanelStore(scope);
   const listId = useId();
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(state.current ? [state.current.provider] : []));
+  const lastCurrentProvider = useRef<string | undefined>(state.current?.provider);
+  useEffect(() => {
+    const next = state.current?.provider;
+    if (next && next !== lastCurrentProvider.current) {
+      lastCurrentProvider.current = next;
+      setExpanded((now) => (now.has(next) ? now : new Set([...now, next])));
+    }
+  }, [state.current?.provider]);
   const [query, setQuery] = useState("");
   // families unfolded during this opening ("Earlier versions"); a new opening starts folded again
   const [openFamilies, setOpenFamilies] = useState<ReadonlySet<string>>(() => new Set());
@@ -191,8 +199,8 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
   // ── where it sits ──
   const [geo, setGeo] = useState<Geometry | null>(null);
   const [width, setWidth] = useState(0);
-  // placed again after every render; this asks for one when only the window moved
-  const [, replace] = useReducer((n: number) => n + 1, 0);
+  // placed again when layout-affecting inputs change or the window resizes
+  const [layoutTick, replace] = useReducer((n: number) => n + 1, 0);
   useLayoutEffect(() => {
     const el = panel.current;
     const b = body.current;
@@ -234,7 +242,7 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
         from: `inset(${it}px ${ir}px ${ib}px ${il}px round ${Math.round(a.height / 2)}px)`,
       };
     });
-  });
+  }, [anchor, narrow, phone, width, layoutTick, query, expanded, openFamilies, sections.length, quick.length, found.length, Boolean(header), Boolean(follow)]);
 
   // the keyboard sliding in on a phone, a window that changes height: placed again; one that changes width: closed
   useEffect(() => {

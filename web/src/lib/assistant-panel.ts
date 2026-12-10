@@ -10,6 +10,7 @@
 // groups. Loaded with the panel, not with the composer.
 import { t } from "../i18n";
 import { agentId, providerAgent } from "./agent-kind";
+import { currentAgyState, groupAgyPanelModels, isAgyEngine, resolveAgyVariant } from "./agy-variants";
 import { explicitLauncherModel } from "./compatibility";
 import type { AssistantSetup } from "./assistant-models";
 import { ALL_EFFORTS, defaultModel, modelName, modelSupportsFast, typedModelOffered, type AgentModel, type LauncherModels } from "./launcher-models";
@@ -73,9 +74,12 @@ export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers |
       if (e.error) p.error = e.error;
       else p.loading = true;
     } else {
-      let models = (e.list?.models ?? []).map((m) => panelModel(m, kind, Boolean(o.starting)));
+      const rawModels = e.list?.models ?? [];
+      let models = isAgyEngine(kind)
+        ? groupAgyPanelModels(rawModels, (m) => panelModel(m, kind, Boolean(o.starting)))
+        : rawModels.map((m) => panelModel(m, kind, Boolean(o.starting)));
       // a launcher that fixes its own --model takes no model with a pick: what it runs by default, only
-      if (e.list?.locked) models = models.filter((m) => m.id === defaultModel(e.list?.models ?? [])?.id);
+      if (e.list?.locked) models = models.filter((m) => m.id === defaultModel(rawModels)?.id);
       // no list to read (a direct API the computer can't ask, an older hub): the model it is configured with
       if (!models.length && configured) models = [{ id: configured, name: modelLabel(configured), efforts: kind === "claude" ? ALL_EFFORTS : [] }];
       p.models = models;
@@ -100,13 +104,17 @@ export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers |
   providers.sort((a, b) => (a.id === setup.provider ? -1 : b.id === setup.provider ? 1 : 0));
 
   const own = providers.find((p) => p.id === setup.provider);
-  const row = own?.models ? currentModelRow(listOf(setup.provider).list?.models ?? [], setup.model) : undefined;
-  const model = row?.id ?? setup.model ?? explicitLauncherModel(launchers.find((l) => l.name === setup.provider)?.model);
+  const rawOwn = listOf(setup.provider).list?.models ?? [];
+  const row = own?.models ? currentModelRow(rawOwn, setup.model) : undefined;
+  const rawModel = row?.id ?? setup.model ?? explicitLauncherModel(launchers.find((l) => l.name === setup.provider)?.model);
+  const agyNow = own && isAgyEngine(own.engine) ? currentAgyState(rawOwn, rawModel, setup.effort) : undefined;
+  const model = agyNow?.model ?? rawModel;
+  const effort = agyNow?.effort ?? setup.effort;
   if (o.fast && model && own?.models) own.models = own.models.map((m) => (m.id === model ? { ...m, fast: true } : m));
   const currentRow = own?.models?.find((m) => m.id === model);
   const canFast = Boolean(currentRow?.fast || o.fast);
   const state: PanelState = {
-    current: model ? cleanSetup({ provider: setup.provider, model, effort: setup.effort, fast: canFast && Boolean(setup.fast || o.fastOn) }) : null,
+    current: model ? cleanSetup({ provider: setup.provider, model, effort, fast: canFast && Boolean(setup.fast || o.fastOn) }) : null,
     recommended: own && !own.unavailable ? [setup.provider] : [],
   };
   return { providers, state };
@@ -115,11 +123,13 @@ export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers |
 /** What a pick of `config` keeps for the chat: the launcher, the model unless it is the launcher's default entry, the
  *  effort when the setup has one. null: nothing to keep (an ID the hub would refuse, or the setup the chat runs now). */
 export function assistantPickOf(config: PanelConfig, list: LauncherModels | null | undefined, current: PanelConfig | null): ModelPick | null {
-  const row = list?.models.find((m) => m.id === config.model);
-  if (!row && !validModelId(config.model)) return null;
+  const agyVariant = isAgyEngine(list?.agent) ? resolveAgyVariant(list?.models, config.model, config.effort) : undefined;
+  const row = agyVariant ?? list?.models.find((m) => m.id === config.model);
+  const targetModel = agyVariant?.id ?? config.model;
+  if (!row && !validModelId(targetModel)) return null;
   if (current && current.provider === config.provider && current.model === config.model && (current.effort || "") === (config.effort || "")) return null;
   const pick: ModelPick = { launcher: config.provider };
-  if (!row?.default) pick.model = config.model;
+  if (!row?.default) pick.model = targetModel;
   if (config.effort) pick.effort = config.effort;
   return pick;
 }

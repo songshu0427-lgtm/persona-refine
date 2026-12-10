@@ -516,7 +516,7 @@ export function createAgyRuntime(options = {}) {
 
   function historyOf(rawId) {
     // Refresh cached items emitted before shared errors, MCP normalization, tool-media omission and user-image reads.
-    return `agy:${rawId}:full:api-errors:content-v2:step-ids-v2:mcp-tools:no-tool-media:user-media-v1`
+    return `agy:${rawId}:full:api-errors:content-v2:step-ids-v2:mcp-tools:no-tool-media:user-media-v1:wake-v1`
   }
 
   function cliUserImage(brainDir) {

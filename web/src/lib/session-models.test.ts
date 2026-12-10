@@ -164,15 +164,17 @@ describe("what a pick sends", () => {
     expect(pickPlan(codex({ service_tier: "priority" }), { provider: "cx", model: "gpt-5.5" }, () => codexList)).toEqual([{ service_tier: "default" }]);
   });
 
-  it("an Antigravity variant brings its own thinking level", () => {
+  it("an Antigravity variant groups thinking levels into one row and resolves picks to concrete variants", () => {
     const agy = session({ agent: "agy", launcher: "agy", source_kind: "runtime", capabilities: { send: true, model: true }, model: "future-medium", effort: "medium" });
     const list: LauncherModels = { agent: "agy", models: [
       { id: "future-medium", name: "Future Medium", efforts: ["low", "medium", "high"], default_effort: "medium" },
       { id: "future-high", name: "Future High", efforts: ["low", "medium", "high"], default_effort: "high" },
     ] };
     expect(pickPlan(agy, { provider: "agy", model: "future-high" }, () => list)).toEqual([{ model: "future-high" }, { effort: "high" }]);
-    // its rows have no slider: the variants are the levels
-    expect(sessionPanel(agy, [], lists({ agy: { list } })).providers[0].models!.every((m) => m.efforts.length === 0)).toBe(true);
+    expect(pickPlan(agy, { provider: "agy", model: "future", effort: "high" }, () => list)).toEqual([{ model: "future-high" }, { effort: "high" }]);
+    const grouped = sessionPanel(agy, [], lists({ agy: { list } })).providers[0].models!;
+    expect(grouped).toHaveLength(1);
+    expect(grouped[0]).toMatchObject({ id: "future", name: "Future", efforts: ["medium", "high"] });
   });
 });
 

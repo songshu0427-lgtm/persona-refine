@@ -6,6 +6,7 @@
 // ID as its second line (a touch screen has no tooltip), and a touch screen adds the full ID to the provider's line.
 import { useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type MouseEvent } from "react";
 import { t } from "../../i18n";
+import { isAgyEngine } from "../../lib/agy-variants";
 import { priceTier, shownEffort, type PanelRow } from "../../lib/model-panel";
 import { effortTitle } from "../../lib/session-actions";
 import { agentName } from "../../lib/agent-kind";
@@ -77,22 +78,22 @@ export function Row({ row, second, describes, keepSecond, asButton, blocked, cus
   // is not announced as disabled (its pick is a no-op anyway, and Enter does nothing while blocked)
   const ariaOff = off && !(row.current && customizable && !frozen);
   const starOff = Boolean(frozen) || (Boolean(blocked) && !starRemoves) || row.kind === "typed";
-  // the name is cut short (measured again as the panel resizes): its second line becomes the whole ID
+  // Measure name truncation once per name change without allocating a ResizeObserver per row.
   const nameEl = useRef<HTMLSpanElement>(null);
   const [cut, setCut] = useState(false);
   useLayoutEffect(() => {
     const el = nameEl.current;
     if (!el) return;
-    const measure = () => {
-      const c = el.scrollWidth > el.clientWidth + 1;
-      setCut((v) => (v === c ? v : c));
-    };
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
+    const c = el.scrollWidth > el.clientWidth + 1;
+    setCut((v) => (v === c ? v : c));
   }, [name]);
+  const rowMark = (() => {
+    if (!isAgyEngine(provider.engine)) return { engine: provider.engine, label: provider.engineLabel };
+    const id = (model.resolved || model.id).toLowerCase();
+    if (id.startsWith("claude-") || id.includes("/claude-")) return { engine: "claude", label: undefined };
+    if (id.startsWith("gpt-") || id.includes("/gpt-")) return { engine: "codex", label: undefined };
+    return { engine: provider.engine, label: provider.engineLabel };
+  })();
   // a typed ID's row is its ID already; a preset's second line describes it
   const hasId = row.kind !== "typed" && row.kind !== "preset";
   const idLine = hasId && cut ? "always" : hasId && !describes && model.id !== name ? "touch" : null;
@@ -144,7 +145,7 @@ export function Row({ row, second, describes, keepSecond, asButton, blocked, cus
     >
       <div className="flex min-w-0 items-center gap-2">
         <span className="flex size-[18px] shrink-0 items-center justify-center text-ink-2">
-          <ProviderMark engine={provider.engine} label={provider.engineLabel} size={16} />
+          <ProviderMark engine={rowMark.engine} label={rowMark.label} size={16} />
         </span>
         <span ref={nameEl} title={row.kind === "typed" ? model.id : name} className={cx("min-w-0 truncate leading-5 font-medium", model.custom && stars && "font-mono")}>{name}</span>
         {row.latest && <span data-row-latest className="shrink-0 text-submeta leading-5 text-ink-3">{t("ui-modelpanel.latest")}</span>}
