@@ -490,7 +490,7 @@ button:disabled { cursor: default; }
 .prose-j td[data-fit] { min-width: 0; white-space: nowrap; }
 /* A short code chip in a cell (ReplyBlocks.tsx rehypeLinkedCode) is never broken across lines; a long one may wrap anywhere. */
 .prose-j td code[data-chip] { white-space: nowrap; }
-.prose-j th { font-weight: 600; color: var(--ink-2); background: var(--inset); white-space: nowrap; }
+.prose-j th { font-weight: 600; color: var(--ink-2); background: var(--inset); white-space: normal; word-break: keep-all; overflow-wrap: anywhere; }
 /* The copy button's room in the header row (Markdown.tsx TableBlock): its 24px, its inset and a gap. */
 .prose-j .md-table th:last-child { padding-right: 2.25rem; }
 .prose-j tr:last-child td { border-bottom: 0; }

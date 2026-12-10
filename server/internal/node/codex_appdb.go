@@ -62,7 +62,7 @@ func (t codexAppThread) origin() codexOrigin {
 		o.exec, o.sub = source == "exec", source == "subagent"
 		return o
 	}
-	o.parent, o.guardian, o.sub = codexSourceObject(json.RawMessage(source))
+	o.parent, o.nickname, o.guardian, o.sub = codexSourceObject(json.RawMessage(source))
 	return o
 }
 

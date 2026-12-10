@@ -650,6 +650,11 @@ func (n *Node) codexSessionsIn(seen map[string]bool, pass *codexListPass) []prot
 				m.turnErr.set(&s)
 				setContext(&s, m)
 				s.Title = threadTitle(src.home, src.thread)
+				if s.Title == "" {
+					if o := codexThreadOrigin(src); o.sub && o.nickname != "" {
+						s.Title = o.nickname
+					}
+				}
 				untitled(&s, m)
 			}
 		} else if t, ok := codexAppThreadOf(src); ok {
@@ -658,6 +663,11 @@ func (n *Node) codexSessionsIn(seen map[string]bool, pass *codexListPass) []prot
 				continue
 			}
 			s.Cwd, s.Title, s.UpdatedAt, s.Rev = t.Cwd, t.Title, t.updated(), t.UpdatedAtMs
+			if s.Title == "" {
+				if o := t.origin(); o.sub && o.nickname != "" {
+					s.Title = o.nickname
+				}
+			}
 		}
 		s.AgentName = filepath.Base(src.home)
 		if holder := liveRollouts[id]; holder != "" && heldRecently(m, src.path, pass) {
@@ -772,7 +782,9 @@ func (n *Node) codexSessionsIn(seen map[string]bool, pass *codexListPass) []prot
 			markCodexConflict(&s)
 		}
 		if s.Title == "" {
-			if s.Cwd != "" {
+			if nick := codexThreadOrigin(src).nickname; nick != "" {
+				s.Title = nick
+			} else if s.Cwd != "" {
 				s.Title = filepath.Base(s.Cwd)
 			} else {
 				s.Title = "Codex"

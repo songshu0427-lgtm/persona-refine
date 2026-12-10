@@ -8,7 +8,7 @@ import { sessionTitle, shortPath, stateOf } from "../../lib/format";
 import { openBackgroundPanel } from "../../lib/background-panel";
 import { credentialOwner } from "../../lib/api";
 import { openPanel } from "../../lib/panel";
-import { followChildSession, followSubagentLink } from "../../lib/subagent-link";
+import { followSubagentLink } from "../../lib/subagent-link";
 import { getSession, useStore } from "../../lib/store";
 import { subagentTitle, taskLabel, taskPill, type TaskIndex } from "../../lib/tasks";
 import { finishedBackgroundTasks, type FinishedTask } from "../../lib/finished-tasks";
@@ -77,7 +77,7 @@ export function SessionOverview({ id, session, machineName, items, tasks, childr
           if (session.subagents?.some((entry) => entry.session_id === agent.session_id)) {
             followSubagentLink(mid, `${sid}@${agent.id}`);
           } else {
-            followChildSession(mid, agent.session_id, sid);
+            openPanel({ kind: "agent", mid, sid: agent.session_id });
           }
         }} />}
         <div className="border-t border-line">

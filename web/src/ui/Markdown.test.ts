@@ -360,6 +360,7 @@ describe("Markdown table widths and the copy button (audit item 77)", () => {
     expect(rule(/\.prose-j td/)).toMatch(/min-width:\s*7em/);
     expect(rule(/\.prose-j td\[data-fit\]/)).toMatch(/min-width:\s*0;\s*white-space:\s*nowrap/);
     expect(rule(/\.prose-j th(?!,)/)).not.toContain("min-width");
+    expect(rule(/\.prose-j th(?!,)/)).not.toContain("white-space: nowrap");
     expect(rule(/\.prose-j \.md-table th:last-child/)).toMatch(/padding-right:\s*2\.25rem/);
   });
 

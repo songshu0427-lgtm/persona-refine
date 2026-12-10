@@ -7,10 +7,33 @@ import (
 	"io"
 	"maps"
 	"os"
+	"strings"
 	"sync"
 
+	"github.com/klauspost/compress/zstd"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+const (
+	zstMaxWindow = 32 << 20
+	zstMaxMemory = 64 << 20
+	zstMaxBytes  = 64 << 20
+)
+
+func isZstPath(path string) bool { return strings.HasSuffix(path, ".zst") }
+
+func readZstBytes(fh *os.File) ([]byte, error) {
+	dec, err := zstd.NewReader(fh,
+		zstd.WithDecoderConcurrency(1),
+		zstd.WithDecoderMaxWindow(zstMaxWindow),
+		zstd.WithDecoderMaxMemory(zstMaxMemory),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer dec.Close()
+	return io.ReadAll(io.LimitReader(dec, zstMaxBytes))
+}
 
 // File incrementally parses a transcript file. Safe for concurrent use.
 type File struct {
@@ -68,6 +91,9 @@ func (f *File) Where() string {
 // file keeps its inode, so Refresh does not start over).
 func (f *File) Relocate(path string) {
 	f.mu.Lock()
+	if isZstPath(path) != isZstPath(f.Path) {
+		f.ino = 0
+	}
 	f.Path = path
 	f.mu.Unlock()
 }
@@ -176,31 +202,54 @@ func (f *File) refresh() ([]proto.Item, Span, error) {
 	if st.Size() == f.offset {
 		return nil, Span{f.history(), from, from}, nil
 	}
-	if f.offset == 0 && st.Size() > 2*windowBytes {
-		// A big file read cold: its end only (the batch continues from the lines not parsed).
-		fresh, ok, err := f.openWindow(fh, st, false)
+	zst := isZstPath(f.Path)
+	var data []byte
+	var pos int64
+	if zst {
+		if f.offset != 0 {
+			f.offset, f.lines, f.partial, f.items, f.cut, f.meta, f.tree = 0, 0, nil, nil, nil, Meta{Sidechain: f.meta.Sidechain}, nil
+			f.base, f.win, f.partialMeta = 0, nil, false
+			f.firstHash = 0
+			f.gen++
+			from = 0
+		}
+		raw, err := readZstBytes(fh)
 		if err != nil {
 			return nil, Span{}, err
 		}
-		if ok {
-			return fresh, Span{f.history(), f.base, f.lines}, nil
+		if len(raw) > 0 && raw[len(raw)-1] != '\n' {
+			raw = append(raw, '\n')
 		}
+		data = raw
+		f.offset = st.Size()
+		pos = 0
+	} else {
+		if f.offset == 0 && st.Size() > 2*windowBytes {
+			// A big file read cold: its end only (the batch continues from the lines not parsed).
+			fresh, ok, err := f.openWindow(fh, st, false)
+			if err != nil {
+				return nil, Span{}, err
+			}
+			if ok {
+				return fresh, Span{f.history(), f.base, f.lines}, nil
+			}
+		}
+		if _, err := fh.Seek(f.offset, io.SeekStart); err != nil {
+			return nil, Span{}, err
+		}
+		// Read straight after the partial line into a buffer sized from the stat (bytes.MinRead spare so the EOF read does
+		// not grow it): one copy of the new bytes instead of io.ReadAll's doublings plus an append. A file still growing
+		// is read to EOF all the same.
+		buf := bytes.NewBuffer(make([]byte, 0, len(f.partial)+int(st.Size()-f.offset)+bytes.MinRead))
+		buf.Write(f.partial)
+		if _, err := buf.ReadFrom(fh); err != nil {
+			return nil, Span{}, err
+		}
+		data = buf.Bytes()
+		f.offset += int64(len(data) - len(f.partial))
+		pos = f.offset - int64(len(data)) // where data starts in the file
 	}
-	if _, err := fh.Seek(f.offset, io.SeekStart); err != nil {
-		return nil, Span{}, err
-	}
-	// Read straight after the partial line into a buffer sized from the stat (bytes.MinRead spare so the EOF read does
-	// not grow it): one copy of the new bytes instead of io.ReadAll's doublings plus an append. A file still growing
-	// is read to EOF all the same.
-	buf := bytes.NewBuffer(make([]byte, 0, len(f.partial)+int(st.Size()-f.offset)+bytes.MinRead))
-	buf.Write(f.partial)
-	if _, err := buf.ReadFrom(fh); err != nil {
-		return nil, Span{}, err
-	}
-	data := buf.Bytes()
-	f.offset += int64(len(data) - len(f.partial))
 	f.seeNotifications(data)
-	pos := f.offset - int64(len(data)) // where data starts in the file
 	var fresh []proto.Item
 	for {
 		i := bytes.IndexByte(data, '\n')
@@ -377,9 +426,18 @@ func (f *File) reparse(seq int, ref lineRef, scratch *Meta) map[string]proto.Ite
 		return nil
 	}
 	defer fh.Close()
-	line := make([]byte, ref.n)
-	if _, err := fh.ReadAt(line, ref.off); err != nil {
-		return nil
+	var line []byte
+	if isZstPath(f.Path) {
+		raw, err := readZstBytes(fh)
+		if err != nil || ref.off < 0 || ref.n < 0 || ref.off+int64(ref.n) > int64(len(raw)) {
+			return nil
+		}
+		line = raw[ref.off : ref.off+int64(ref.n)]
+	} else {
+		line = make([]byte, ref.n)
+		if _, err := fh.ReadAt(line, ref.off); err != nil {
+			return nil
+		}
 	}
 	out := map[string]proto.Item{}
 	for _, it := range ParseLine(seq, line, scratch) {

@@ -816,6 +816,7 @@ type codexOrigin struct {
 	guardian bool
 	root     string // session_id identifies the shared root on newer Codex versions
 	parent   string // the thread that spawned this subagent
+	nickname string // subagent nickname (e.g. "Newton") when Codex assigns one
 	// started holds when the thread began, the session_meta line's time (Session.StartedAt), made once for every row
 	// of the thread: a hierarchy is never written once set, so the rows share it. Nil when the line has no time.
 	started *proto.SessionHierarchy
@@ -866,11 +867,12 @@ func readCodexOrigin(path string) codexOrigin {
 		Timestamp string `json:"timestamp"`
 		Type      string `json:"type"`
 		Payload   struct {
-			Originator   string          `json:"originator"`
-			Parent       string          `json:"parent_thread_id"`
-			SessionID    string          `json:"session_id"`
-			ThreadSource string          `json:"thread_source"`
-			Source       json.RawMessage `json:"source"`
+			Originator    string          `json:"originator"`
+			Parent        string          `json:"parent_thread_id"`
+			SessionID     string          `json:"session_id"`
+			ThreadSource  string          `json:"thread_source"`
+			AgentNickname string          `json:"agent_nickname"`
+			Source        json.RawMessage `json:"source"`
 		} `json:"payload"`
 	}
 	if json.Unmarshal(line, &m) != nil || m.Type != "session_meta" {
@@ -888,9 +890,10 @@ func readCodexOrigin(path string) codexOrigin {
 	o.source = source
 	o.exec = source == "exec" || m.Payload.Originator == "codex_exec" || strings.HasPrefix(m.Payload.Originator, "codex_sdk")
 	o.userChat = o.desktop && source == "vscode" && m.Payload.ThreadSource == "user"
-	var spawned string
-	spawned, o.guardian, o.sub = codexSourceObject(m.Payload.Source)
+	var spawned, spawnedNick string
+	spawned, spawnedNick, o.guardian, o.sub = codexSourceObject(m.Payload.Source)
 	o.parent = firstNonEmpty(m.Payload.Parent, spawned)
+	o.nickname = firstNonEmpty(strings.TrimSpace(m.Payload.AgentNickname), strings.TrimSpace(spawnedNick))
 	o.sub = o.sub || o.parent != "" || source == "subagent" || m.Payload.ThreadSource == "subagent"
 	if o.sub {
 		o.root = m.Payload.SessionID
@@ -902,23 +905,24 @@ func readCodexOrigin(path string) codexOrigin {
 // codexSourceObject reads a thread's source when it is an object, a subagent's ({"subagent": …}): the thread that
 // spawned it (thread_spawn's parent_thread_id), or an approval review ({"other": "guardian"}). A rollout's session_meta
 // and the App's database row hold the same object.
-func codexSourceObject(raw json.RawMessage) (parent string, guardian, sub bool) {
+func codexSourceObject(raw json.RawMessage) (parent, nickname string, guardian, sub bool) {
 	var spawn struct {
 		Subagent struct {
 			ThreadSpawn struct {
-				Parent string `json:"parent_thread_id"`
+				Parent        string `json:"parent_thread_id"`
+				AgentNickname string `json:"agent_nickname"`
 			} `json:"thread_spawn"`
 			Other string `json:"other"`
 		} `json:"subagent"`
 	}
 	if json.Unmarshal(raw, &spawn) == nil {
-		parent, guardian = spawn.Subagent.ThreadSpawn.Parent, spawn.Subagent.Other == "guardian"
+		parent, nickname, guardian = spawn.Subagent.ThreadSpawn.Parent, strings.TrimSpace(spawn.Subagent.ThreadSpawn.AgentNickname), spawn.Subagent.Other == "guardian"
 	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) == nil {
 		_, sub = fields["subagent"]
 	}
-	return parent, guardian, sub || parent != ""
+	return parent, nickname, guardian, sub || parent != ""
 }
 
 // codexThreadOrigin is where src's thread came from: its rollout's first line, or, once the App moved the rollout into
