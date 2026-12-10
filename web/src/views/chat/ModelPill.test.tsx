@@ -327,7 +327,7 @@ describe("an Agent's pill", () => {
     expect(pill()!.textContent).toContain("Replacement owner model");
   });
 
-  it("reads its own list once for the model's name, and opens the panel with the computer's launchers", async () => {
+  it("reads its own list once for the model's name, and opens the panel with only the current harness's launchers", async () => {
     await show(agent());
     expect(pill()!.textContent).toContain("Opus 5.5");
     expect(calls.filter((c) => c.url.includes("/models")).map((c) => c.url.split("/launchers/")[1])).toEqual(["gateway/models"]);
@@ -336,22 +336,23 @@ describe("an Agent's pill", () => {
     expect(pill()!.getAttribute("aria-expanded")).toBe("true");
     expect(panel.props!.scope).toBe("agent");
     expect(panel.props!.anchor).toBe(pill());
-    expect(panel.props!.providers.map((p) => p.id)).toEqual(["claude", "gateway", "cx"]);
+    expect(panel.props!.providers.map((p) => p.id)).toEqual(["gateway", "claude"]);
     expect(panel.props!.state).toMatchObject({ current: { provider: "gateway", model: "opus", effort: "high" }, recommended: ["gateway"] });
-    expect(provider("cx").unavailable).toBe(t("chat-modelpanel.other_engine", { from: "Claude Code", to: "Codex" }));
+    expect(calls.some((c) => c.url.includes("/launchers/cx/models"))).toBe(false);
     // a second click closes it
     await act(async () => pill()!.click());
     expect(host.querySelector('[data-testid="panel"]')).toBeNull();
   });
 
-  it("reads each provider's cached quota for this computer, without forcing a refresh", async () => {
+  it("reads each same-harness provider's cached quota for this computer, without forcing a refresh", async () => {
     quotaAnswer = () => json({ machine: `mac-${machine}`, checked_at: "2026-11-12T00:00:00Z", quota: { gateway: "example", pools: [{ name: "a", windows: [{ label: "每周", used_ratio: 0.77 }] }] } });
     await show(agent());
     await open();
-    for (const name of ["claude", "gateway", "cx"]) {
+    for (const name of ["gateway", "claude"]) {
       expect(calls.some((c) => c.url.includes(`/launchers/${name}/quota?machine=mac-${machine}`) && !c.url.includes("refresh="))).toBe(true);
       expect(panel.props!.quotas?.[name]?.quota?.pools?.[0]?.windows?.[0]).toMatchObject({ label: "每周", used_ratio: 0.77 });
     }
+    expect(calls.some((c) => c.url.includes("/launchers/cx/quota"))).toBe(false);
   });
 
   it("applies a pick the model first, then the effort, and stops at a failure", async () => {

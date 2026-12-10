@@ -8,7 +8,6 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
-import { agentName } from "../../lib/agent-kind";
 import { NEW_CONVERSATION, pickedEffort, pickedFast, pickedLauncher, pickedModel, pickEffort, pickFast, pickLauncher, pickModel } from "../../lib/assistant-chat";
 import { panelSections } from "../../lib/model-panel";
 import { parseAPIError } from "../../lib/api-errors";
@@ -92,6 +91,7 @@ beforeEach(() => {
       unavailable: [{ name: "gpt-direct", kind: "api", code: "api_protocol", reason: "Responses API" }],
     });
     if (url.includes("/assistant/conversations/c1/model")) return pickAnswer();
+    if (/\/assistant(\?|$)/.test(url)) return json(getState().assistant ?? { ok: true });
     return json({ ok: true });
   }));
   host = document.createElement("div");
@@ -130,9 +130,9 @@ describe("a Persona chat's pill on a hub that keeps picks", () => {
     expect(calls.some((c) => c.url.includes(`/machines/${mid()}/launchers?purpose=assistant`))).toBe(true);
     await open();
     expect(panel.props!.scope).toBe("assistant");
-    // codex is another engine than this Claude Code chat runs: off, with why (a new conversation is needed)
-    const otherEngine = t("chat-modelpanel.other_engine", { from: agentName("claude"), to: agentName("codex") });
-    expect(panel.props!.providers.map((p) => [p.id, p.unavailable ?? ""])).toEqual([["claude", ""], ["relay", ""], ["codex", otherEngine], ["gpt-direct", "Responses API"]]);
+    // codex is another harness than this Claude Code chat runs: hidden from the panel and never pre-fetched
+    expect(panel.props!.providers.map((p) => [p.id, p.unavailable ?? ""])).toEqual([["claude", ""], ["relay", ""], ["gpt-direct", "Responses API"]]);
+    expect(calls.some((c) => c.url.includes("/codex/models"))).toBe(false);
     expect(panel.props!.state.current).toEqual({ provider: "claude", model: "opus", effort: "high" });
     expect(strip()!.getAttribute("data-pick-strip")).toBe("default");
     expect(strip()!.textContent).toBe(t("chat-modelpill.header_default", { setup: "claude · Opus 5.5" }));

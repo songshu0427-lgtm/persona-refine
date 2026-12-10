@@ -9,7 +9,7 @@
 import { useSyncExternalStore } from "react";
 import { t } from "../i18n";
 import { ApiError, credentialOwner, errorText, onCredentialChange } from "./api";
-import { agentId, sessionAgent } from "./agent-kind";
+import { agentId, providerAgent, sessionAgent } from "./agent-kind";
 import { modelShort } from "./context-usage";
 import { sessionCan, stateOf } from "./format";
 import { runsAssistant, type AssistantLauncher } from "./assistant-chat";
@@ -221,10 +221,15 @@ export function readAgentLauncherNames(mid: string): Promise<void> {
 
 /** An opening of the panel on computer `mid` for a session of launcher `own`: every list read again behind the one shown,
  *  the session's own first. */
-export function readForPanel(mid: string, own: string): void {
+export function readForPanel(mid: string, own: string, engine?: string): void {
+  const want = engine ? agentId(engine) : "";
   void readModels(mid, own, { again: true, first: true });
   void readLaunchers(mid).then(() => {
-    for (const l of machineLauncherList(mid) ?? []) if (l.name !== own) void readModels(mid, l.name, { again: true });
+    for (const l of machineLauncherList(mid) ?? []) {
+      if (l.name === own) continue;
+      if (want && agentId(providerAgent(l.agent_type || l.agent || "claude", l.name)) !== want) continue;
+      void readModels(mid, l.name, { again: true });
+    }
   });
 }
 

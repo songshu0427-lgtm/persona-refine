@@ -13,7 +13,7 @@
 // follows the default.
 import { memo, useCallback, useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { t } from "../../i18n";
-import { agentName } from "../../lib/agent-kind";
+import { agentId, agentName, providerAgent } from "../../lib/agent-kind";
 import { onModelPicker, requestModelPicker, sessionLauncher } from "../../lib/model-switch";
 import { modelSupportsFast } from "../../lib/launcher-models";
 import { effortTitle } from "../../lib/session-actions";
@@ -210,8 +210,8 @@ export const AgentModelPill = memo(function AgentModelPill({ session }: { sessio
   const shown = Boolean(anchor) && opens;
   // every list again behind the one shown, once per opening (while the panel's code loads, the first time)
   useEffect(() => {
-    if (shown) readForPanel(mid, own);
-  }, [shown, mid, own, scope]);
+    if (shown) readForPanel(mid, own, view.engine);
+  }, [shown, mid, own, view.engine, scope]);
 
   // a switch to another launcher that the next message carries out (#5035): its list names the model picked
   const target = session.pending_switch?.launcher;
@@ -354,7 +354,12 @@ export const AssistantModelPill = memo(function AssistantModelPill({ session }: 
     if (supervisor) void readSuperviseDefault(mid, { again: true });
     void readAssistantLaunchers(mid, { again: true }).then(() => {
       if (scope !== assistantCatalogScope()) return;
-      for (const l of assistantLaunchers(mid).info?.launchers ?? []) if (l.name !== setup.provider) void readModels(mid, l.name, { purpose: "assistant", again: true });
+      const runs = session?.agent ? agentId(session.agent) : "";
+      for (const l of assistantLaunchers(mid).info?.launchers ?? []) {
+        if (l.name === setup.provider) continue;
+        if (runs && agentId(providerAgent(l.agent_type || l.agent || "claude", l.name)) !== runs) continue;
+        void readModels(mid, l.name, { purpose: "assistant", again: true });
+      }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per opening
   }, [shown, mid, scope]);

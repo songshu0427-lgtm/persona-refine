@@ -91,14 +91,17 @@ export function sessionPanel(s: Session, launchers: Launcher[] | undefined, list
   const modelSwitch = canSwitchModel(s);
   const switching = switchesLauncher(s, o);
   const all = launchers ?? [];
-  const names = all.some((l) => l.name === own) ? all.map((l) => l.name) : [own, ...all.map((l) => l.name)];
+  const rawNames = all.some((l) => l.name === own) ? all.map((l) => l.name) : [own, ...all.map((l) => l.name)];
   const ownList = listOf(own).list;
   const row = currentModelRow(ownList?.models ?? [], s.model);
+  const pendingLauncher = s.pending_switch?.launcher;
 
-  const providers = names.map((name): PanelProvider => {
+  const built = rawNames.flatMap((name): PanelProvider[] => {
     const e = listOf(name);
     const mine = name === own;
     const kind = mine ? engine : agentId(providerAgent(launcherAgent(name, all, e.list), name));
+    // Restrict existing Agent chats to their current harness (plus any already-pending switch so it stays cancelable).
+    if (!mine && kind !== engine && name !== pendingLauncher) return [];
     // another launcher of the engine, on a hub that switches to it with the next message; or one of the other engine, on
     // a hub that moves the conversation there (#5054)
     const other = !mine && ((switching && kind === engine) || switchesEngine(s, kind, o));
@@ -132,8 +135,10 @@ export function sessionPanel(s: Session, launchers: Launcher[] | undefined, list
       if (e.list?.locked) p.locked = t("composer.locked");
       if (typedModelOffered(engine, e.list)) p.typable = true;
     }
-    return p;
+    return [p];
   });
+  // Keep the session's own launcher at the top so its models are immediately in view.
+  const providers = built.sort((a, b) => (a.id === own ? -1 : b.id === own ? 1 : 0));
 
   const model = row?.id ?? s.model;
   const state: PanelState = {

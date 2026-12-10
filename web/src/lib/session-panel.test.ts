@@ -96,8 +96,8 @@ describe("a Codex session that names no launcher (#6501)", () => {
     const own = panel.providers.find((p) => p.engine === "codex" && p.id === "codex-app")!;
     expect(own).toBeDefined();
     expect(own.models?.some((m) => m.id === "opus" || m.id === "default")).toBeFalsy();
-    // Claude Code's launcher is another engine's, not this chat's own
-    expect(panel.providers.find((p) => p.id === "claude")!.unavailable).toBe(t("chat-modelpanel.other_engine", { from: "Codex", to: "Claude Code" }));
+    // Claude Code's launcher is another harness and hidden from this Codex chat
+    expect(panel.providers.find((p) => p.id === "claude")).toBeUndefined();
   });
 });
 
@@ -113,11 +113,11 @@ describe("another launcher of the engine", () => {
     expect(sessionPanel(session(), launchers, listOf, on).state.recommended).toEqual(["claude"]);
   });
 
-  it("another engine, a Codex thread and an agent that can't switch its model keep their reasons", () => {
-    expect(provider(session(), "cx").unavailable).toBe(t("chat-modelpanel.other_engine", { from: "Claude Code", to: "Codex" }));
+  it("hides other harnesses while a Codex thread and an offline agent keep their same-harness reasons", () => {
+    expect(provider(session(), "cx")).toBeUndefined();
     const codex = session({ agent: "codex", source_kind: "codex_app_server", launcher: "cx", capabilities: { send: true }, model: "gpt-5.5", efforts: ["low", "high"] });
     expect(provider(codex, "cx").unavailable).toBe(t("chat-modelpanel.model_fixed", { agent: "Codex" }));
-    expect(provider(codex, "work").unavailable).toBe(t("chat-modelpanel.other_engine", { from: "Codex", to: "Claude Code" }));
+    expect(provider(codex, "work")).toBeUndefined();
     expect(provider(session({ status: "offline", state: "offline" }), "work").unavailable).toBe(t("chat-modelpanel.other_provider"));
   });
 
@@ -213,19 +213,17 @@ describe("a session on Paseo", () => {
   it("offers its Claude Code no other launcher or engine, on a hub that switches them for terminal Agents", () => {
     expect(of(claude, "my-claude").unavailable).toBeUndefined();
     expect(of(claude, "my-claude-2").unavailable).toBe(t("chat-modelpanel.other_provider"));
-    expect(of(claude, "my-codex").unavailable).toBe(t("chat-modelpanel.other_engine", { from: "Claude Code", to: "Codex" }));
+    expect(of(claude, "my-codex")).toBeUndefined();
     expect(pickPlan(claude, { provider: "my-claude-2", model: "glm-5.3" }, paseoRaw, engine)).toBeNull();
     expect(pickPlan(claude, { provider: "my-codex", model: "gpt-5.5" }, paseoRaw, engine)).toBeNull();
     // its own model still switches at once
     expect(pickPlan(claude, { provider: "my-claude", model: "haiku" }, paseoRaw, engine)).toEqual([{ model: "haiku" }]);
   });
 
-  it("names each provider by the provider, its own by its label", () => {
+  it("names its own provider by its label and hides other Paseo providers", () => {
     const own = of(grok, "grok");
     expect([own.engine, own.engineLabel, own.unavailable]).toEqual(["grok", "Grok", undefined]);
-    expect(of(grok, "kimi").engine).toBe("kimi");
-    expect(of(grok, "kimi").unavailable).toBe(t("chat-modelpanel.other_engine", { from: "Grok", to: "kimi" }));
-    expect(of(grok, "my-claude").unavailable).toBe(t("chat-modelpanel.other_engine", { from: "Grok", to: "Claude Code" }));
+    expect(providers(grok).map((p) => p.id)).toEqual(["grok"]);
     for (const p of providers(grok)) expect(`${p.engine} ${p.unavailable ?? ""}`).not.toMatch(/paseo/i);
   });
 });
@@ -237,30 +235,30 @@ describe("a launcher of the other engine", () => {
   const engine: PanelOptions = { switching: true, engineSwitch: true };
   const terminalCodex = (x: Partial<Session> = {}) => session({ agent: "codex", launcher: "cx", model: "gpt-5.5", effort: "medium", pane_id: "w1:p2", ...x });
 
-  it("is picked on a hub that moves the conversation there, and needs a new conversation without it", () => {
-    const cx = provider(session(), "cx", engine);
-    expect(cx.unavailable).toBeUndefined();
-    expect(cx.models!.map((m) => m.id)).toEqual(["gpt-5.5"]);
-    expect(provider(session(), "cx", on).unavailable).toBe(t("chat-modelpanel.other_engine", { from: "Claude Code", to: "Codex" }));
-    // the other engine's launchers never join Recommended: those switch at once
+  it("is hidden from the panel unless already pending, keeping only the current harness", () => {
+    expect(provider(session(), "cx", engine)).toBeUndefined();
+    expect(provider(session(), "cx", on)).toBeUndefined();
+    expect(sessionPanel(session(), launchers, listOf, engine).providers.map((p) => p.id)).toEqual(["claude", "work", "pinned"]);
     expect(sessionPanel(session(), launchers, listOf, engine).state.recommended).toEqual(["claude"]);
+    // An already-pending switch stays visible so the user can see or cancel it
+    const waiting = session({ pending_switch: { launcher: "cx", agent: "codex" } });
+    expect(provider(waiting, "cx", engine).unavailable).toBeUndefined();
   });
 
-  it("a Codex Agent in a terminal picks Claude Code's launchers; its own rows keep their reason", () => {
+  it("a Codex Agent in a terminal hides Claude Code launchers and keeps its own model_fixed reason", () => {
     const s = terminalCodex();
-    expect(provider(s, "claude", engine).unavailable).toBeUndefined();
-    expect(provider(s, "work", engine).unavailable).toBeUndefined();
+    expect(sessionPanel(s, launchers, listOf, engine).providers.map((p) => p.id)).toEqual(["cx"]);
+    expect(provider(s, "claude", engine)).toBeUndefined();
+    expect(provider(s, "work", engine)).toBeUndefined();
     expect(provider(s, "cx", engine).unavailable).toBe(t("chat-modelpanel.model_fixed", { agent: "Codex" }));
-    // without the feature: as before
-    expect(provider(s, "claude", on).unavailable).toBe(t("chat-modelpanel.other_engine", { from: "Codex", to: "Claude Code" }));
+    expect(provider(s, "claude", on)).toBeUndefined();
   });
 
-  it("a Codex app thread, a session not in a terminal, an assistant chat and a stopped Agent keep the reason", () => {
-    const reason = t("chat-modelpanel.other_engine", { from: "Codex", to: "Claude Code" });
-    expect(provider(terminalCodex({ source_kind: "codex_app_server", capabilities: { send: true } }), "claude", engine).unavailable).toBe(reason);
-    expect(provider(terminalCodex({ pane_id: undefined }), "claude", engine).unavailable).toBe(reason);
-    expect(provider(terminalCodex({ status: "offline", state: "offline" }), "claude", engine).unavailable).toBe(reason);
-    expect(provider(session({ assistant: true }), "cx", engine).unavailable).toBe(t("chat-modelpanel.other_engine", { from: "Claude Code", to: "Codex" }));
+  it("a Codex app thread, a session not in a terminal, an assistant chat and a stopped Agent hide other harnesses too", () => {
+    expect(provider(terminalCodex({ source_kind: "codex_app_server", capabilities: { send: true } }), "claude", engine)).toBeUndefined();
+    expect(provider(terminalCodex({ pane_id: undefined }), "claude", engine)).toBeUndefined();
+    expect(provider(terminalCodex({ status: "offline", state: "offline" }), "claude", engine)).toBeUndefined();
+    expect(provider(session({ assistant: true }), "cx", engine)).toBeUndefined();
   });
 
   it("a pick sends one request recording the switch, as for another launcher", () => {

@@ -30,14 +30,13 @@ const codex = (x: Partial<Session> = {}) =>
 const lists = (m: Record<string, ModelList>) => (name: string) => m[name] ?? {};
 
 describe("the providers of an Agent's chat", () => {
-  it("are the computer's launchers in their order, the session's own the one that switches", () => {
+  it("keeps only the current harness with the session's own launcher first", () => {
     const { providers, state } = sessionPanel(session(), launchers, lists({ gateway: { list: claudeList }, claude: { list: claudeList }, cx: { list: codexList } }));
-    expect(providers.map((p) => [p.id, p.engine])).toEqual([["claude", "claude"], ["gateway", "claude"], ["cx", "codex"]]);
-    const [plain, own, cx] = providers;
+    expect(providers.map((p) => [p.id, p.engine])).toEqual([["gateway", "claude"], ["claude", "claude"]]);
+    const [own, plain] = providers;
     expect(own.unavailable).toBeUndefined();
     expect(own.typable).toBe(true);
     expect(plain.unavailable).toBe(t("chat-modelpanel.other_provider"));
-    expect(cx.unavailable).toBe(t("chat-modelpanel.other_engine", { from: "Claude Code", to: "Codex" }));
     expect(state.recommended).toEqual(["gateway"]);
     // the alias that stands for what runs, not the default entry that does too
     expect(state.current).toEqual({ provider: "gateway", model: "opus", effort: "high" });
@@ -58,7 +57,7 @@ describe("the providers of an Agent's chat", () => {
 
   it("puts the session's own launcher first when the computer doesn't list it, and says while lists are read or failed", () => {
     const { providers } = sessionPanel(session({ launcher: "gone" }), launchers, lists({ claude: { error: "claude 没有登录" } }));
-    expect(providers.map((p) => p.id)).toEqual(["gone", "claude", "gateway", "cx"]);
+    expect(providers.map((p) => p.id)).toEqual(["gone", "claude", "gateway"]);
     // the own list on its way: the model it runs is its row meanwhile (its flyout works)
     expect(providers[0]).toMatchObject({ loading: true });
     expect(providers[0].models!.map((m) => m.id)).toEqual(["claude-opus-5-5"]);
@@ -90,9 +89,10 @@ describe("the providers of an Agent's chat", () => {
     expect(sessionPanel(session({ state: "needs_you" }), [], lists({})).state.busy).toBe(t("composer.busy"));
   });
 
-  it("a Codex thread keeps its model: its own rows say why, the model it runs has the thread's efforts and Fast", () => {
+  it("a Codex thread keeps its model: its own rows say why, other harnesses are hidden, and the model it runs has the thread's efforts and Fast", () => {
     const { providers, state } = sessionPanel(codex({ service_tier: "priority" }), launchers, lists({ cx: { list: codexList } }));
-    const own = providers.find((p) => p.id === "cx")!;
+    expect(providers.map((p) => p.id)).toEqual(["cx"]);
+    const own = providers[0];
     expect(own.unavailable).toBe(t("chat-modelpanel.model_fixed", { agent: "Codex" }));
     expect(own.typable).toBeUndefined();
     expect(state.recommended).toEqual([]);
@@ -100,7 +100,14 @@ describe("the providers of an Agent's chat", () => {
     expect(state.current).toEqual({ provider: "cx", model: "gpt-5.5", effort: "high", fast: true });
     expect(own.models![0]).toMatchObject({ id: "gpt-5.5", efforts: ["low", "medium", "high"], fast: true });
     expect(own.models![1].fast).toBeUndefined();
-    expect(providers.find((p) => p.id === "gateway")!.unavailable).toBe(t("chat-modelpanel.other_engine", { from: "Codex", to: "Claude Code" }));
+  });
+
+  it("an Antigravity session lists only Antigravity launchers and hides claude/codex/cursor", () => {
+    const agy = session({ agent: "agy", launcher: "agy", source_kind: "runtime", capabilities: { send: true, model: true }, model: "gemini-4-neon", effort: "xhigh" });
+    const agyList: LauncherModels = { agent: "agy", models: [{ id: "gemini-4-neon", name: "Gemini 4 Neon (XHigh)", default_effort: "xhigh" }] };
+    const all: Launcher[] = [...launchers, { name: "cursor", agent: "cursor" }, { name: "agy", agent: "agy" }];
+    const { providers } = sessionPanel(agy, all, lists({ agy: { list: agyList }, claude: { list: claudeList }, cx: { list: codexList } }));
+    expect(providers.map((p) => [p.id, p.engine])).toEqual([["agy", "agy"]]);
   });
 
   it("switches models and efforts in-place on a Codex thread whose node advertises model capability", () => {

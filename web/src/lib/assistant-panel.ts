@@ -9,7 +9,7 @@
 // same way, from the next message, so "Recommended" is the provider the chat runs on now and the others keep their own
 // groups. Loaded with the panel, not with the composer.
 import { t } from "../i18n";
-import { agentId, agentName, providerAgent } from "./agent-kind";
+import { agentId, providerAgent } from "./agent-kind";
 import { explicitLauncherModel } from "./compatibility";
 import type { AssistantSetup } from "./assistant-models";
 import { ALL_EFFORTS, defaultModel, modelName, modelSupportsFast, typedModelOffered, type AgentModel, type LauncherModels } from "./launcher-models";
@@ -58,8 +58,10 @@ export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers |
   const { typed = false, engine = "claude", running = false } = o;
   const runs = agentId(engine);
   const launchers = info?.launchers ?? [];
-  const providers: PanelProvider[] = launchers.map((l) => {
+  const providers: PanelProvider[] = launchers.flatMap((l) => {
     const kind = agentId(providerAgent(l.agent_type || l.agent || "claude", l.name));
+    // An existing running chat keeps its harness; hide unrelated harnesses instead of listing disabled entries.
+    if (running && kind !== runs && l.name !== setup.provider) return [];
     const e = listOf(l.name);
     const isDefault = info?.def?.provider === l.name;
     const configuredModel = explicitLauncherModel(l.model);
@@ -78,10 +80,8 @@ export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers |
       if (!models.length && configured) models = [{ id: configured, name: modelLabel(configured), efforts: kind === "claude" ? ALL_EFFORTS : [] }];
       p.models = models;
     }
-    // the provider it runs on stays as it is, whatever its kind: it is what the panel says the chat runs
-    if (running && kind !== runs && l.name !== setup.provider) p.unavailable = t("chat-modelpanel.other_engine", { from: agentName(runs), to: agentName(kind) });
-    else if (typed && typedModelOffered(kind, e.list)) p.typable = true;
-    return p;
+    if (typed && typedModelOffered(kind, e.list)) p.typable = true;
+    return [p];
   });
   // what the chat runs on, when the list doesn't have it (yet): plain claude is always there; another one is gone
   if (info && !providers.some((p) => p.id === setup.provider)) {
@@ -93,8 +93,11 @@ export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers |
   // what can't run it, a Paseo provider among them: that provider is its engine, never "paseo" (#8142)
   for (const u of info?.unavailable ?? []) {
     if (providers.some((p) => p.id === u.name)) continue;
-    providers.push({ id: u.name, name: providerTitle(u), engine: agentId(providerAgent(u.agent || "claude", u.name)), models: null, unavailable: u.reason });
+    const kind = agentId(providerAgent(u.agent || "claude", u.name));
+    if (running && kind !== runs && u.name !== setup.provider) continue;
+    providers.push({ id: u.name, name: providerTitle(u), engine: kind, models: null, unavailable: u.reason });
   }
+  providers.sort((a, b) => (a.id === setup.provider ? -1 : b.id === setup.provider ? 1 : 0));
 
   const own = providers.find((p) => p.id === setup.provider);
   const row = own?.models ? currentModelRow(listOf(setup.provider).list?.models ?? [], setup.model) : undefined;
