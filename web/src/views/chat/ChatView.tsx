@@ -604,15 +604,16 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
   // another one shown is not editing. `editingLast`: that rewind is running (the composer read-only).
   const [editingLast, setEditingLast] = useState(false);
   const editLastBusy = useRef(false);
-  const [editTarget, setEditTarget] = useState<{ key: string; id: string } | null>(null);
+  const [editTarget, setEditTarget] = useState<{ key: string; id: string; raw: string; count: number } | null>(null);
   const editing = editTarget?.key === draftKey ? editTarget : null;
   const editNow = useRef(editing);
   editNow.current = editing;
   const editLastMessage = useCallback(() => {
     if (editLastBusy.current || !canRewind || rewindLive.get() || noRow || tr.loading || tr.error) return;
+    const all = promptsOf(items.current);
     const last = lastEditablePrompt(items.current);
     if (!last) return;
-    setEditTarget({ key: draftKey, id: last.id });
+    setEditTarget({ key: draftKey, id: last.id, raw: last.raw, count: all.length });
     sendDraft(draftKey, { type: "replace", text: last.raw, edit: true });
   }, [canRewind, rewindLive, noRow, tr.loading, tr.error, draftKey]);
   const commitEdit = useCallback(async (): Promise<boolean | { clearDraft: string }> => {
@@ -620,7 +621,10 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
     if (!target) return true;
     if (editLastBusy.current) return false;
     // another message came after it: rewinding to before the old one would take that one too
-    if (promptsOf(items.current).at(-1)?.id !== target.id) {
+    const all = promptsOf(items.current);
+    const latest = all.at(-1);
+    const sameSettled = Boolean(latest && all.length === target.count && latest.raw === target.raw);
+    if (!latest || (latest.id !== target.id && !sameSettled)) {
       setEditTarget(null);
       toast(t("rewind.edit_ended"), "info");
       return false;
@@ -630,7 +634,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
       toast(t("rewind.edit_wait", { reason: block }), "error");
       return false;
     }
-    const at = rewindTarget(items.current, target.id);
+    const at = rewindTarget(items.current, latest.id);
     if (!at) {
       setEditTarget(null);
       toast(t("rewind.no_text"), "error");
@@ -640,10 +644,11 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
     setEditingLast(true);
     try {
       const res = await rewindSession(mid, sid, at, "conversation");
-      setEditTarget((cur) => (cur === target ? null : cur));
+      setEditTarget((cur) => (cur?.key === target.key && (cur.id === target.id || cur.id === latest.id) ? null : cur));
       // Claude puts the old prompt back into its box a moment after the rewind answers, even when the node saw it empty
-      // (#4605): wait for that, then the send clears exactly that prompt before typing (refused otherwise, kept in the box)
-      await new Promise((r) => setTimeout(r, EDIT_SEND_SETTLE_MS));
+      // (#4605): wait for that, then the send clears exactly that prompt before typing (refused otherwise, kept in the box).
+      // Native runtimes with declared rewind clear input natively and need no terminal settle delay.
+      if (!rewindDeclared) await new Promise((r) => setTimeout(r, EDIT_SEND_SETTLE_MS));
       return { clearDraft: res.prompt || at.prompt };
     } catch (e) {
       toast(errorText(e), "error");
@@ -652,14 +657,23 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
       editLastBusy.current = false;
       setEditingLast(false);
     }
-  }, [mid, sid, rewindLive]);
+  }, [mid, sid, rewindLive, rewindDeclared]);
   // The last message changed while editing (one from the phone, a rewind from the menu): the words stay as a new message.
-  const lastPromptId = useMemo(() => promptsOf(tr.items).at(-1)?.id, [tr.items]);
+  const allPrompts = useMemo(() => promptsOf(tr.items), [tr.items]);
+  const lastPrompt = allPrompts.at(-1);
+  const lastPromptId = lastPrompt?.id;
+  const lastPromptRaw = lastPrompt?.raw;
+  const promptCount = allPrompts.length;
   useEffect(() => {
     if (!editing || editingLast || tr.loading || !tr.items.length || lastPromptId === editing.id) return;
+    // A live runtime item settling into its exported transcript step keeps the same count and text: rebind its id.
+    if (lastPromptId && promptCount === editing.count && lastPromptRaw === editing.raw) {
+      setEditTarget((cur) => (cur && cur.key === editing.key && cur.id === editing.id ? { ...cur, id: lastPromptId } : cur));
+      return;
+    }
     setEditTarget(null);
     toast(t("rewind.edit_ended"), "info");
-  }, [editing, editingLast, tr.loading, tr.items.length, lastPromptId]);
+  }, [editing, editingLast, tr.loading, tr.items.length, lastPromptId, lastPromptRaw, promptCount]);
   const editProp = useMemo(() => (editing ? { commit: commitEdit, cancel: () => setEditTarget(null) } : undefined), [editing, commitEdit]);
   const editableLast = useMemo(() => lastEditablePrompt(tr.items), [tr.items]);
   const onEditLastMessage = canRewind && !rewindOff && !noRow && !tr.loading && !tr.error && !editingLast && editableLast ? editLastMessage : undefined;
@@ -688,8 +702,9 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
       fork: canFork ? (itemId: string) => void forkAt(mid, sid, itemId, Boolean(assistant), session?.manager) : undefined,
       assistant: Boolean(assistant),
       rewind: canRewind ? { block: rewindLive, code: rewindCode, run: (messageId, text, restore) => rewindTo(mid, sid, draftKey, items.current, messageId, text, restore, rewindDeclared) } : undefined,
+      editLast: onEditLastMessage && editableLast ? { id: editableLast.id, run: onEditLastMessage } : undefined,
     }),
-    [draftKey, title, canCompose, canFork, canRewind, rewindCode, rewindDeclared, rewindLive, mid, sid, assistant, persona.name, forwardFrom, picker],
+    [draftKey, title, canCompose, canFork, canRewind, rewindCode, rewindDeclared, rewindLive, onEditLastMessage, editableLast, mid, sid, assistant, persona.name, forwardFrom, picker],
   );
   // the assistant works on any computer, so its @ menu offers workspaces too
   const shownManager = useShownManager();
@@ -2115,7 +2130,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
   // the run's status. The same element while nothing in it changes: the composer is memoized.
   const hasQueue = queued.length > 0;
   const queue = useMemo(
-    () => (session && hasQueue ? <QueueStrip session={session} draftKey={draftKey} canEdit={canCompose} compact={short} persona={assistant ? persona.name : undefined} onWithdrawn={withdrawn} photosOf={assistant ? queuedPhotos : undefined} /> : null),
+    () => (session && hasQueue ? <QueueStrip session={session} draftKey={draftKey} canEdit={canCompose} compact={short} persona={assistant ? persona.name : undefined} onWithdrawn={withdrawn} photosOf={assistant || session.capabilities?.queue_edit ? queuedPhotos : undefined} /> : null),
     [session, hasQueue, draftKey, canCompose, short, assistant, persona.name, withdrawn, queuedPhotos],
   );
   // with the plan's pill showing, "Jump to bottom" goes beside it (over the chat, they hid each other); the pill keeps

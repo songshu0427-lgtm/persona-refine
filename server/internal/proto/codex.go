@@ -41,6 +41,10 @@ type SessionCapabilities struct {
 	// on its own policy channel (separate from user messages) and fails closed if it cannot apply them.
 	// Absent/false keeps the conservative non-capable runtime routing and refusal behavior (#10338, #11121).
 	SupervisionPolicy bool `json:"supervision_policy,omitempty"`
+	// QueueEdit / QueueSendNow: a runtime manages an inspectable pending queue (Session.Queued) that supports
+	// session.queue.edit (pull back / delete / reorder) and session.queue.send_now (interrupt and send now).
+	QueueEdit    bool `json:"queue_edit,omitempty"`
+	QueueSendNow bool `json:"queue_send_now,omitempty"`
 	// Close is independent of terminal access. Absent on older nodes, where clients retain terminal-only closing.
 	Close *bool `json:"close,omitempty"`
 	// Rename permits session.rename's title without a terminal (a runtime's session, #6294). Absent on older nodes,

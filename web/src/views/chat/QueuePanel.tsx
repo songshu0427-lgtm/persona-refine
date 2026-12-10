@@ -68,12 +68,12 @@ export function QueuePanel({ session, draftKey, canEdit, persona, onWithdrawn, p
   // the user's own come first; the rest came from other conversations and are only shown (#4342)
   const own = queued.length - Math.min(Math.max(session.queued_relayed ?? 0, 0), queued.length);
   const agent = persona ?? agentLabel(session);
-  // A runtime's Agent (Paseo's) keeps its queue to itself: the node refuses to edit, reorder or send it now, so its
-  // rows are only shown, as the other conversations' are (#8142).
+  // A runtime's Agent (Paseo's) keeps its queue to itself unless it declares queue_edit / queue_send_now (#8142).
   const runtime = persona === undefined && session.source_kind === "runtime";
-  const editable = canEdit && !runtime;
-  // a Claude takes queued messages at its next step, and can be given them now (#6088); so does a Persona chat's (#4342)
-  const takesNow = !runtime && (session.agent === "claude" || (persona !== undefined && own > 0));
+  const editable = canEdit && (!runtime || Boolean(session.capabilities?.queue_edit));
+  // a Claude takes queued messages at its next step, and can be given them now (#6088); so does a Persona chat's (#4342),
+  // and any runtime that declares queue_send_now (e.g. Antigravity CLI).
+  const takesNow = (!runtime && (session.agent === "claude" || (persona !== undefined && own > 0))) || Boolean(session.capabilities?.queue_send_now);
   const path = sessionPath(session.machine_id, session.session_id);
   const listId = useId();
   const explainId = useId();
@@ -176,7 +176,8 @@ export function QueuePanel({ session, draftKey, canEdit, persona, onWithdrawn, p
   // cuts the whole turn, and Delete beside it act at one press too (DESIGN_SYSTEM.md 4.4)
   const sendNow = (row: Row) =>
     void run(row.id, async () => {
-      await api(`${path}/queue/send-now`, { method: "POST", json: {} });
+      const r = await api<{ combined?: string[] }>(`${path}/queue/send-now`, { method: "POST", json: {} });
+      if (Array.isArray(r?.combined)) r.combined.forEach((raw) => onWithdrawn?.(raw));
       toast(t("chat-queuepanel.sent_now", { agent }), "ok");
     }).then((ok) => ok && toBox(false));
   // what the dialog used to say, now the button's tooltip and description
@@ -296,6 +297,14 @@ export function QueuePanel({ session, draftKey, canEdit, persona, onWithdrawn, p
   );
   const rowsAndFold = (
     <>
+      {!compact && shown.length > 0 && (
+        <div data-queue-header className="flex items-center justify-between gap-2 px-3 pt-1.5 text-[11.5px] leading-none text-ink-3">
+          <span className="flex min-w-0 items-center gap-1.5 truncate">
+            <span className="font-medium text-ink-2">{t("chat-queuepanel.summary", { count: shown.length })}</span>
+            <span className="truncate">· {t("chat-queuepanel.header_note")}</span>
+          </span>
+        </div>
+      )}
       {shown.length > 0 && (
         <div ref={list} id={listId} role="list" className="flex max-h-[196px] flex-col overflow-y-auto overscroll-contain px-1 pt-1.5 pb-0.5">
           {visible.map((row, pos) => rowFor(row, pos))}
@@ -463,7 +472,7 @@ function QueueRow({ row, n, photos, editable, movable, takesNow, agent, explain,
             <Spinner size={12} />
           </span>
         ) : (
-          <div data-queue-actions className={cx("flex shrink-0 items-center gap-1", ON_ACTIVE)}>
+          <div data-queue-actions className="flex shrink-0 items-center gap-1 opacity-75 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
             {takesNow && (
               <button
                 type="button"

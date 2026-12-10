@@ -1,6 +1,7 @@
 {
   "region": "排队的消息",
   "summary_other": "排队中 {count} 条",
+  "header_note": "完成后自动发送",
   "row_label": "排队的第 {n} 条：{text}",
   "relayed_from": "其他对话",
   "relayed_from_chat": "来自「{chat}」",

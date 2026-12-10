@@ -2,6 +2,7 @@
   "region": "Queued messages",
   "summary_one": "{count} queued",
   "summary_other": "{count} queued",
+  "header_note": "Sends after agent finishes working",
   "row_label": "Queued message {n}: {text}",
   "relayed_from": "Another chat",
   "relayed_from_chat": "From {chat}",

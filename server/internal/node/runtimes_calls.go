@@ -51,7 +51,7 @@ func (n *Node) runtimeFor(ctx context.Context, method, id string) (*runtimeConn,
 		if awayReads[method] && n.runtimeTranscript(id) != "" {
 			return nil, nil // the node reads the transcript (n.file), as it does while the runtime lists the session
 		}
-		if claimMethods[method] || method == "session.rename" || method == "session.close" || method == "session.rewind" || method == "session.archive" || method == "session.unarchive" {
+		if claimMethods[method] || method == "session.rename" || method == "session.close" || method == "session.rewind" || method == "session.archive" || method == "session.unarchive" || method == "session.queue.edit" || method == "session.queue.send_now" {
 			return nil, errRuntimeAway(label)
 		}
 		return nil, nil // unwatching and the like: nothing to refuse
@@ -336,8 +336,28 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		}
 		_, err := call("session.modes", map[string]any{"session_id": p.SessionID, "permission_mode": p.PermissionMode, "effort": p.Effort, "model": p.Model})
 		return okResult(err), err, true
-	case "session.queue.edit", "session.queue.send_now":
-		return nil, errRuntimeUnsupported(label, "这个操作"), true
+	case "session.queue.edit":
+		if !caps.QueueEdit || strings.Contains(p.SessionID, subagentSep) {
+			return nil, errRuntimeUnsupported(label, "这个操作"), true
+		}
+		var a struct {
+			Keep []int `json:"keep"`
+		}
+		_ = json.Unmarshal(params, &a)
+		out, err := call("session.queue.edit", map[string]any{"session_id": p.SessionID, "keep": a.Keep})
+		return out, err, true
+	case "session.queue.send_now":
+		if !caps.QueueSendNow || strings.Contains(p.SessionID, subagentSep) {
+			return nil, errRuntimeUnsupported(label, "这个操作"), true
+		}
+		out, err := call("session.queue.send_now", map[string]any{"session_id": p.SessionID})
+		if err != nil {
+			return nil, err, true
+		}
+		if len(out) > 0 {
+			return out, nil, true
+		}
+		return map[string]any{"sent": true}, nil, true
 	}
 	return nil, nil, false
 }

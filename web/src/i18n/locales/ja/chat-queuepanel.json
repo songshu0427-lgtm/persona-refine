@@ -1,6 +1,7 @@
 {
   "region": "送信待ちのメッセージ",
   "summary_other": "{count}件待機中",
+  "header_note": "処理完了後に自動送信",
   "row_label": "キューの{n}件目：{text}",
   "relayed_from": "別の会話",
   "relayed_from_chat": "「{chat}」から",

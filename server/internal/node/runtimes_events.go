@@ -203,6 +203,8 @@ func normalizeRuntimeSessions(h *runtimeConn, list []proto.Session) []proto.Sess
 		}
 		capsBuf = append(capsBuf, proto.SessionCapabilities{Read: true, Send: caps.Send, Interrupt: caps.Interrupt, Approve: true,
 			SupervisionPolicy: caps.Assistant && caps.SupervisionPolicy && !sub,
+			QueueEdit:         caps.QueueEdit && !sub,
+			QueueSendNow:      caps.QueueSendNow && !sub,
 			Close:             capBool(caps.Close), Rename: capBool(caps.Rename && !sub), Modes: capBool(claudeModes),
 			Rewind: capBool(rewind), RewindCode: capBool(rewindCode),
 			Model:           capBool(caps.Modes && caps.Model && keeps(own.Model) && !strings.Contains(s.SessionID, subagentSep)),

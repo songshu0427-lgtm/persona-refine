@@ -59,3 +59,46 @@ func TestRuntimeUserInputsRefusesPartialOrRewrittenTotals(t *testing.T) {
 		})
 	}
 }
+
+func TestRuntimeUserInputsRetriesTransientHistoryChange(t *testing.T) {
+	n := &Node{}
+	calls := 0
+	index, err := n.runtimeUserInputs(context.Background(), "synthetic", func(params any) (json.RawMessage, error) {
+		calls++
+		p := params.(map[string]any)
+		before, _ := p["before_seq"].(int)
+		// First attempt changes history between page 1 and page 2; second attempt stays coherent.
+		if calls == 1 {
+			return json.Marshal(map[string]any{
+				"items":    []proto.Item{{ID: "u2#0", Seq: 20, Role: "user", Kind: proto.KindText, Text: "Second"}},
+				"has_more": true,
+				"history":  "live-1",
+			})
+		}
+		if calls == 2 {
+			return json.Marshal(map[string]any{
+				"items":    []proto.Item{{ID: "u1#0", Seq: 5, Role: "user", Kind: proto.KindText, Text: "First"}},
+				"has_more": false,
+				"history":  "live-2",
+			})
+		}
+		if before == 0 {
+			return json.Marshal(map[string]any{
+				"items":    []proto.Item{{ID: "u2#0", Seq: 20, Role: "user", Kind: proto.KindText, Text: "Second"}},
+				"has_more": true,
+				"history":  "live-2",
+			})
+		}
+		return json.Marshal(map[string]any{
+			"items":    []proto.Item{{ID: "u1#0", Seq: 5, Role: "user", Kind: proto.KindText, Text: "First"}},
+			"has_more": false,
+			"history":  "live-2",
+		})
+	})
+	if err != nil {
+		t.Fatalf("unexpected error after transient history bump: %v", err)
+	}
+	if index.Total != 2 || index.History != "live-2" || calls != 4 {
+		t.Fatalf("got index %+v calls %d", index, calls)
+	}
+}

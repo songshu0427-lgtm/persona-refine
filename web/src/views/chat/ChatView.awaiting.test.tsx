@@ -204,6 +204,44 @@ describe("editing the last Claude prompt (#2945, #4503)", () => {
     expect(messages()).toHaveLength(1);
   });
 
+  it("keeps edit mode active when a live runtime prompt settles to a new item id with the same text", async () => {
+    fetcher.mockImplementation(async (url) => (String(url).endsWith("/rewind") ? rewound() : new Response("{}")));
+    await mountError();
+    press("ArrowUp");
+    await flush();
+    expect(bar()).not.toBeNull();
+    // Simulate a live agy item settling into its exported transcript id (same prompt count and raw text).
+    transcript.items = items().map((it) => (it.id === "u2#0" ? { ...it, id: "u2-settled#0" } : it));
+    act(() => root.render(<ChatView mid="hub" sid="c1" />));
+    await flush();
+    expect(bar()).not.toBeNull();
+    typeInto("Edited after settle");
+    act(() => sendButton().click());
+    await flush();
+    expect(rewinds()).toHaveLength(1);
+    await settle();
+    await flush();
+    expect(messages()).toHaveLength(1);
+  });
+
+  it("clicking the hover pencil button on the latest editable message enters edit-last rewind mode instead of duplicating", async () => {
+    fetcher.mockImplementation(async (url) => (String(url).endsWith("/rewind") ? rewound() : new Response("{}")));
+    await mountError();
+    const pencils = [...host.querySelectorAll<HTMLButtonElement>(`[data-side-bar] button[aria-label="${t("rewind.edit_last")}"]`)];
+    expect(pencils).toHaveLength(1);
+    act(() => pencils[0].click());
+    await flush();
+    expect(bar()).not.toBeNull();
+    expect(box().value).toBe("Revise this paragraph");
+    typeInto("Updated once");
+    act(() => sendButton().click());
+    await flush();
+    expect(rewinds()).toHaveLength(1);
+    await settle();
+    await flush();
+    expect(messages()).toHaveLength(1);
+  });
+
   // A model of the node and Claude seen live (#4605): the rewind answers at once, and Claude puts the old prompt back into
   // its input box a moment later. A message typed before that is glued after the old prompt; one typed after it is
   // refused (input_draft) unless it clears exactly that draft.

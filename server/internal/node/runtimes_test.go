@@ -1192,3 +1192,69 @@ func TestRuntimeAskAlwaysKeysOnlyWhenAsked(t *testing.T) {
 		})
 	}
 }
+
+func TestRuntimeQueueEditAndSendNow(t *testing.T) {
+	n, _ := runtimeNode(t)
+	host := dialRuntime(t, n, map[string]any{
+		"runtime": "agy",
+		"name":    "Antigravity",
+		"version": "test",
+		"caps":    map[string]any{"send": true, "interrupt": true, "queue_edit": true, "queue_send_now": true},
+	})
+	var gotMethod string
+	var gotKeep []int
+	host.peer.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
+		gotMethod = method
+		switch method {
+		case "session.queue.edit":
+			var p struct {
+				SessionID string `json:"session_id"`
+				Keep      []int  `json:"keep"`
+			}
+			_ = json.Unmarshal(params, &p)
+			gotKeep = p.Keep
+			return map[string]any{"queue": []string{"first", "second"}}, nil
+		case "session.queue.send_now":
+			return map[string]any{"sent": true, "combined": []string{"second"}}, nil
+		default:
+			return nil, nil
+		}
+	}
+	_ = host.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{
+		{"session_id": "agy-q1", "status": "working", "queued": []string{"first", "second"}},
+	}})
+	waitFor(t, "agy-q1 listed", func() bool { _, ok := listed(t, n)["agy-q1"]; return ok })
+	row := listed(t, n)["agy-q1"]
+	if row.Capabilities == nil || !row.Capabilities.QueueEdit || !row.Capabilities.QueueSendNow {
+		t.Fatalf("expected queue caps on row, got %+v", row.Capabilities)
+	}
+	res, err := request(t, n, "session.queue.edit", map[string]any{"session_id": "agy-q1", "keep": []int{1}})
+	if err != nil {
+		t.Fatalf("session.queue.edit: %v", err)
+	}
+	if gotMethod != "session.queue.edit" || !slices.Equal(gotKeep, []int{1}) {
+		t.Fatalf("forwarded method=%q keep=%v", gotMethod, gotKeep)
+	}
+	resJSON, _ := json.Marshal(res)
+	if !strings.Contains(string(resJSON), `"first"`) {
+		t.Fatalf("unexpected edit result %s", resJSON)
+	}
+	resNow, err := request(t, n, "session.queue.send_now", map[string]any{"session_id": "agy-q1"})
+	if err != nil {
+		t.Fatalf("session.queue.send_now: %v", err)
+	}
+	resNowJSON, _ := json.Marshal(resNow)
+	if gotMethod != "session.queue.send_now" || !strings.Contains(string(resNowJSON), `"sent":true`) {
+		t.Fatalf("unexpected send_now result %s (method=%q)", resNowJSON, gotMethod)
+	}
+	// A runtime without queue caps still refuses both calls.
+	plain := dialRuntime(t, n, map[string]any{"runtime": "plain", "caps": map[string]any{"send": true}})
+	_ = plain.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{{"session_id": "plain-1", "status": "working"}}})
+	waitFor(t, "plain-1 listed", func() bool { _, ok := listed(t, n)["plain-1"]; return ok })
+	if _, err := request(t, n, "session.queue.edit", map[string]any{"session_id": "plain-1", "keep": []int{}}); err == nil {
+		t.Fatal("expected unsupported error for runtime without queue_edit")
+	}
+	if _, err := request(t, n, "session.queue.send_now", map[string]any{"session_id": "plain-1"}); err == nil {
+		t.Fatal("expected unsupported error for runtime without queue_send_now")
+	}
+}

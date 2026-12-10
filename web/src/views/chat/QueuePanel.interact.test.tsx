@@ -122,6 +122,35 @@ describe("QueuePanel row actions", () => {
     for (const r of rows()) expect(r.querySelector("button")).toBeNull();
     expect(host.querySelector("[data-queue-explain]")).toBeNull();
   });
+
+  it("enables edit, delete, reorder and Send now for a runtime that declares queue capabilities", async () => {
+    vi.mocked(api).mockResolvedValueOnce({ queue: ["第一条", "第二条"], images: [null, null] });
+    vi.mocked(api).mockResolvedValueOnce({ sent: true, combined: ["第二条"] });
+    const agy = {
+      ...session,
+      agent: "agy",
+      agent_label: "Antigravity",
+      source_kind: "runtime",
+      source_instance_id: "agy",
+      queued: ["第一条", "第二条"],
+      capabilities: { read: true, send: true, interrupt: true, queue_edit: true, queue_send_now: true },
+    } as unknown as Session;
+    const withdrawn: string[] = [];
+    render(<QueuePanel session={agy} draftKey="qp-agy" canEdit onWithdrawn={(raw) => void withdrawn.push(raw)} />);
+    expect(host.querySelector("[data-queue-header]")?.textContent).toContain("排队中 2 条");
+    expect(within(0, "[data-send-now]")).not.toBeNull();
+    expect(within(0, "[data-queue-edit]")).not.toBeNull();
+    expect(within(0, "[data-queue-delete]")).not.toBeNull();
+    click(within(0, "[data-queue-edit]"));
+    await settle();
+    click(within(0, "[data-send-now]"));
+    await settle();
+    expect(calls()).toEqual([
+      ["/sessions/m/s/queue", { keep: [1] }],
+      ["/sessions/m/s/queue/send-now", {}],
+    ]);
+    expect(withdrawn).toEqual(["第一条", "第二条"]);
+  });
 });
 
 describe("QueuePanel reorder", () => {

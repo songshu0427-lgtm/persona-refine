@@ -49,14 +49,25 @@ export interface Action extends Pick<MenuItem, "hint" | "disabled" | "danger" | 
   onSelect: () => void | Promise<unknown>;
 }
 
-function messageActions(chat: ChatActions | null, text: string, isUser: boolean, ts: string | undefined, task: QuotedTask | undefined, forward?: ForwardPick, editText?: string): Action[] {
+function messageActions(chat: ChatActions | null, text: string, isUser: boolean, ts: string | undefined, task: QuotedTask | undefined, forward?: ForwardPick, editText?: string, messageId?: string): Action[] {
   if (!text.trim()) return [];
   const out: Action[] = [{ key: "copy", label: t("chat-messageactions.copy"), icon: "copy", onSelect: () => void copyText(text) }];
   if (chat?.canCompose) {
     out.push({ key: "quote", label: t("chat-messageactions.quote"), icon: "quote", onSelect: () => void sendDraft(chat.draftKey, { type: "quote", text, from: isUser ? t("chat-messageactions.me") : chat.speaker, ts, task }) });
   }
   out.push(...messageContextActions(text, chat, forward));
-  if (chat?.canCompose && isUser) out.push({ key: "edit", label: t("chat-messageactions.edit"), icon: "pencil", onSelect: () => void sendDraft(chat.draftKey, { type: "replace", text: editText ?? text }) });
+  if (chat?.canCompose && isUser) {
+    const canEditLast = Boolean(messageId && chat.editLast && chat.editLast.id === messageId);
+    out.push({
+      key: "edit",
+      label: t(canEditLast ? "rewind.edit_last" : "chat-messageactions.edit"),
+      icon: "pencil",
+      onSelect: () => {
+        if (canEditLast) chat.editLast!.run();
+        else void sendDraft(chat.draftKey, { type: "replace", text: editText ?? text });
+      },
+    });
+  }
   return out;
 }
 
@@ -134,7 +145,7 @@ export function MessageActions({
   const forwarded = itemId ?? messageId;
   const pick: ForwardPick | undefined = forwarded ? { itemId: forwarded, text, isUser: Boolean(isUser), ts, images, photos } : undefined;
   const chat = useChatActions();
-  const actions = messageActions(chat, text, Boolean(isUser), ts, task, pick, editText);
+  const actions = messageActions(chat, text, Boolean(isUser), ts, task, pick, editText, messageId);
   // the chat picks messages to forward (#3838): the checkbox over this one, when it is one to forward
   const picker = chat?.forward ? chat.pick : undefined;
   const picking = Boolean(picker);

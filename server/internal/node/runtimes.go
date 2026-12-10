@@ -111,6 +111,10 @@ type runtimeHello struct {
 		// workspaces (workspace.prepare, workspace.create): as the machine's engine, they are the catalog's and its
 		// worktrees are made by it (runtimeworkspaces.go).
 		Workspaces bool `json:"workspaces"`
+		// QueueEdit / QueueSendNow: session.queue.edit and session.queue.send_now go to the runtime so its queued
+		// messages (Session.Queued) can be edited, deleted, reordered or sent immediately.
+		QueueEdit    bool `json:"queue_edit"`
+		QueueSendNow bool `json:"queue_send_now"`
 	} `json:"caps"`
 }
 

@@ -30,6 +30,8 @@ export interface ChatActions {
    *  an open menu reads it, so that does not render every message's actions again. `run` goes back to before the message
    *  (its UserMessage.id) and puts it in the composer, rejecting with the reason in the message. */
   rewind?: { block: LiveValue<string>; code?: boolean; run: RewindRun };
+  /** Edit the latest user message in place (rewinds on send instead of sending a duplicate copy). */
+  editLast?: { id: string; run: () => void };
 }
 
 export type RewindRun = (messageId: string, text: string, restore: RewindRestore) => Promise<void>;

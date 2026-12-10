@@ -179,6 +179,9 @@ export interface SessionCapabilities {
   /** A Claude outside Persona's terminals with Persona's plugin: your own messages go in as your input while it rests
    *  (docs/integrations/claude-integration.md "Owner input through the Persona plugin"). Absent from older nodes. */
   plugin_input?: boolean;
+  /** Runtime manages an inspectable queue (Session.queued) supporting edit/delete/reorder and send-now. */
+  queue_edit?: boolean;
+  queue_send_now?: boolean;
 }
 
 /** A session's work state (docs/assistant/agent-work.md): working, blocked on a named precondition, or done. */

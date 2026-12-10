@@ -49,8 +49,11 @@ export function createAgyRuntime(options = {}) {
   const exportPollMs = options.exportPollMs ?? 400
   const exportSettleTimeoutMs = options.exportSettleTimeoutMs ?? 15_000
 
-  const activeTurns = new Map() // personaId -> { streamingText, startedAt }
+  const activeTurns = new Map() // personaId -> active turn
   const promptTurns = new Map() // the prompt executing, before any queued successor
+  const startingTurns = new Map() // personaId -> idle send setup promise (serializes concurrent first sends)
+  const queuedTurns = new Map() // personaId -> QueuedEntry[] waiting behind activeTurns
+  const sendNowRequested = new Set() // personaId: send_now cancelled the active turn to flush queuedTurns immediately
   const unexportedTurns = new Map() // agyId -> { baseMaxIndex, seq, steps, hasReply, expiresAt } settled turns awaiting native transcript export
   const exportPolls = new Map() // agyId -> interval watching for a settled turn's native transcript flush
   const sentMsgIds = new Map() // `${agyId}:${stepIndex}` -> { text, clientMsgId }
@@ -269,6 +272,8 @@ export function createAgyRuntime(options = {}) {
       models,
       check,
       rewind,
+      editQueue,
+      sendQueueNow,
       watchChanged,
     },
     {
@@ -853,7 +858,8 @@ export function createAgyRuntime(options = {}) {
       const summary = meta?.summary
       const native = states.get(rawId)
       const pid = toPersonaId(rawId)
-      const running = activeTurns.has(pid) || nativeWorking(native)
+      const queued = queuedTurns.get(pid)
+      const running = activeTurns.has(pid) || (queued?.length ?? 0) > 0 || nativeWorking(native)
       const bDir = brainDirOf(rawId)
       const fullTranscript = join(bDir, '.system_generated', 'logs', 'transcript_full.jsonl')
       const transcriptFile = existsSync(fullTranscript) ? fullTranscript : join(bDir, '.system_generated', 'logs', 'transcript.jsonl')
@@ -946,6 +952,8 @@ export function createAgyRuntime(options = {}) {
       const effMode = effectiveModeOf(rawId)
       if (effMode && effMode !== 'default') row.permission_mode = effMode
       if (modeInfo?.effort) row.effort = modeInfo.effort
+      const queued = queuedTurns.get(pid)
+      if (queued?.length) row.queued = queued.map((q) => q.displayText)
       return row
     })
   }
@@ -1211,6 +1219,217 @@ export function createAgyRuntime(options = {}) {
     syncTranscriptAppend(rawId)
   }
 
+  function buildPromptEntry(params, isAsst) {
+    const rawText = typeof params.text === 'string' ? params.text : ''
+    const blocks = []
+    let fullText = rawText
+    if (typeof params.context === 'string' && params.context.trim()) {
+      const ctx = params.context.trim()
+      const wrapped =
+        contextWrapped(ctx)
+          ? ctx
+          : `<persona-context>\n${ctx}\n</persona-context>`
+      fullText = `${wrapped}\n\n${fullText}`
+    }
+    if (fullText) {
+      blocks.push({ type: 'text', text: fullText })
+    }
+    const rawImages = []
+    const userImages = []
+    if (Array.isArray(params.images)) {
+      for (const img of params.images) {
+        if (typeof img?.data === 'string' && img.data) {
+          const mime = img.media_type || img.mime || 'image/png'
+          rawImages.push({ mime, data: img.data })
+          blocks.push({
+            type: 'image',
+            data: img.data,
+            mimeType: mime,
+          })
+          if (typeof mime === 'string' && mime.startsWith('image/')) {
+            userImages.push({ mime_type: mime, [LIVE_IMAGE]: { mime, data: img.data } })
+          }
+        }
+      }
+    }
+    return {
+      rawText,
+      displayText: rawText,
+      context: typeof params.context === 'string' ? params.context : undefined,
+      images: rawImages,
+      blocks,
+      userImages,
+      userText: cleanUserText(rawText),
+      clientMsgId: typeof params.client_msg_id === 'string' && params.client_msg_id ? params.client_msg_id : undefined,
+      assistant: isAsst,
+      mode: params.mode,
+      model: params.model,
+      effort: params.effort,
+    }
+  }
+
+  function mergeQueuedEntries(entries) {
+    if (entries.length === 1) return entries[0]
+    const rawText = entries.map((e) => e.rawText).filter((t) => t.trim()).join('\n\n')
+    const blocks = []
+    const images = []
+    const userImages = []
+    let mode
+    let model
+    let effort
+    for (const e of entries) {
+      blocks.push(...e.blocks)
+      images.push(...e.images)
+      userImages.push(...e.userImages)
+      if (e.mode) mode = e.mode
+      if (e.model) model = e.model
+      if (e.effort) effort = e.effort
+    }
+    return {
+      rawText,
+      displayText: rawText,
+      images,
+      blocks,
+      userImages,
+      userText: cleanUserText(rawText),
+      clientMsgId: entries[0].clientMsgId,
+      assistant: entries.some((e) => e.assistant),
+      mode,
+      model,
+      effort,
+    }
+  }
+
+  function launchTurn(rawId, pid, entry, { applyOptions = false } = {}) {
+    const pollTimer = setInterval(() => syncTranscriptAppend(rawId), 400)
+    const turnToken = Symbol('turn')
+    const turn = {
+      seq: nextTurnSeq++,
+      userText: entry.userText,
+      userImages: entry.userImages,
+      clientMsgId: entry.clientMsgId,
+      streamingText: '',
+      liveThinking: '',
+      liveTools: [],
+      liveRev: 0,
+      thoughtTimer: undefined,
+      priorPending: [],
+      exportedBaseMax: undefined,
+      baseMaxIndex: undefined,
+      startedIso: '',
+      failed: false,
+      newMessage: false,
+      startedAt: Date.now(),
+      pollTimer,
+      token: turnToken,
+    }
+    activeTurns.set(pid, turn)
+    if (!archived.has(rawId)) {
+      beginLiveTurn(rawId, pid, turn)
+    }
+    leases++ // the turn's own lease, until it ends
+    const promise = Promise.resolve()
+      .then(async () => {
+        if (archived.has(rawId)) return
+        if (applyOptions && (entry.model || entry.mode || entry.effort)) {
+          await applySessionOptions(rawId, {
+            model: entry.model,
+            permission_mode: entry.mode,
+            effort: entry.effort,
+          })
+        }
+        if (archived.has(rawId)) return
+        if (promptTurns.get(pid) !== turn) beginLiveTurn(rawId, pid, turn)
+        return acp.prompt(rawId, entry.blocks)
+      })
+      .catch((err) => {
+        turn.failed = true
+        if (!stopped && !cancelling.has(rawId)) {
+          promptFailures.set(rawId, { input: inputKey(rawId), fields: {
+            turn_error: err.message, turn_error_after_work: Boolean(turn.streamingText || turn.newMessage),
+          } })
+        }
+        log(`agy prompt error (${pid}): ${err.message}`)
+      })
+      .finally(async () => {
+        try {
+          clearTimeout(turn.thoughtTimer)
+          turn.thoughtTimer = undefined
+          if (!stopped) await readNativeError(rawId)
+          // The turn is over: a card still waiting has nothing to answer for any more.
+          const wasCancelled = cancelling.has(rawId)
+          cancelling.delete(rawId)
+          withdrawPermissionAsks(rawId, 'the turn ended')
+          const expectReply = Boolean(turn.streamingText.trim())
+          let awaitExport = false
+          if (!stopped && !turn.failed && !wasCancelled && !archived.has(rawId) && turn.exportedBaseMax !== undefined) {
+            const exported = exportedTranscriptOf(rawId)
+            const curMax = maxStepIndex(exported.steps)
+            const exportedComplete = curMax > turn.exportedBaseMax && (!expectReply || exportedHasReply(exported.steps, turn.exportedBaseMax))
+            if (curMax <= turn.exportedBaseMax) {
+              const settled = [...turn.priorPending, ...liveTurnSteps(turn)]
+              if (expectReply) {
+                settled.push({
+                  step_index: (settled.length ? maxStepIndex(settled) : turn.baseMaxIndex) + 1,
+                  type: 'PLANNER_RESPONSE',
+                  source: 'MODEL',
+                  status: 'DONE',
+                  created_at: new Date().toISOString(),
+                  content: turn.streamingText.trim(),
+                })
+              }
+              if (settled.length > 0) {
+                unexportedTurns.set(rawId, {
+                  baseMaxIndex: turn.exportedBaseMax,
+                  seq: turn.seq,
+                  steps: settled,
+                  hasReply: expectReply,
+                  expiresAt: Date.now() + exportSettleTimeoutMs,
+                })
+                awaitExport = true
+              }
+            } else {
+              unexportedTurns.delete(rawId)
+              awaitExport = !exportedComplete
+            }
+          }
+          if (promptTurns.get(pid) === turn) {
+            promptTurns.delete(pid)
+            rt.streamEnd(pid)
+          }
+          if (activeTurns.get(pid)?.token === turnToken) {
+            clearInterval(pollTimer)
+            activeTurns.delete(pid)
+            const queue = queuedTurns.get(pid)
+            const flushAll = sendNowRequested.delete(pid)
+            if (!stopped && !archived.has(rawId) && queue?.length) {
+              let nextEntry
+              if (flushAll && queue.length > 1) {
+                nextEntry = mergeQueuedEntries(queue.splice(0, queue.length))
+              } else {
+                nextEntry = queue.shift()
+              }
+              if (queue.length === 0) queuedTurns.delete(pid)
+              launchTurn(rawId, pid, nextEntry, { applyOptions: true })
+            } else {
+              completedTurns.add(pid)
+              syncTranscriptAppend(rawId)
+              rt.sessionsChanged(0)
+              if (awaitExport && turn.exportedBaseMax !== undefined) {
+                scheduleExportPoll(rawId, turn.exportedBaseMax, expectReply)
+              }
+            }
+          }
+        } finally {
+          leases--
+          if (want) void maybeExit()
+        }
+      })
+    turn.promise = promise
+    rt.sessionsChanged(0)
+    return turn
+  }
+
   async function send(params) {
     return busyCall(async () => {
       const rawId = ownedId(params.session_id)
@@ -1230,174 +1449,121 @@ export function createAgyRuntime(options = {}) {
         if (hasPolicy) throw new RpcError(`Failed to read supervision policy: ${err.message}`, SUPERVISION_ERROR_CODE)
       }
       const nextPolicy = hasPolicy ? requestedPolicy : prevPolicy
-      if (hasPolicy && nextPolicy !== prevPolicy && (activeTurns.has(pid) || nativeWorking(readConversationStates().get(rawId)))) {
+      if (hasPolicy && nextPolicy !== prevPolicy && (activeTurns.has(pid) || startingTurns.has(pid) || nativeWorking(readConversationStates().get(rawId)))) {
         throw new RpcError('Wait for the current turn to finish before changing supervision policy', 'busy')
       }
 
-      try {
-        await retryStaleModels(async () => {
-          await acp.ensureStarted()
-          if (nextPolicy) requireAdditionalDirectories()
-          let extraDirs = []
-          if (nextPolicy || prevPolicy) {
-            const dir = syncPolicy(policyRoot, rawId, nextPolicy)
-            if (dir) extraDirs = [dir]
-          }
-          await loadSession(rawId, cwd, mcpServersFor(pid, isAsst), extraDirs)
-          await applySessionOptions(rawId, {
-            model: params.model,
-            permission_mode: params.mode,
-            effort: params.effort,
-          })
-        })
-      } catch (err) {
-        if (hasPolicy && nextPolicy !== prevPolicy) {
-          try { syncPolicy(policyRoot, rawId, prevPolicy) } catch {}
-        }
-        throw err
+      // If an idle send is currently setting up this session, wait for it so this send cleanly queues behind it.
+      while (startingTurns.has(pid)) {
+        await startingTurns.get(pid).catch(() => {})
       }
-
       if (rewinding.has(pid)) throw new RpcError('The conversation is being rewound', 'rewind_busy')
+      if (archived.has(rawId)) throw new Error('Antigravity session is closed')
 
-      const blocks = []
-      let fullText = params.text || ''
-      if (typeof params.context === 'string' && params.context.trim()) {
-        const ctx = params.context.trim()
-        const wrapped =
-          contextWrapped(ctx)
-            ? ctx
-            : `<persona-context>\n${ctx}\n</persona-context>`
-        fullText = `${wrapped}\n\n${fullText}`
+      const entry = buildPromptEntry(params, isAsst)
+
+      // Active owned turn: hold in the inspectable FIFO queue so the UI shows it with Send now / Edit / Delete.
+      if (activeTurns.has(pid)) {
+        if (nextPolicy) requireAdditionalDirectories()
+        let queue = queuedTurns.get(pid)
+        if (!queue) queuedTurns.set(pid, (queue = []))
+        queue.push(entry)
+        rt.sessionsChanged(0)
+        return { ok: true, queued: true }
       }
-      if (fullText) {
-        blocks.push({ type: 'text', text: fullText })
-      }
-      const userImages = []
-      if (Array.isArray(params.images)) {
-        for (const img of params.images) {
-          if (typeof img?.data === 'string' && img.data) {
-            const mime = img.media_type || img.mime || 'image/png'
-            blocks.push({
-              type: 'image',
-              data: img.data,
-              mimeType: mime,
+
+      const setup = (async () => {
+        try {
+          await retryStaleModels(async () => {
+            await acp.ensureStarted()
+            if (nextPolicy) requireAdditionalDirectories()
+            let extraDirs = []
+            if (nextPolicy || prevPolicy) {
+              const dir = syncPolicy(policyRoot, rawId, nextPolicy)
+              if (dir) extraDirs = [dir]
+            }
+            await loadSession(rawId, cwd, mcpServersFor(pid, isAsst), extraDirs)
+            await applySessionOptions(rawId, {
+              model: params.model,
+              permission_mode: params.mode,
+              effort: params.effort,
             })
-            if (typeof mime === 'string' && mime.startsWith('image/')) {
-              userImages.push({ mime_type: mime, [LIVE_IMAGE]: { mime, data: img.data } })
-            }
+          })
+        } catch (err) {
+          if (hasPolicy && nextPolicy !== prevPolicy) {
+            try { syncPolicy(policyRoot, rawId, prevPolicy) } catch {}
           }
+          throw err
         }
-      }
 
-      const prevTurn = activeTurns.get(pid)
-      if (prevTurn?.pollTimer) clearInterval(prevTurn.pollTimer)
-      const pollTimer = setInterval(() => syncTranscriptAppend(rawId), 400)
-      const turnToken = Symbol('turn')
-      const turn = {
-        seq: nextTurnSeq++,
-        userText: cleanUserText(params.text || ''),
-        userImages,
-        clientMsgId: typeof params.client_msg_id === 'string' && params.client_msg_id ? params.client_msg_id : undefined,
-        streamingText: '',
-        liveThinking: '',
-        liveTools: [],
-        liveRev: 0,
-        thoughtTimer: undefined,
-        priorPending: [],
-        exportedBaseMax: undefined,
-        baseMaxIndex: undefined,
-        startedIso: '',
-        failed: false,
-        newMessage: false,
-        startedAt: Date.now(),
-        pollTimer,
-        token: turnToken,
+        if (rewinding.has(pid)) throw new RpcError('The conversation is being rewound', 'rewind_busy')
+        if (archived.has(rawId)) throw new Error('Antigravity session is closed')
+        launchTurn(rawId, pid, entry, { applyOptions: false })
+      })()
+      startingTurns.set(pid, setup)
+      try {
+        await setup
+      } finally {
+        if (startingTurns.get(pid) === setup) startingTurns.delete(pid)
       }
-      if (!prevTurn && !archived.has(rawId)) {
-        beginLiveTurn(rawId, pid, turn)
+      return { ok: true }
+    })
+  }
+
+  async function editQueue(params) {
+    const rawId = ownedId(params.session_id)
+    const pid = toPersonaId(rawId)
+    const queue = queuedTurns.get(pid)
+    if (!queue?.length) {
+      throw new RpcError('nothing is queued for the conversation any more', 'nothing_queued')
+    }
+    const texts = queue.map((q) => q.displayText)
+    const images = queue.map((q) => (q.images.length ? q.images.map((im) => ({ mime: im.mime, data: im.data })) : null))
+    const answer = images.some(Boolean) ? { queue: texts, images } : { queue: texts }
+    const keep = Array.isArray(params.keep) ? params.keep : []
+    const seen = new Set()
+    for (const k of keep) {
+      if (!Number.isInteger(k) || k < 0 || k >= queue.length || seen.has(k)) {
+        throw new RpcError('the queue changed meanwhile: look again', 'queue_changed')
       }
-      const prevPromise = prevTurn?.promise || Promise.resolve()
-      leases++ // the turn's own lease, until it ends
-      const promise = prevPromise
-        .catch(() => {})
-        .then(() => {
-          if (archived.has(rawId)) return
-          if (promptTurns.get(pid) !== turn) beginLiveTurn(rawId, pid, turn)
-          return acp.prompt(rawId, blocks)
-        })
-        .catch((err) => {
-          turn.failed = true
-          if (!stopped && !cancelling.has(rawId)) {
-            promptFailures.set(rawId, { input: inputKey(rawId), fields: {
-              turn_error: err.message, turn_error_after_work: Boolean(turn.streamingText || turn.newMessage),
-            } })
-          }
-          log(`agy prompt error (${pid}): ${err.message}`)
-        })
-        .finally(async () => {
-          try {
-            clearTimeout(turn.thoughtTimer)
-            turn.thoughtTimer = undefined
-            if (!stopped) await readNativeError(rawId)
-            // The turn is over: a card still waiting has nothing to answer for any more.
-            const wasCancelled = cancelling.has(rawId)
-            cancelling.delete(rawId)
-            withdrawPermissionAsks(rawId, 'the turn ended')
-            const expectReply = Boolean(turn.streamingText.trim())
-            let awaitExport = false
-            if (!stopped && !turn.failed && !wasCancelled && !archived.has(rawId) && turn.exportedBaseMax !== undefined) {
-              const exported = exportedTranscriptOf(rawId)
-              const curMax = maxStepIndex(exported.steps)
-              const exportedComplete = curMax > turn.exportedBaseMax && (!expectReply || exportedHasReply(exported.steps, turn.exportedBaseMax))
-              if (curMax <= turn.exportedBaseMax) {
-                const settled = [...turn.priorPending, ...liveTurnSteps(turn)]
-                if (expectReply) {
-                  settled.push({
-                    step_index: (settled.length ? maxStepIndex(settled) : turn.baseMaxIndex) + 1,
-                    type: 'PLANNER_RESPONSE',
-                    source: 'MODEL',
-                    status: 'DONE',
-                    created_at: new Date().toISOString(),
-                    content: turn.streamingText.trim(),
-                  })
-                }
-                if (settled.length > 0) {
-                  unexportedTurns.set(rawId, {
-                    baseMaxIndex: turn.exportedBaseMax,
-                    seq: turn.seq,
-                    steps: settled,
-                    hasReply: expectReply,
-                    expiresAt: Date.now() + exportSettleTimeoutMs,
-                  })
-                  awaitExport = true
-                }
-              } else {
-                unexportedTurns.delete(rawId)
-                awaitExport = !exportedComplete
-              }
-            }
-            if (promptTurns.get(pid) === turn) {
-              promptTurns.delete(pid)
-              rt.streamEnd(pid)
-            }
-            if (activeTurns.get(pid)?.token === turnToken) {
-              clearInterval(pollTimer)
-              activeTurns.delete(pid)
-              completedTurns.add(pid)
-              syncTranscriptAppend(rawId)
-              rt.sessionsChanged(0)
-              if (awaitExport && turn.exportedBaseMax !== undefined) {
-                scheduleExportPoll(rawId, turn.exportedBaseMax, expectReply)
-              }
-            }
-          } finally {
-            leases--
-            if (want) void maybeExit()
-          }
-        })
-      turn.promise = promise
-      activeTurns.set(pid, turn)
-      rt.sessionsChanged(0)
+      seen.add(k)
+    }
+    const next = keep.map((k) => queue[k])
+    if (next.length > 0) queuedTurns.set(pid, next)
+    else {
+      queuedTurns.delete(pid)
+      sendNowRequested.delete(pid)
+    }
+    rt.sessionsChanged(0)
+    return answer
+  }
+
+  async function sendQueueNow(params) {
+    const rawId = ownedId(params.session_id)
+    const pid = toPersonaId(rawId)
+    return busyCall(async () => {
+      const queue = queuedTurns.get(pid)
+      if (!queue?.length) {
+        throw new RpcError('nothing is queued for the conversation any more', 'nothing_queued')
+      }
+      const combined = queue.length > 1 ? queue.slice(1).map((q) => q.displayText) : undefined
+      if (activeTurns.has(pid)) {
+        sendNowRequested.add(pid)
+        cancelling.add(rawId)
+        withdrawPermissionAsks(rawId, 'send_now')
+        await acp.cancel(rawId)
+        return combined?.length ? { sent: true, combined } : { sent: true }
+      }
+      // Edge case: active turn settled right before send_now arrived.
+      const entry = mergeQueuedEntries(queue.splice(0, queue.length))
+      queuedTurns.delete(pid)
+      sendNowRequested.delete(pid)
+      const cwd = sessionCwds.get(rawId) || home
+      const isAsst = entry.assistant || assistants.has(pid) || isAssistantDir(cwd)
+      await acp.ensureStarted()
+      await loadSession(rawId, cwd, mcpServersFor(pid, isAsst), extraDirsFor(rawId))
+      launchTurn(rawId, pid, entry, { applyOptions: true })
+      return combined?.length ? { sent: true, combined } : { sent: true }
     })
   }
 
@@ -1420,8 +1586,11 @@ export function createAgyRuntime(options = {}) {
 
   async function close(params) {
     const rawId = ownedId(params.session_id)
+    const pid = toPersonaId(rawId)
     return busyCall(async () => {
       archived.add(rawId)
+      queuedTurns.delete(pid)
+      sendNowRequested.delete(pid)
       clearExportPoll(rawId)
       unexportedTurns.delete(rawId)
       removePolicy(policyRoot, rawId)
@@ -1445,7 +1614,7 @@ export function createAgyRuntime(options = {}) {
         (params.prompts_after !== undefined && (!Number.isInteger(params.prompts_after) || params.prompts_after < 0))) {
       throw new RpcError('A rewind needs the message and its current position', 'bad_params')
     }
-    if (rewinding.has(pid) || activeTurns.has(pid) || permissionAsks.get(rawId)?.size || nativeWorking(readConversationStates().get(rawId))) {
+    if (rewinding.has(pid) || activeTurns.has(pid) || startingTurns.has(pid) || (queuedTurns.get(pid)?.length ?? 0) > 0 || permissionAsks.get(rawId)?.size || nativeWorking(readConversationStates().get(rawId))) {
       throw new RpcError('Wait for the current turn to finish before rewinding', 'rewind_busy')
     }
     if (archived.has(rawId)) throw new RpcError('The session is closed', 'rewind_unsupported')
@@ -1522,9 +1691,9 @@ export function createAgyRuntime(options = {}) {
     })
   }
 
-  /** No lease, replacement, owned ACP turn, probe, rewind or phone card is in flight. */
+  /** No lease, replacement, owned ACP turn, queued turn, probe, rewind or phone card is in flight. */
   function idle() {
-    return leases === 0 && !recycling && activeTurns.size === 0 && rewinding.size === 0 && checkTurns.size === 0 && !rt.busy()
+    return leases === 0 && !recycling && activeTurns.size === 0 && startingTurns.size === 0 && queuedTurns.size === 0 && rewinding.size === 0 && checkTurns.size === 0 && !rt.busy()
   }
 
   async function maybeExit() {
@@ -1575,6 +1744,9 @@ export function createAgyRuntime(options = {}) {
     exportPolls.clear()
     activeTurns.clear()
     promptTurns.clear()
+    startingTurns.clear()
+    queuedTurns.clear()
+    sendNowRequested.clear()
     unexportedTurns.clear()
     return acp.stop()
   }
