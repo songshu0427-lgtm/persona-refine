@@ -48,7 +48,7 @@ import { chatLines, freshWords, insideFold, openRecap, parseUserText, segments, 
 import { foldsBackgroundRounds } from "../../lib/background-fold";
 import type { Interaction, Item, Session, Subagent } from "../../lib/types";
 import { anchoredScroll, followsAgain, jumpLabel, leavesOnKey, leavesOnScrollbarDrag, leavesOnTouch, leavesOnWheel, followsAfterUnfold, UNFOLD_PAUSE, type ScrollAnchor } from "../../lib/disclosure";
-import { canAutoLoadEarlier, canPinEndInLayout, canTrimOlderAtBottom, CHAT_TRIM_KEEP, createScrollWriterState, decideToEndStrategy, isScrollbarTrackPress, SHORT_HOP_OFFSET_MAX_PX, writeScrollTop, type ScrollMode } from "../../lib/chat-scroll-fsm";
+import { canAutoLoadEarlier, canPinEndInLayout, canTrimOlderAtBottom, CHAT_TRIM_KEEP, CHAT_TRIM_MIN_TURNS, CHAT_TRIM_THRESHOLD, createScrollWriterState, decideToEndStrategy, isScrollbarTrackPress, SHORT_HOP_OFFSET_MAX_PX, writeScrollTop, type ScrollMode } from "../../lib/chat-scroll-fsm";
 import { Button, copyText, cx, Dialog, IconButton, Loading, Menu, toast, useMenu, useNow, type MenuItem } from "../../ui/atoms";
 import { StatusMark } from "../../ui/StatusMark";
 import { Icon } from "../../ui/icons";
@@ -931,7 +931,8 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
       const front = visibleHistoryFront(el, firstLiveSeq);
       if (front.live < saved.front.live || front.stretch < saved.front.stretch ||
         (front.stretch === saved.front.stretch && front.stretchSeq < saved.front.stretchSeq)) {
-        el.scrollTop = saved.top + (el.scrollHeight - saved.h);
+        writeScrollTop(el, saved.top + (el.scrollHeight - saved.h), scrollWriter.current);
+        lastTop.current = scrollWriter.current.lastTop;
         before.current = null;
         return;
       }
@@ -948,7 +949,8 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
     if (place && row) {
       before.current = null;
       kept.current.place = undefined;
-      el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - place.offset;
+      writeScrollTop(el, el.scrollTop + row.getBoundingClientRect().top - el.getBoundingClientRect().top - place.offset, scrollWriter.current);
+      lastTop.current = scrollWriter.current.lastTop;
       first.current = false;
       follow(false);
       land(row, place.offset);
@@ -1808,12 +1810,14 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
         hasPickedHit: picked,
         gliding: Boolean(gliding.current),
         nearBottom: gap <= 48,
+        scrollTop: sc.scrollTop,
+        clientHeight: sc.clientHeight,
       })) return;
-      tr.trimToTail?.(CHAT_TRIM_KEEP);
+      tr.trimToTail?.(CHAT_TRIM_KEEP, CHAT_TRIM_MIN_TURNS);
     }, 500);
   };
   useEffect(() => {
-    if (atEnd.current) scheduleTrimAtBottom.current();
+    if (atEnd.current && tr.items.length > CHAT_TRIM_THRESHOLD) scheduleTrimAtBottom.current();
   }, [tr.items.length]);
   const openSearch = useCallback(() => {
     const sc = scroller.current;

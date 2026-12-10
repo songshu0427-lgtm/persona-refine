@@ -251,6 +251,51 @@ describe("main conversation first-screen cache", () => {
     expect(calls).toHaveLength(0);
   });
 
+  it("trimToTail never slices inside a tool-heavy turn and cuts only on real user turn boundaries", async () => {
+    render();
+    // 1 real user prompt followed by 40 tool_use/tool_result pairs (tool_result also has role="user").
+    const heavyTurn: Item[] = [item("u1", 1, "Run long task", "user")];
+    for (let i = 0; i < 40; i++) {
+      const seq = 2 + i * 2;
+      heavyTurn.push({ id: `tu${i}`, seq, role: "assistant", kind: "tool_use", tool_use_id: `t${i}`, tool_name: "Bash" });
+      heavyTurn.push({ id: `tr${i}`, seq: seq + 1, role: "user", kind: "tool_result", tool_use_id: `t${i}`, text: "ok" });
+    }
+    await answer({ items: heavyTurn, history: "v1", has_more: true });
+    // Even with 81 items (> keepCount 20), only 1 user turn exists: must refuse to cut mid-turn.
+    let trimmed = false;
+    act(() => { trimmed = Boolean(shown.trimToTail?.(20, 2)); });
+    expect(trimmed).toBe(false);
+    expect(shown.items[0].id).toBe("u1");
+
+    // Prepend 3 older real turns (total 4 user turns) so trimToTail(20, 2) can safely cut on a real user turn boundary.
+    const older: Item[] = [
+      item("u0a", -9, "Old 1", "user"), item("a0a", -8, "Ans 1"),
+      item("u0b", -7, "Old 2", "user"), item("a0b", -6, "Ans 2"),
+      item("u0c", -5, "Old 3", "user"), item("a0c", -4, "Ans 3"),
+    ];
+    act(() => { void shown.loadEarlier(); });
+    await answer({ items: older, history: "v1", has_more: false });
+    expect(shown.items[0].id).toBe("u0a");
+
+    act(() => { trimmed = Boolean(shown.trimToTail?.(20, 2)); });
+    expect(trimmed).toBe(true);
+    // Cut lands strictly on a real user turn boundary preserving at least the last 2 turns (u0c and u1).
+    expect(shown.items[0].id).toBe("u0c");
+    expect(shown.items.some((it) => it.id === "u1")).toBe(true);
+    expect(shown.hasMore).toBe(true);
+  });
+
+  it("loadEarlier backs off instead of spinning when a page makes no backward progress", async () => {
+    render();
+    await answer({ items: [item("q2", 10, "Q2", "user")], history: "v1", has_more: true });
+    act(() => { void shown.loadEarlier(); });
+    expect(calls).toHaveLength(1);
+    await answer({ items: [], history: "v1", has_more: true });
+    // Immediate retry without waitForRetry is suppressed by backoff.
+    act(() => { void shown.loadEarlier(); });
+    expect(calls).toHaveLength(0);
+  });
+
   it("drops an older page that resolves after a rewrite push but before effect cleanup", async () => {
     render();
     await answer({ items: saved().items, history: "v1", has_more: true });

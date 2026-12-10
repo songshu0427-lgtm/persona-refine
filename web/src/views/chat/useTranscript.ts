@@ -70,8 +70,8 @@ export interface Transcript {
   earlierPage?: symbol;
   /** Returns the page's identity if older items were queued. Navigation may wait out a failed read's backoff. */
   loadEarlier: (options?: { waitForRetry: boolean }) => Promise<symbol | undefined>;
-  /** Collie-style tail trim: when back at bottom, drop excess loaded older history so DOM & memory stay bounded. */
-  trimToTail?: (keepCount: number) => boolean;
+  /** Collie-style tail trim: when back at bottom, drop excess loaded older history on real user-turn boundaries. */
+  trimToTail?: (keepCount: number, minTurns?: number) => boolean;
   expandFold: (fold: Item) => Promise<boolean | void>;
   /** The reply as it is written, before the transcript has it: the headless assistant's, or an agent's as Claude shows it
    *  (a Claude session Persona started; docs/integrations/claude-integration.md "Live replies"). "" for none. */
@@ -611,15 +611,26 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
           rewrite.current(p.history);
           return;
         }
+        const progressed = Boolean(p.items?.some((item) => item.seq < first.seq));
         apply(p.items ?? []);
-        updateHasMore(Boolean(p.has_more));
-        setError("");
-        earlierRetryAt.current = 0;
-        earlierWait.current = 0;
-        if (p.items?.some((item) => item.seq < first.seq)) {
+        if (progressed) {
+          updateHasMore(Boolean(p.has_more));
+          setError("");
+          earlierRetryAt.current = 0;
+          earlierWait.current = 0;
           read.page = Symbol();
           setEarlierPage(read.page);
           return read.page;
+        }
+        if (!p.has_more) {
+          updateHasMore(false);
+          setError("");
+          earlierRetryAt.current = 0;
+          earlierWait.current = 0;
+        } else {
+          // A page with no older items while still claiming has_more must back off instead of spinning in a 0ms loop.
+          earlierWait.current = Math.min(earlierWait.current ? earlierWait.current * 2 : EARLIER_RETRY_MS, EARLIER_RETRY_MAX_MS);
+          earlierRetryAt.current = Date.now() + earlierWait.current;
         }
       } catch (e) {
         if (!current()) return;
@@ -662,17 +673,36 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
     [mid, sid, apply],
   );
 
-  const trimToTail = useCallback((keepCount: number): boolean => {
+  const trimToTail = useCallback((keepCount: number, minTurns = 6): boolean => {
     if (earlierInFlight.current) return false;
     const cur = itemsRef.current;
     if (cur.length <= keepCount) return false;
-    let cut = cur.length - keepCount;
-    // Prefer cutting on a user message boundary so we never split a turn in half.
-    for (let i = cut; i >= Math.max(1, cut - 24); i--) {
-      if (cur[i]?.role === "user") { cut = i; break; }
+    const turnStarts: number[] = [];
+    for (let i = 0; i < cur.length; i++) {
+      const it = cur[i];
+      // Exclude tool_result items (which also carry role="user") so trimming never slices mid-turn.
+      if (it.role === "user" && (it.kind === "text" || it.kind === "image") && !it.tool_use_id) {
+        if (!turnStarts.length || cur[turnStarts[turnStarts.length - 1]].seq !== it.seq) {
+          turnStarts.push(i);
+        }
+      }
     }
-    if (cut <= 0) return false;
-    setItems((have) => (have.length > keepCount ? have.slice(Math.min(cut, have.length - keepCount)) : have));
+    if (turnStarts.length <= minTurns) return false;
+    const maxCut = turnStarts[turnStarts.length - minTurns];
+    const target = Math.min(cur.length - keepCount, maxCut);
+    let cut = -1;
+    for (let k = turnStarts.length - minTurns; k >= 0; k--) {
+      if (turnStarts[k] <= target && turnStarts[k] > 0) {
+        cut = turnStarts[k];
+        break;
+      }
+    }
+    if (cut <= 0 || cur[cut].seq <= cur[0].seq) return false;
+    const cutSeq = cur[cut].seq;
+    setItems((have) => {
+      const idx = have.findIndex((it) => it.seq >= cutSeq);
+      return idx > 0 ? have.slice(idx) : have;
+    });
     updateHasMore(true);
     return true;
   }, [updateHasMore]);

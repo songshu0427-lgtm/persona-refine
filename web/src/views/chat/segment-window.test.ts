@@ -39,13 +39,15 @@ describe("chat-scroll-fsm", () => {
     expect(isScrollbarTrackPress({ targetIsView: true, clientX: 992, rectLeft: 0, rectRight: 1000, clientWidth: 985, offsetWidth: 1000 })).toBe(true);
   });
 
-  it("only trims older history when settled at bottom in following mode", () => {
-    const base = { mode: "following" as const, itemCount: CHAT_TRIM_THRESHOLD + 5, loadingEarlier: false, loading: false, searchOpen: false, hasPickedHit: false, gliding: false, nearBottom: true };
+  it("only trims older history when settled at bottom in following mode with sufficient overflow", () => {
+    const base = { mode: "following" as const, itemCount: CHAT_TRIM_THRESHOLD + 5, loadingEarlier: false, loading: false, searchOpen: false, hasPickedHit: false, gliding: false, nearBottom: true, scrollTop: 1200, clientHeight: 800 };
     expect(canTrimOlderAtBottom(base)).toBe(true);
     expect(canTrimOlderAtBottom({ ...base, mode: "reading" })).toBe(false);
     expect(canTrimOlderAtBottom({ ...base, searchOpen: true })).toBe(false);
     expect(canTrimOlderAtBottom({ ...base, nearBottom: false })).toBe(false);
     expect(canTrimOlderAtBottom({ ...base, itemCount: CHAT_TRIM_THRESHOLD })).toBe(false);
+    expect(canTrimOlderAtBottom({ ...base, scrollTop: 200 })).toBe(false);
+    expect(canTrimOlderAtBottom({ ...base, scrollTop: 950, clientHeight: 1100 })).toBe(false);
   });
 });
 

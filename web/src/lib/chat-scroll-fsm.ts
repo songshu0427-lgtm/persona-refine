@@ -73,8 +73,10 @@ export const SHORT_HOP_GLIDE_MAX_MS = 220;
 export const SCROLLBAR_EDGE_HIT_PX = 24;
 
 /** Collie-inspired tail trim bounds: once back at bottom, keep memory & DOM bounded while preserving smooth upward reload. */
-export const CHAT_TRIM_THRESHOLD = 140;
-export const CHAT_TRIM_KEEP = 70;
+export const CHAT_TRIM_THRESHOLD = 320;
+export const CHAT_TRIM_KEEP = 160;
+export const CHAT_TRIM_MIN_TURNS = 6;
+export const CHAT_TRIM_MIN_OVERFLOW_PX = 900;
 
 export interface TrimAtBottomGuard {
   mode: ScrollMode;
@@ -85,11 +87,15 @@ export interface TrimAtBottomGuard {
   hasPickedHit: boolean;
   gliding: boolean;
   nearBottom: boolean;
+  /** Current scrollTop (px): trimming when little sits above the viewport would immediately re-trigger auto-load-earlier. */
+  scrollTop?: number;
+  clientHeight?: number;
 }
 
 export function canTrimOlderAtBottom(args: TrimAtBottomGuard): boolean {
   if (args.mode !== "following" || !args.nearBottom) return false;
   if (args.loadingEarlier || args.loading || args.searchOpen || args.hasPickedHit || args.gliding) return false;
+  if (args.scrollTop !== undefined && args.scrollTop < Math.max(CHAT_TRIM_MIN_OVERFLOW_PX, args.clientHeight ?? 0)) return false;
   return args.itemCount > CHAT_TRIM_THRESHOLD;
 }
 

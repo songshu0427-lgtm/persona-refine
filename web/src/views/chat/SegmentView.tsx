@@ -395,15 +395,29 @@ export const SegmentView = memo(function SegmentView({
   const liveRow = working && <WorkGroup g={{ kind: "group", id: `work-live-${seg.id}`, children: [], live: true, startedAt: Date.parse(turnStart ?? "") || undefined }} p={p} />;
   const imageStrip = images.length > 0 && <LazyTurnImages images={images} mid={mid} sid={sid} cwd={getSession(mid, sid)?.cwd} />;
   const box = useRef<HTMLElement>(null);
+  const pendingMountHeight = useRef<number | null>(null);
   useLayoutEffect(() => {
     const el = box.current;
-    if (!defer || !el) return;
-    if (segmentWindow) {
-      return segmentWindow.observe(seg.id, el, wasMounted.current, (next) => {
-        setNear(next);
-      });
-    }
-    if (mounted) return;
+    if (!defer || !el || !segmentWindow) return;
+    return segmentWindow.observe(seg.id, el, wasMounted.current, (next) => {
+      if (next && !wasMounted.current) {
+        pendingMountHeight.current = el.getBoundingClientRect().height;
+      } else if (!next) {
+        pendingMountHeight.current = null;
+      }
+      setNear(next);
+    });
+  }, [defer, seg.id, segmentWindow]);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!mounted || pendingMountHeight.current === null || !el) return;
+    const was = pendingMountHeight.current;
+    pendingMountHeight.current = null;
+    windowDrawn?.(el, was);
+  }, [mounted, windowDrawn]);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!defer || segmentWindow || mounted || !el) return;
     const nearView = new IntersectionObserver((entries) => {
       if (!entries[0]?.isIntersecting) return;
       const was = el.getBoundingClientRect().height;
@@ -413,7 +427,7 @@ export const SegmentView = memo(function SegmentView({
     }, { root: el.closest<HTMLElement>("[data-chat-scroll]"), rootMargin: "100% 0px" });
     nearView.observe(el);
     return () => nearView.disconnect();
-  }, [defer, mounted, seg.id, segmentWindow, windowDrawn]);
+  }, [defer, mounted, segmentWindow, windowDrawn]);
   useLayoutEffect(() => {
     const el = box.current;
     return offscreen && el ? offscreen(el) : undefined;
