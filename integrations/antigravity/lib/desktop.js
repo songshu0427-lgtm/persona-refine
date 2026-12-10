@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { constants, existsSync, readFileSync } from 'node:fs'
+import { constants, existsSync, readFileSync, watch } from 'node:fs'
 import { open, readdir } from 'node:fs/promises'
 import { request } from 'node:http'
 import { homedir } from 'node:os'
@@ -159,6 +159,20 @@ function deriveStatus(convState, trajStatus, steps) {
     : 'idle'
 }
 
+const parseIsoMs = v => {
+  if (typeof v !== 'string' || !v) return 0
+  const ms = Date.parse(v)
+  return Number.isFinite(ms) ? ms : 0
+}
+
+const latestIsoTime = (a, b) => (parseIsoMs(a) >= parseIsoMs(b) ? (a || '') : (b || ''))
+
+const isViewedOnDesktop = (viewTime, updatedAt) => {
+  const viewMs = parseIsoMs(viewTime)
+  const updMs = parseIsoMs(updatedAt)
+  return viewMs > 0 && updMs > 0 && viewMs >= updMs - 2000
+}
+
 const explicitInputCount = steps => steps.filter(s => s?.type === 'USER_INPUT' && (!s.source || s.source === 'USER_EXPLICIT')).length
 
 export function createDesktopRuntime({
@@ -180,6 +194,7 @@ export function createDesktopRuntime({
   interruptPollMs = 200,
   interruptTimeoutMs = 5000,
   usageWindowsEveryMs = 5 * 60_000,
+  annotationsDebounceMs = 800,
   refreshMs,
 } = {}) {
   const runtimeId = trim(runtimeOption) || 'antigravity-desktop'
@@ -210,6 +225,8 @@ export function createDesktopRuntime({
   let catalogLoaded = false
   let catalogFlight
   let workingPollTimer
+  let annotationsWatcher
+  let annotationsTimer
   let usageTimer
   let usageFlight
   let usageError = ''
@@ -446,6 +463,36 @@ export function createDesktopRuntime({
     workingPollTimer = undefined
   }
 
+  const stopAnnotationsWatch = () => {
+    clearTimeout(annotationsTimer)
+    annotationsTimer = undefined
+    if (!annotationsWatcher) return
+    try { annotationsWatcher.close() } catch {}
+    annotationsWatcher = undefined
+  }
+
+  const startAnnotationsWatch = () => {
+    if (stopped || annotationsWatcher || annotationsDebounceMs < 0) return
+    const annDir = join(dir, 'annotations')
+    if (!existsSync(annDir)) return
+    try {
+      annotationsWatcher = watch(annDir, (_event, filename) => {
+        if (stopped || workingPollTimer) return
+        if (filename && !String(filename).endsWith('.pbtxt')) return
+        clearTimeout(annotationsTimer)
+        annotationsTimer = setTimeout(() => {
+          annotationsTimer = undefined
+          if (!stopped && !workingPollTimer) rt.sessionsChanged(0)
+        }, annotationsDebounceMs)
+        annotationsTimer.unref?.()
+      })
+      annotationsWatcher.unref?.()
+      annotationsWatcher.on('error', () => stopAnnotationsWatch())
+    } catch {
+      annotationsWatcher = undefined
+    }
+  }
+
   async function refreshUsageWindows({ force = false } = {}) {
     if (stopped || !rt.nodeHas('usage_windows')) return
     if (!force && lastUsageAccount && Date.now() - lastUsageAt < 30_000) {
@@ -547,7 +594,12 @@ export function createDesktopRuntime({
         }
       }
       for (const key of Object.keys(trajs)) {
-        if (uuid.test(key) && !byId.has(key) && !excludedIds.has(key)) byId.set(key, null)
+        if (!uuid.test(key) || byId.has(key) || excludedIds.has(key)) continue
+        if (trajs[key]?.annotations?.archived === true) {
+          excludedIds.add(key)
+          continue
+        }
+        byId.set(key, null)
       }
       for (const [id, info] of recentlyCreated) {
         if (!byId.has(id) && !excludedIds.has(id)) {
@@ -584,7 +636,12 @@ export function createDesktopRuntime({
         const meta = sessionMeta.get(key) || {}
         const session_id = prefix + key
         const t = transcript(session_id, false)
-        const status = deriveStatus(conv?.state?.runState, traj?.status, t.steps)
+        const updated_at = conv?.state?.updateTime || traj?.lastModifiedTime || traj?.createdTime || conv?.metadata?.createTime || (meta.createdAt ? new Date(meta.createdAt).toISOString() : undefined)
+        const viewTime = latestIsoTime(conv?.annotations?.lastUserViewTime, traj?.annotations?.lastUserViewTime)
+        let status = deriveStatus(conv?.state?.runState, traj?.status, t.steps)
+        if (status === 'done' && isViewedOnDesktop(viewTime, updated_at)) {
+          status = 'idle'
+        }
         if (status === 'working') anyWorking = true
         const projectId = trim(conv?.metadata?.projectId) || trim(traj?.trajectoryMetadata?.projectId)
         const trajCwd = trajectoryCwd(traj)
@@ -594,8 +651,7 @@ export function createDesktopRuntime({
           if (projectId && !projectCwds.has(projectId)) setBounded(projectCwds, projectId, cwd, 500)
         }
         const title = trim(conv?.annotations?.title) || trim(meta.title) || trim(conv?.state?.summary) || trim(traj?.summary) || (cwd ? basename(cwd) : '') || displayName
-        const updated_at = conv?.state?.updateTime || traj?.lastModifiedTime || traj?.createdTime || conv?.metadata?.createTime || (meta.createdAt ? new Date(meta.createdAt).toISOString() : undefined)
-        bySession.set(session_id, { key, value: traj })
+        bySession.set(session_id, { key, value: traj, viewTime })
         rows.push({
           session_id,
           title,
@@ -615,10 +671,24 @@ export function createDesktopRuntime({
       }
       if (anyWorking) ensureWorkingPoll()
       else stopWorkingPoll()
+      startAnnotationsWatch()
 
       const kept = selectDesktopSessions({
         dir, prefix, label: displayName, allSummaries: trajs, listedConvIds, rows, recent: (list, opts) => rt.recent(list, opts), caches: subagentCaches,
       })
+      for (const row of kept) {
+        if (row.status !== 'done') continue
+        if (row.is_subagent) {
+          row.status = 'idle'
+          continue
+        }
+        if (row.parent_agent_id) {
+          const parentView = bySession.get(row.parent_agent_id)?.viewTime
+          if (isViewedOnDesktop(parentView, row.updated_at)) {
+            row.status = 'idle'
+          }
+        }
+      }
       await Promise.all(kept.map(async row => {
         const meta = bySession.get(row.session_id)
         const model = meta ? await currentModel(hub, meta.key, meta.value).catch(() => sessionMeta.get(meta.key)?.model || '') : ''
@@ -903,6 +973,7 @@ export function createDesktopRuntime({
       usageTimer = setInterval(() => { void refreshUsageWindows({ force: true }) }, usageWindowsEveryMs)
       usageTimer.unref?.()
     }
+    startAnnotationsWatch()
     return baseStart()
   }
 
@@ -910,6 +981,7 @@ export function createDesktopRuntime({
   rt.stop = () => {
     stopped = true
     stopWorkingPoll()
+    stopAnnotationsWatch()
     clearInterval(usageTimer)
     usageTimer = undefined
     for (const timer of watched.values()) clearInterval(timer)

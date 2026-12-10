@@ -588,3 +588,93 @@ func TestCodexQueueAppPath(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexAppStateReadReceiptsAndAppServerSync(t *testing.T) {
+	sqlite, err := exec.LookPath("sqlite3")
+	if err != nil {
+		t.Skip("sqlite3 not on PATH")
+	}
+	home := t.TempDir()
+	// Stale global state lists t-stale as unread and does not list t-new-unread.
+	legacyJSON := `{
+		"electron-thread-read-state-v1": {"version": 1, "unreadByIdentity": {"acct": {"local:h": ["t-stale"]}}},
+		"projectless-thread-ids": ["t-stale", "t-new-unread", "t-seen"]
+	}`
+	if err := os.WriteFile(filepath.Join(home, ".codex-global-state.json"), []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stateDB := filepath.Join(home, "state_5.sqlite")
+	runSQL := func(sql string) {
+		t.Helper()
+		if out, err := exec.Command(sqlite, stateDB, sql).CombinedOutput(); err != nil {
+			t.Fatalf("sqlite3: %v: %s", err, out)
+		}
+	}
+	runSQL(`
+		PRAGMA journal_mode=WAL;
+		CREATE TABLE thread_read_receipts (
+			thread_id TEXT PRIMARY KEY NOT NULL,
+			first_unread_turn TEXT,
+			revision TEXT NOT NULL,
+			last_published_turn TEXT
+		);
+		INSERT INTO thread_read_receipts(thread_id, first_unread_turn, revision, last_published_turn) VALUES
+			('t-stale', NULL, 'r1', 'turn-1'),
+			('t-seen', NULL, 'r2', 'turn-2'),
+			('t-new-unread', 'turn-3', 'r3', 'turn-3');
+	`)
+	writeDesktopRollout := func(thread string) string {
+		p := filepath.Join(home, thread+".jsonl")
+		body := `{"type":"session_meta","payload":{"originator":"Codex Desktop","source":"vscode"}}` + "\n" +
+			`{"type":"event_msg","payload":{"type":"task_started"}}` + "\n" +
+			`{"type":"event_msg","payload":{"type":"task_complete"}}` + "\n"
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	pStale := writeDesktopRollout("t-stale")
+	pSeen := writeDesktopRollout("t-seen")
+	pUnread := writeDesktopRollout("t-new-unread")
+
+	n := &Node{home: home}
+	decorate := func(thread, path string) proto.Session {
+		s := proto.Session{
+			SessionID:  thread,
+			SourceKind: "codex_app_server",
+			Status:     proto.StatusDone,
+			Cwd:        "/work/repo",
+			UpdatedAt:  time.Now(),
+		}
+		n.decorateCodexSession(&s, codexSource{home: home, thread: thread, path: path}, home, map[string]string{})
+		return s
+	}
+
+	if s := decorate("t-stale", pStale); s.Status != proto.StatusIdle {
+		t.Fatalf("t-stale status = %s, want idle (read receipt overrides stale global state)", s.Status)
+	}
+	if s := decorate("t-seen", pSeen); s.Status != proto.StatusIdle {
+		t.Fatalf("t-seen status = %s, want idle", s.Status)
+	}
+	if s := decorate("t-new-unread", pUnread); s.Status != proto.StatusDone {
+		t.Fatalf("t-new-unread status = %s, want done", s.Status)
+	}
+
+	// Viewing t-new-unread in Codex App clears first_unread_turn in WAL; cache refreshes immediately.
+	runSQL(`UPDATE thread_read_receipts SET first_unread_turn = NULL, revision = 'r4' WHERE thread_id = 't-new-unread';`)
+	if s := decorate("t-new-unread", pUnread); s.Status != proto.StatusIdle {
+		t.Fatalf("after viewing in Codex App, status = %s, want idle", s.Status)
+	}
+
+	// Without any Codex App state on disk (app == nil), app-server StatusDone is preserved.
+	emptyHome := t.TempDir()
+	pEmpty := filepath.Join(emptyHome, "t-empty.jsonl")
+	if err := os.WriteFile(pEmpty, []byte(`{"type":"session_meta","payload":{"originator":"Codex Desktop","source":"vscode"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sEmpty := proto.Session{SessionID: "t-empty", SourceKind: "codex_app_server", Status: proto.StatusDone, Cwd: "/work/repo"}
+	(&Node{home: emptyHome}).decorateCodexSession(&sEmpty, codexSource{home: emptyHome, thread: "t-empty", path: pEmpty}, emptyHome, map[string]string{})
+	if sEmpty.Status != proto.StatusDone {
+		t.Fatalf("app==nil status = %s, want done", sEmpty.Status)
+	}
+}

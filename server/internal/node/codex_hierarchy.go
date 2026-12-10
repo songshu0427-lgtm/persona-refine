@@ -118,6 +118,9 @@ func (n *Node) decorateCodexSessionIn(s *proto.Session, src codexSource, legacy 
 	s.AgentName, s.AgentSurface = "Codex App", transcript.SurfaceDesktop
 	app := pass.appState(src.home)
 	s.SpaceKind = "codex_app"
+	if s.Status == proto.StatusDone && (s.IsSubagent || (app != nil && !app.unread[src.thread])) {
+		s.Status = proto.StatusIdle
+	}
 	cwd := s.Cwd
 	if pid, _ := app.project(src.thread, cwd); pid != "" {
 		project := app.projects[pid]

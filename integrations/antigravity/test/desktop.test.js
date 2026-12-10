@@ -501,3 +501,111 @@ test('desktop resolves cwd via sibling projectId and preserves cached cwd when t
   assert.equal(second.get('desktop-agy-' + activeId)?.cwd, '/Users/tester/business-meta')
   assert.equal(second.get('desktop-agy-' + olderId)?.cwd, '/Users/tester/business-meta')
 })
+
+test('desktop syncs read state from lastUserViewTime, excludes archived trajectories, and reacts to annotation edits', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'desktop-agy-read-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const annDir = join(dir, 'annotations')
+  mkdirSync(annDir, { recursive: true })
+
+  const viewedId = '11111111-1111-4111-8111-111111111111'
+  const unreadId = '22222222-2222-4222-8222-222222222222'
+  const archivedId = '33333333-3333-4333-8333-333333333333'
+  const sideId = '44444444-4444-4444-8444-444444444444'
+
+  const writeDoneTranscript = id => {
+    const folder = join(dir, 'brain', id, '.system_generated', 'logs')
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, 'transcript.jsonl'),
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'hi' }) + '\n' +
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', content: 'all done' }) + '\n')
+  }
+  for (const id of [viewedId, unreadId, archivedId, sideId]) writeDoneTranscript(id)
+
+  const now = Date.now()
+  const modIso = new Date(now - 60_000).toISOString()
+  const oldViewIso = new Date(now - 120_000).toISOString()
+  const freshViewIso = new Date(now - 10_000).toISOString()
+  let unreadViewTime = oldViewIso
+
+  const node = await startFakeNode(t)
+  const runtime = createDesktopRuntime({
+    dir,
+    socketPath: node.path,
+    usageWindowsEveryMs: 0,
+    workingPollMs: 0,
+    annotationsDebounceMs: 40,
+    discover: async () => ({ httpPort: 55556, csrfToken: 'tok' }),
+    call: async (_, method) => {
+      if (method === 'GetAllCascadeTrajectories') {
+        return {
+          trajectorySummaries: {
+            [viewedId]: {
+              summary: 'Viewed Chat',
+              status: 'CASCADE_RUN_STATUS_IDLE',
+              lastModifiedTime: modIso,
+              annotations: {
+                title: 'Viewed Chat',
+                lastUserViewTime: freshViewIso,
+                sideQuestionCascadeIds: [sideId],
+                sideQuestionTitles: { [sideId]: 'Side Q' },
+              },
+            },
+            [unreadId]: {
+              summary: 'Unread Chat',
+              status: 'CASCADE_RUN_STATUS_IDLE',
+              lastModifiedTime: modIso,
+              annotations: { title: 'Unread Chat', lastUserViewTime: unreadViewTime },
+            },
+            [archivedId]: {
+              summary: 'Archived Chat',
+              status: 'CASCADE_RUN_STATUS_IDLE',
+              lastModifiedTime: modIso,
+              annotations: { title: 'Archived Chat', archived: true, lastUserViewTime: freshViewIso },
+            },
+            [sideId]: {
+              trajectoryType: 'CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION',
+              status: 'CASCADE_RUN_STATUS_IDLE',
+              lastModifiedTime: modIso,
+            },
+          },
+        }
+      }
+      if (method === 'GetCascadeModelConfigData') return {}
+      return {}
+    },
+    conversationCall: async (_, method) => {
+      if (method === 'ListConversations') {
+        return {
+          conversations: [
+            { id: viewedId, annotations: { title: 'Viewed Chat' }, state: { runState: 'RUN_STATE_IDLE', updateTime: modIso } },
+            { id: unreadId, annotations: { title: 'Unread Chat' }, state: { runState: 'RUN_STATE_IDLE', updateTime: modIso } },
+          ],
+        }
+      }
+      return {}
+    },
+  })
+  t.after(() => runtime.stop())
+  await runtime.start()
+  await node.ready
+
+  const until = async fn => {
+    for (let i = 0; i < 120 && !fn(); i++) await delay(25)
+    assert.ok(fn())
+  }
+  await until(() => node.last('runtime.sessions'))
+  const first = new Map(node.last('runtime.sessions').sessions.map(s => [s.session_id, s]))
+  assert.equal(first.get('desktop-agy-' + viewedId)?.status, 'idle')
+  assert.equal(first.get('desktop-agy-' + sideId)?.status, 'idle')
+  assert.equal(first.get('desktop-agy-' + unreadId)?.status, 'done')
+  assert.equal(first.has('desktop-agy-' + archivedId), false)
+
+  // Viewing the unread chat on Mac updates its annotation pbtxt and advances lastUserViewTime.
+  unreadViewTime = new Date(now).toISOString()
+  writeFileSync(join(annDir, `${unreadId}.pbtxt`), `title:"Unread Chat"\nlast_user_view_time:{seconds:${Math.floor(now / 1000)}}\n`)
+  await until(() => {
+    const rows = node.last('runtime.sessions')?.sessions || []
+    return rows.find(s => s.session_id === 'desktop-agy-' + unreadId)?.status === 'idle'
+  })
+})

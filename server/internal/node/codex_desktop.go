@@ -239,8 +239,9 @@ const codexDesktopRecent = 72 * time.Hour
 // .codex-global-state.json) about its sidebar: the unread threads, its projects and which thread belongs to which.
 // Read again when any backing file (including SQLite WAL) changes.
 type codexAppState struct {
-	unread      map[string]bool
-	projectless map[string]bool
+	unread          map[string]bool
+	hasReadReceipts bool
+	projectless     map[string]bool
 	assigned    map[string]string // thread → project id
 	projects    map[string]codexAppProject
 	sidebar     []string // the threads of both lists that are valid ids, sorted: what codexAppThreads looks up
@@ -286,8 +287,9 @@ func loadCodexAppState(home string) *codexAppState {
 		return nil
 	}
 	stateStamp := jsonStamp + sqliteStamp + fileStamp(sqlitePath+"-wal")
+	db := codexAppDBPath(home)
 	dbStamp := ""
-	if db := codexAppDBPath(home); db != "" {
+	if db != "" {
 		dbStamp = fileStamp(db) + fileStamp(db+"-wal")
 	}
 	var cached *codexAppState
@@ -327,6 +329,18 @@ func loadCodexAppState(home string) *codexAppState {
 			for _, id := range ids {
 				s.unread[id] = true
 			}
+		}
+	}
+	// Newer Codex App builds persist live per-thread read receipts in state_<n>.sqlite's thread_read_receipts
+	// table instead of updating electron-thread-read-state-v1; prefer it whenever present.
+	if db != "" {
+		if dbUnread, ok, err := readCodexAppReadReceipts(db); ok {
+			s.unread = dbUnread
+			s.hasReadReceipts = true
+		} else if err != nil && cached != nil && cached.hasReadReceipts {
+			s.unread = cached.unread
+			s.hasReadReceipts = true
+			sqliteErr = true
 		}
 	}
 	for _, id := range raw.Projectless {

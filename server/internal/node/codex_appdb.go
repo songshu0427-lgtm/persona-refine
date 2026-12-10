@@ -262,6 +262,34 @@ func readCodexAppProjects(home string) map[string]codexAppProject {
 	return out
 }
 
+// readCodexAppReadReceipts reads the Codex App's per-thread read receipts from state_<n>.sqlite's thread_read_receipts
+// table (first_unread_turn IS NOT NULL => unread in the App). Returns ok=false, err=nil when the database lacks that
+// table so callers fall back to legacy electron-thread-read-state-v1.
+func readCodexAppReadReceipts(db string) (unread map[string]bool, ok bool, err error) {
+	if db == "" {
+		return nil, false, nil
+	}
+	var rows []struct {
+		ThreadID        string `json:"threadId"`
+		FirstUnreadTurn string `json:"firstUnreadTurn"`
+	}
+	err = querySQLite(context.Background(), db,
+		`SELECT thread_id AS threadId, COALESCE(first_unread_turn, '') AS firstUnreadTurn FROM thread_read_receipts`, &rows)
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok && strings.Contains(string(ee.Stderr), "no such table") {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	out := map[string]bool{}
+	for _, r := range rows {
+		if strings.TrimSpace(r.FirstUnreadTurn) != "" {
+			out[r.ThreadID] = true
+		}
+	}
+	return out, true, nil
+}
+
 // querySQLite runs q against a SQLite database with the system sqlite3 and decodes the json rows into into
 // (read-only, as readCodexThreads; a WAL database nobody has open is read as it is on disk, codexDBTarget): the Codex
 // App's state database, opencode's (usage_opencode.go).
