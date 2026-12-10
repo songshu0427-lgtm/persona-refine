@@ -537,9 +537,6 @@ func (s *Service) planWithSuggestion(ctx context.Context, p *TaskPlan, l i18n.La
 			continue
 		}
 		if sg := s.ruleFor(ctx, ruleSuggestionID(ruleKindPlanStart, trustKey(t)), l); sg != nil {
-			if s.inHealth(ctx, p.Conversation) {
-				return p
-			}
 			cp := *p
 			cp.Suggestion = sg
 			return &cp

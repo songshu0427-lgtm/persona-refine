@@ -18,7 +18,6 @@ vi.mock("../lib/store", async (original) => ({
 vi.mock("./settings/ShortcutSettings", () => ({ ShortcutSettings: () => <div data-page="shortcuts" /> }));
 vi.mock("./settings/NotificationSettings", () => ({ NotificationSettings: () => <div data-page="notifications" /> }));
 vi.mock("./settings/ModelConfiguration", () => ({ ModelConfiguration: () => <div data-page="model-config" /> }));
-vi.mock("./settings/KnowledgeSelection", () => ({ KnowledgeSelection: () => <div data-page="knowledge-selection" /> }));
 vi.mock("./settings/TranslationSettings", () => ({ TranslationSettings: () => <div data-page="translation" /> }));
 vi.mock("./settings/AssistantSettings", () => ({ AssistantSettings: () => <div data-page="persona" /> }));
 vi.mock("./settings/SidebarPages", () => ({ SidebarPagesGroup: () => <div data-page="sidebar-pages" /> }));
@@ -179,11 +178,13 @@ describe("the current assistant's pages", () => {
     expect(asked("/api/v1/agents/triage")).toEqual([null, "m-1", null]);
   });
 
-  it("ask the current assistant for its mail accounts on Connectors, and leave other pages' requests alone", async () => {
+  it("ask the current assistant for its chat connector on Connectors, and leave other pages' requests alone", async () => {
+    viewport.lark = true;
     setRoster(ROSTER);
     await switchTo("m-1");
     await mount("/settings?tab=connectors");
-    expect(asked("/api/v1/mail/accounts")).toEqual(["m-1"]);
+    expect(asked("/api/v1/lark/status")).toEqual(["m-1"]);
+    expect(asked("/api/v1/lark/accounts")).toEqual(["m-1"]);
     // a page outside the group: nothing pinned
     await act(async () => root.render(null));
     calls = [];
@@ -191,18 +192,7 @@ describe("the current assistant's pages", () => {
     expect(calls.every((c) => c.manager === null)).toBe(true);
   });
 
-  it("ask the current assistant for every route of the chat connector, message display included", async () => {
-    viewport.lark = true;
-    setRoster(ROSTER);
-    await switchTo("m-1");
-    await mount("/settings?tab=connectors");
-    expect(asked("/api/v1/lark/status")).toEqual(["m-1"]);
-    expect(asked("/api/v1/lark/accounts")).toEqual(["m-1"]);
-    expect(asked("/api/v1/lark/message-display").length).toBeGreaterThan(0);
-    expect(asked("/api/v1/lark/message-display").every((m) => m === "m-1")).toBe(true);
-  });
-
-  it("show the chat connector's group as not set up, with no display switches, for an assistant without it", async () => {
+  it("show the chat connector's group as not set up for an assistant without it", async () => {
     viewport.lark = true;
     larkAbsent.on = true;
     try {
@@ -212,7 +202,6 @@ describe("the current assistant's pages", () => {
       const group = host.querySelector('[data-anchor="lark"], #settings-lark') ?? host;
       expect(group.textContent).toContain(t("settings-connectors.not_configured"));
       expect(host.textContent).not.toContain(t("settings-connectors.lark_status_failed", { error: "" }).slice(0, 4));
-      expect(host.textContent).not.toContain(t("settings-larkdisplay.title"));
     } finally {
       larkAbsent.on = false;
     }

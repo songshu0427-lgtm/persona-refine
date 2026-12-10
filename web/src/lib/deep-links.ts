@@ -14,26 +14,19 @@ export type DeepPage =
   | { page: "conversation"; id: string; machine?: string; manager?: string; at?: string }
   | { page: "session"; machine: string; session: string; at?: string; view?: "chat" | "term" }
   | { page: "agents" }
-  | { page: "inbox" }
-  | { page: "inbox-item"; id: string; manager?: string }
   | { page: "todos"; view?: "calendar"; mode?: string; date?: string }
   | { page: "todo"; id: string }
-  | { page: "knowledge"; kind?: string }
-  | { page: "knowledge-entry"; kind: string; id: string }
   | { page: "machines" }
   | { page: "machine"; id: string; range?: string }
   | { page: "settings"; tab?: string; item?: string; manager?: string }
   | { page: "extension"; extension: string; ui: string; state?: string };
 
-/** The knowledge base's kinds (lib/kb.ts KB_KINDS; a test keeps the two the same). */
-export const DEEP_KB_KINDS = ["projects", "topics", "chats", "people", "docs", "meetings", "events", "recordings"];
-
 /** Settings tabs and the query key that names an item of the ones that have one (views/settings/nav.ts; a test keeps
  *  the two the same). */
 export const DEEP_SETTINGS_TABS: Record<string, string | null> = {
   general: null, persona: null, prompts: null, notifications: null, models: "purpose", agents: null, channels: "channel",
-  connectors: "connector", sources: null, extensions: "extension", shortcuts: null, devices: null, hub: null,
-  managers: null, knowledge: null, avatar: null,
+  connectors: "connector", extensions: "extension", shortcuts: null, devices: null, hub: null,
+  managers: null, avatar: null, labs: null,
 };
 
 /** Sent records: an item of the connectors tab (views/settings/nav.ts SENT_SUB). */
@@ -80,9 +73,6 @@ export function pageOfPath(path: string, search = ""): DeepPage | null {
     case "agents":
     case "a":
       return p.length === 1 ? { page: "agents" } : null;
-    case "inbox":
-      if (p.length === 1) return { page: "inbox" };
-      return p.length === 2 ? clean({ page: "inbox-item", id: p[1]!, manager: v("manager") }) : null;
     case "todos": {
       if (p.length === 2) return { page: "todo", id: p[1]! };
       if (p.length !== 1) return null;
@@ -90,11 +80,6 @@ export function pageOfPath(path: string, search = ""): DeepPage | null {
       if (id) return { page: "todo", id };
       return clean({ page: "todos", view: view === "calendar" ? ("calendar" as const) : undefined, mode: v("mode"), date: v("date") });
     }
-    case "kb":
-      if (p.length === 1) return { page: "knowledge" };
-      if (!DEEP_KB_KINDS.includes(p[1]!)) return null;
-      if (p.length === 2) return { page: "knowledge", kind: p[1]! };
-      return p.length === 3 ? { page: "knowledge-entry", kind: p[1]!, id: p[2]! } : null;
     case "machines":
       if (p.length === 1) return { page: "machines" };
       return p.length === 2 ? clean({ page: "machine", id: p[1]!, range: v("range") }) : null;
@@ -152,9 +137,6 @@ export function appPage(u: URL): { page: DeepPage; hub?: string } | null {
     case "task":
       if (parts.length === 1) page = { page: "todo", id: parts[0]! };
       break;
-    case "kb":
-      if (parts.length >= 2 && DEEP_KB_KINDS.includes(parts[0]!)) page = { page: "knowledge-entry", kind: parts[0]!, id: parts.slice(1).join("/") };
-      break;
     case "settings":
       if (parts.length === 1 && parts[0] === "sent") page = { page: "settings", tab: "connectors", item: SENT };
       else if (parts.length === 2 && parts[0] === "extensions") page = { page: "settings", tab: "extensions", item: parts[1]! };
@@ -195,18 +177,11 @@ export function pagePath(p: DeepPage): string {
       return withQuery(`/s/${enc(p.machine)}/${enc(p.session)}`, [["view", p.view], ["at", p.at]]);
     case "agents":
       return "/agents";
-    case "inbox":
-      return "/inbox";
-    case "inbox-item":
-      return withQuery(`/inbox/${enc(p.id)}`, [["manager", p.manager]]);
-    case "todos":
+    case "todos": {
       return withQuery("/todos", [["view", p.view], ["mode", p.mode], ["date", p.date]]);
+    }
     case "todo":
       return `/todos/${enc(p.id)}`;
-    case "knowledge":
-      return p.kind ? `/kb/${enc(p.kind)}` : "/kb";
-    case "knowledge-entry":
-      return `/kb/${enc(p.kind)}/${enc(p.id)}`;
     case "machines":
       return "/machines";
     case "machine":

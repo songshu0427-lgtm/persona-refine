@@ -201,11 +201,11 @@ export interface ConnectorChoice {
 export function connectorName(id: string): string {
   switch (id) {
     case "mail":
-      return t("lib-inbox.kind_mail");
+      return t("settings-sent.kind_mail");
     case "github":
       return "GitHub";
     case LARK:
-      return t("lib-inbox.lark");
+      return t("settings-sent.lark");
     default:
       return id;
   }

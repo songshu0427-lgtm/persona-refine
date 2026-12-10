@@ -29,16 +29,8 @@ export type Route =
   | { name: "persona"; sid?: string; mid?: string; manager?: string; at?: string }
   // "All chats"; `origin` filters it (lib/conversation-origins.ts): the sidebar's "Automatic" rows open it so
   | { name: "history"; origin?: string }
-  // the health space (docs/assistant/health.md): `/health` opens its latest conversation (#4329), `/health/new` its new
-  // conversation page (with its past ones), `/health/<id>` one of them
-  | { name: "health"; sid?: string; fresh?: boolean }
   | { name: "profile" }
-  // `manager`: whose item it is when that is another manager than the default (`?manager=`, docs/assistant/managers.md
-  // "Clients"): two managers may list the same id
-  | { name: "inbox"; id?: string; manager?: string }
-  | { name: "messages"; id?: string }
   | { name: "routines" }
-  | { name: "kb"; kind?: string; id?: string }
   | { name: "machines" }
   | { name: "machine"; mid: string }
   // one space of a machine by its name (lib/space-page.ts): its agents, the todos it hangs on, what can be done to it
@@ -58,8 +50,6 @@ export type Route =
   // view=calendar: the to-dos' calendar (#2029), its mode and the day it shows ("YYYY-MM-DD"), with the open to-do beside it
   | { name: "todos"; id?: string; view?: "calendar"; mode?: "day" | "week" | "month"; date?: string }
   | { name: "extension"; extension: string; ui: string }
-  // the source subscription pages (#2041), their first state in ?state=
-  | { name: "subscriptions" }
   // an address that is no page of the app (mistyped, or left from an older version): said so, with the way to Overview,
   // instead of Overview drawn under the wrong address (web usability audit item 42); `path` is the address as it came
   | { name: "not-found"; path: string };
@@ -96,15 +86,8 @@ export function parse(path: string, search = ""): Route {
   if (p[0] === "requests" && p[1]) return { name: "request", id: p[1] };
   if (p[0] === "overview") return { name: "home" };
   if (p[0] === "history") return p[1] ? { name: "history", origin: p[1] } : { name: "history" };
-  if (p[0] === "health") return p[1] === "new" && !p[2] ? { name: "health", fresh: true } : { name: "health", sid: p[1] || undefined };
   if (p[0] === "assistant") return { name: "profile" };
-  if (p[0] === "inbox") {
-    const manager = p[1] ? new URLSearchParams(search).get("manager") : null;
-    return manager ? { name: "inbox", id: p[1], manager } : { name: "inbox", id: p[1] };
-  }
-  if (p[0] === "messages") return { name: "messages", id: p[1] };
   if (p[0] === "routines") return { name: "routines" };
-  if (p[0] === "kb") return { name: "kb", kind: p[1], id: p[2] };
   if (p[0] === "space" && p[1] && p[2]) return { name: "space", mid: p[1], space: p[2] };
   if (p[0] === "machines") return p[1] ? { name: "machine", mid: p[1] } : { name: "machines" };
   if (p[0] === "terminal") {
@@ -116,7 +99,6 @@ export function parse(path: string, search = ""): Route {
   if (p[0] === "agents") return p[1] === "archived" ? { name: "agent-archives" } : { name: "agent-list" };
   if (p[0] === "compare" && p[1] && !p[2]) return { name: "compare", id: p[1] };
   if (p[0] === "settings") return { name: "settings" };
-  if (p[0] === "subscriptions") return { name: "subscriptions" };
   // /plugin/<id>/<ui>: the same page under its name before #1845 (bookmarks)
   if ((p[0] === "extension" || p[0] === "plugin") && p[1] && p[2]) return { name: "extension", extension: p[1], ui: p[2] };
   if (p[0] === "todos") {
@@ -176,18 +158,10 @@ export function routePath(r: Route): string {
       return "/persona/new";
     case "history":
       return r.origin ? `/history/${encodeURIComponent(r.origin)}` : "/history";
-    case "health":
-      return r.sid ? `/health/${encodeURIComponent(r.sid)}` : r.fresh ? "/health/new" : "/health";
     case "profile":
       return "/assistant";
-    case "inbox":
-      return r.id ? `/inbox/${encodeURIComponent(r.id)}${r.manager ? `?manager=${encodeURIComponent(r.manager)}` : ""}` : "/inbox";
-    case "messages":
-      return r.id ? `/messages/${encodeURIComponent(r.id)}` : "/messages";
     case "routines":
       return "/routines";
-    case "kb":
-      return ["/kb", r.kind, r.kind && r.id].filter(Boolean).map((x, i) => (i ? encodeURIComponent(x as string) : x)).join("/");
     case "machines":
       return "/machines";
     case "machine":
@@ -223,8 +197,6 @@ export function routePath(r: Route): string {
     }
     case "extension":
       return `/extension/${encodeURIComponent(r.extension)}/${encodeURIComponent(r.ui)}`;
-    case "subscriptions":
-      return "/subscriptions";
     case "not-found":
       return r.path;
     default:

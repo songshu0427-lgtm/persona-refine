@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/uistream"
 	"github.com/nwverse/persona/server/internal/extwire"
@@ -34,19 +35,11 @@ import (
 // Run starts the extensions, connectors and bots and runs their loops until ctx ends; then it stops the programs.
 func (h *Manager) Run(ctx context.Context) error {
 	h.ctx = ctx
-	if ms, ok := h.store.(mailStore); ok && NewMail != nil {
-		var err error
-		if h.mail, err = NewMail(h.cfg.dir, h.secretKeyPath(), ms, h.cfg.Google, h.cfg.Microsoft); err != nil {
-			h.logf("mail disabled: %v", err)
-			h.mail = nil
-		}
-	}
 	h.initAgents()
-	h.startConnectorGate(ctx) // the connectors' registry, with the gate's rules: connector_gate and the user's own
+	h.connectors = connector.NewRegistry(h.cfg.ConnectorGate)
 	h.migrateWeChatState(ctx) // into the channels' state before the assistant and the WeChat program read it
 	h.startBots(ctx)
 	go h.agentsLoop(ctx)
-	go h.inboxLoop(ctx)
 	go h.noLockLoop(ctx)
 	go h.extensionLeaseLoop(ctx)
 	h.extensions = newExtensions(h.cfg.dir, h.cfg.extensionConfigs(h.logf), h.logf)
@@ -54,16 +47,13 @@ func (h *Manager) Run(ctx context.Context) error {
 	h.startTokenRecord(ctx) // before any extension starts with a token (extension_scopes.go)
 	h.startConnectors(ctx)  // the extensions' connectors join here (attachExtensions)
 	h.startExtensions(ctx)
-	h.startSubscriptions(ctx) // after the connectors it pulls from
 	go h.extensionUpgradeLoop(ctx)
 	go h.extensionMetricsLoop(ctx)
 	go h.pageLoop(ctx)
-	go h.sentLedgerLoop(ctx)
 	h.apiMux = http.NewServeMux()
 	h.registerRoutes(h.apiMux)
 	close(h.started)
 	h.sendReport()
-	go h.inboxManagerConnected() // the assistant is here: its inbox gets a full round now, as when it connected to the hub
 	<-ctx.Done()
 	h.pageDropExtension("")
 	h.stopExtensions()
@@ -118,9 +108,7 @@ func (h *Manager) registerRoutes(api *http.ServeMux) {
 	h.agentRoutes(api)
 	h.connectorRoutes(api)
 	h.extensionRoutes(api)
-	h.messagingRoutes(api)
 	h.adminExtensionRoutes(api) // with the old /api/v1/admin/plugins paths
-	h.subscriptionRoutes(api)
 	api.HandleFunc("POST /api/v1/error-reports", h.postErrorReports)
 	// The assistant's WebSocket routes, relayed like the extensions' (a relay stream), are the assistant's to answer.
 	for _, pattern := range assistantwire.SocketRoutes {
@@ -157,13 +145,6 @@ func (h *Manager) registerRoutes(api *http.ServeMux) {
 	api.HandleFunc("GET /api/v1/iphone", h.getIPhoneList)
 	api.HandleFunc("PUT /api/v1/iphone/consent", h.putIPhoneConsent)
 	api.HandleFunc("POST /api/v1/iphone/try", h.postIPhoneTry)
-	if h.mail != nil {
-		api.Handle("/api/v1/mail/", h.mail.Handler())
-	} else {
-		api.HandleFunc("/api/v1/mail/", func(w http.ResponseWriter, r *http.Request) {
-			writeErr(w, http.StatusNotFound, errors.New("mail is not set up"))
-		})
-	}
 }
 
 // assistantSocket hands one of assistantwire.SocketRoutes to the assistant in this process (Options.AssistantSocket).
@@ -411,12 +392,6 @@ func (h *Manager) Request(ctx context.Context, method string, params json.RawMes
 		}
 		out, err := h.hubCall(ctx, c.Method, c.Params)
 		return out, true, err
-	case extwire.MethodSourceExport, extwire.MethodSourceImport, extwire.MethodSourceRelease:
-		if !h.ready(ctx) {
-			return nil, true, errAssistantOffline
-		}
-		out, err := h.sourceCall(method, params)
-		return out, true, err
 	}
 	return nil, false, nil
 }
@@ -547,12 +522,6 @@ func (h *Manager) AppCall(ctx context.Context, p assistantwire.AppCall) (json.Ra
 		return nil, true, errAssistantOffline
 	}
 	ctx = withActor(ctx, actorAssistant) // what changes here is the assistant's doing (the audit's actor)
-	if p.AppID == assistantwire.AppInbox {
-		return h.inboxAppCall(ctx, p)
-	}
-	if out, ok, err := h.kbSourcesCall(ctx, p); ok { // the knowledge base's sources (kb_sources.go)
-		return out, true, err
-	}
 	if out, ok, err := h.modelsAppCall(ctx, p); ok { // the extensions' providers, voice models, quota (models_link.go)
 		return out, true, err
 	}
@@ -689,7 +658,6 @@ func (h *Manager) AgentTools(ctx context.Context, assistant bool) (agents, assis
 		assistantOnly = append(assistantOnly, h.computerTools()...)
 		assistantOnly = append(assistantOnly, h.browserTools()...)
 		assistantOnly = append(assistantOnly, h.iphoneTools()...)
-		assistantOnly = append(assistantOnly, h.subscriptionTools()...)
 		assistantOnly = append(assistantOnly, h.connectors.ToolsFor(ctx, false)...)
 	}
 	return agents, assistantOnly
@@ -710,8 +678,6 @@ func (h *Manager) CallTool(ctx context.Context, machine, session, name string, a
 		return h.callBrowserTool(ctx, session, name, args), true
 	case assistant && isIPhoneTool(name):
 		return h.callIPhoneTool(ctx, session, name, args), true
-	case assistant && isSubscriptionTool(name):
-		return h.callSubscriptionTool(ctx, asker{machine, session}, name, args), true
 	}
 	return proto.ToolResult{}, false
 }
@@ -731,9 +697,6 @@ func (h *Manager) ToolAccess(name string) (known, readOnly bool) {
 	switch {
 	case isComputerTool(name), isBrowserTool(name), isIPhoneTool(name):
 		return true, false
-	case isSubscriptionTool(name):
-		return true, name == "subscription_list" || name == "subscription_get" ||
-			name == "subscription_sources" || name == "subscription_dry_run"
 	}
 	return false, false
 }

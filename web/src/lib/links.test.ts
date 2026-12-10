@@ -5,7 +5,7 @@ vi.mock("./router", async (importOriginal) => {
   const router = await importOriginal<typeof import("./router")>();
   return { parse: router.parse, routePath: router.routePath, navigate: vi.fn(), routeAt: () => null };
 });
-vi.mock("./api", () => ({ api: vi.fn(), enc: encodeURIComponent, getToken: () => "tok", ApiError: class extends Error {} }));
+vi.mock("./api", () => ({ api: vi.fn(), enc: encodeURIComponent, getToken: () => "tok", ApiError: class extends Error {}, onCredentialChange: () => () => {} }));
 
 import { api } from "./api";
 import { parseUserText } from "./turns";
@@ -99,7 +99,7 @@ describe("where a link opens", () => {
 
   it("opens app links to every page of the route table (docs/protocol/deep-links.md, #9930)", () => {
     // an Agent's as persona://session links always did; the table's other forms are read when opened (lib/deep-links.ts)
-    for (const app of ["persona://open/inbox/i-1", "persona://session/m/s?at=m1", "persona://task/t-1", "persona://kb/docs/a", "persona://settings/extensions/gh", "persona://extension/w/today"]) {
+    for (const app of ["persona://session/m/s?at=m1", "persona://task/t-1", "persona://settings/extensions/gh", "persona://extension/w/today"]) {
       expect(linkRoute(app), app).toEqual({ kind: "app", url: app });
       expect(opensInApp(app), app).toBe(true);
     }
@@ -123,8 +123,8 @@ describe("where a link opens", () => {
     expect(linkRoute(`${hub}/admin`, false, hub).kind).toBe("web");
     expect(linkRoute(`${hub}/share/abc`, false, hub).kind).toBe("web");
     expect(linkRoute(`https://user:pw@hub.example.com/s/m1/abc-1`, false, hub).kind).toBe("web");
-    // the app's other pages (the Inbox, settings, knowledge…) open in place (docs/protocol/deep-links.md, #9930)
-    for (const path of ["/todos", "/inbox", "/inbox/assistant%3A9f?manager=m2", "/settings?tab=extensions&extension=gh", "/overview", "/persona", "/persona/new", "/kb/spells/x"]) {
+    // the app's other pages (settings, todos, overview…) open in place (docs/protocol/deep-links.md, #9930)
+    for (const path of ["/todos", "/settings?tab=extensions&extension=gh", "/overview", "/persona", "/persona/new"]) {
       expect(linkRoute(`${hub}${path}`, false, hub), path).toEqual({ kind: "page", path });
     }
     // one message of an agent's conversation

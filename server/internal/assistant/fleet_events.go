@@ -3,7 +3,6 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"errors"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -96,7 +95,6 @@ func (s *Service) NodeEvent(machine, event string, params json.RawMessage) bool 
 					s.fleet.mu.Unlock()
 				}
 				s.noteStop(machine, sid, p)
-				s.meetingTurnPrompt(machine, sid, p) // the user's own prompt to an Agent ends its meeting turn (meeting_turns.go)
 			}
 		}
 		// the hub shows it to the apps (hook_event)
@@ -162,12 +160,8 @@ func (s *Service) NodeRequest(ctx context.Context, machine, method string, param
 	case "assistant.lark":
 		out, err := s.assistantLark(ctx, machine)
 		return out, true, err
-	case proto.MethodLarkSent: // a write the gate proxy forwarded and the API took (node/gateproxy.go)
-		if s.ext == nil {
-			return nil, true, errors.New("lark.sent: no extensions, there is no ledger")
-		}
-		out, err := s.ext.RecordNodeSent(ctx, machine, params)
-		return out, true, err
+	case proto.MethodLarkSent:
+		return map[string]any{}, true, nil
 	case proto.MethodMailAttachment: // mail_save_attachment's bytes for the node that saves them (fleet_tools.go)
 		var p proto.MailAttachmentRequest
 		if err := json.Unmarshal(params, &p); err != nil {
@@ -217,12 +211,6 @@ func (s *Service) NodeRequest(ctx context.Context, machine, method string, param
 		defer s.endMCPWait(ctx)
 		if res, refused := s.guestRefuses(ctx, machine, p.SessionID, p.Name, p.Guest); refused {
 			return res, true, nil
-		}
-		if rec, room, err := s.roomOf(ctx, machine, p.SessionID); err == nil && room {
-			if s.isWorkMachine(machine) {
-				return proto.TextResult("unknown tool "+p.Name, true), true, nil
-			}
-			return s.roomToolCall(ctx, rec, p.Name, p.Args), true, nil // bound to its own recording
 		}
 		return s.mcpCallWithOrigin(ctx, machine, p.SessionID, p.Name, p.Args, p.Assistant, p.Origin), true, nil
 	}

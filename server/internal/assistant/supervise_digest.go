@@ -330,8 +330,7 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 	queued := s.queuedDigestSignals(to)
 	msg := relayMsg{From: superviseTool, FromTitle: "督办", Tool: superviseTool, At: now.UTC()}
 	if len(queued) > 0 && !slices.ContainsFunc(kept, func(g superviseSignal) bool {
-		return g.Kind == sigPRConflict || g.Kind == sigDraftPR || g.Kind == sigDecisionReply ||
-			g.Kind == sigInbox && g.Inbox != nil && g.Inbox.ToAgent == "unhandled"
+		return g.Kind == sigPRConflict || g.Kind == sigDraftPR || g.Kind == sigDecisionReply
 	}) {
 		// The last message may still wait in the queue: this one takes its place with both.
 		all := mergeSignals(queued, kept)
@@ -417,8 +416,7 @@ func (b *superviseBook) setQueuedLocked(to string, list []superviseSignal) {
 // out), and the digest is tried again in the urgent gap, or later when the gap after prev has not passed yet.
 func (s *Service) queueDigest(to string, msg relayMsg, kept []superviseSignal, at, prev time.Time) bool {
 	if slices.ContainsFunc(kept, func(g superviseSignal) bool {
-		return g.Kind == sigPRConflict || g.Kind == sigDraftPR || g.Kind == sigDecisionReply ||
-			g.Kind == sigInbox && g.Inbox != nil && g.Inbox.ToAgent == "unhandled"
+		return g.Kind == sigPRConflict || g.Kind == sigDraftPR || g.Kind == sigDecisionReply
 	}) {
 		// Rendered relays cannot recheck PR facts, a source acknowledgment or a decision round. Keep these signals pending, so the next
 		// dispatch revalidates them; deliverDigest releases the unaccepted dedup reservation.
@@ -450,8 +448,6 @@ func (s *Service) queueDigest(to string, msg relayMsg, kept []superviseSignal, a
 			b.pending[id] = g
 		} else if g.Kind == sigReport && cur.Key != g.Key {
 			b.pending[id] = joinReports(g, cur) // both reports are told, this one first
-		} else if g.Kind == sigInbox && cur.Key != g.Key {
-			b.pending[id] = joinInbox(g, cur) // the newer item, with the messages of both
 		}
 	}
 	s.retryDigestLocked(retry)
@@ -465,9 +461,6 @@ func mergeSignals(a, b []superviseSignal) []superviseSignal {
 		if i := slices.IndexFunc(out, func(x superviseSignal) bool { return x.id() == g.id() }); i >= 0 {
 			if g.Kind == sigReport && out[i].Key != g.Key {
 				g = joinReports(out[i], g)
-			}
-			if g.Kind == sigInbox && out[i].Key != g.Key {
-				g = joinInbox(out[i], g)
 			}
 			out[i] = g
 		} else {
@@ -589,13 +582,6 @@ func (s *Service) digestEntry(ctx context.Context, g superviseSignal, web string
 			"recheck@"+a.AskedAt.UTC().Format(time.RFC3339Nano) != g.Key {
 			return prompts.SuperviseEntry{}, false // answered, or asked again, meanwhile
 		}
-	case sigInbox:
-		if g.Inbox == nil || !s.inboxSignalHolds(t) || !s.inboxSignalsOn(ctx) {
-			return prompts.SuperviseEntry{}, false // waits for the owner's decision, or the switch went off, meanwhile
-		}
-		if g.Inbox.ToAgent == "unhandled" && !s.taskInboxUnhandled(ctx, g.Key) {
-			return prompts.SuperviseEntry{}, false // the source event was answered while its notice waited
-		}
 	}
 	var asks []prompts.SuperviseAsk
 	if g.Kind == sigAsk {
@@ -674,10 +660,6 @@ func (s *Service) digestEntry(ctx context.Context, g superviseSignal, web string
 	if g.Kind == sigFailed {
 		s.remedyEntry(ctx, t, &e) // its kept tab, and the turn that hears of it (start_remedy.go)
 	}
-	if g.Kind == sigInbox {
-		in := *g.Inbox
-		e.Inbox = &in
-	}
 	b := &s.supervise
 	b.mu.Lock()
 	e.Ask = cmp.Or(g.Ask, b.asks[t.ID])
@@ -687,14 +669,6 @@ func (s *Service) digestEntry(ctx context.Context, g superviseSignal, web string
 	}
 	if g.Kind == sigAllStopped {
 		return e, true // Detail covers every participant; no arbitrary last agent in the fingerprint
-	}
-	if g.Kind == sigInbox && g.Inbox.ToAgent == "unhandled" {
-		// This failure belongs to the delivered turn, not a successor's current reply.
-		e.AgentID, e.Session, e.Machine = g.Session, short(g.Session), g.Machine
-		if m, ok := s.device(ctx, g.Machine); ok {
-			e.Machine = m.Name
-		}
-		return e, true
 	}
 	// Where its agent is and what it said last: the whole last answer when it stopped, a line while it works.
 	agents := s.taskAgents(ctx, t)
@@ -762,7 +736,7 @@ func spillDigestText(s string, maxRunes int) string {
 
 // sortEntries puts what waits on a decision first.
 func sortEntries(list []prompts.SuperviseEntry) []prompts.SuperviseEntry {
-	rank := map[string]int{sigNeedsYou: 0, sigAsk: 0, sigEscalated: 0, sigDecide: 0, sigOwnerCannot: 0, sigUndecidable: 1, sigRecheck: 1, sigParkedDue: 2, sigParkDecided: 2, sigIdle: 2, sigUnjudged: 2, sigAllStopped: 2, sigFailed: 3, sigStarted: 3, sigInterrupted: 4, sigOrphaned: 4, sigReview: 5, sigStalled: 6, sigNoProgress: 6, sigLeaderStuck: 6, sigOverdue: 6, sigInbox: 6, sigReport: 7}
+	rank := map[string]int{sigNeedsYou: 0, sigAsk: 0, sigEscalated: 0, sigDecide: 0, sigOwnerCannot: 0, sigUndecidable: 1, sigRecheck: 1, sigParkedDue: 2, sigParkDecided: 2, sigIdle: 2, sigUnjudged: 2, sigAllStopped: 2, sigFailed: 3, sigStarted: 3, sigInterrupted: 4, sigOrphaned: 4, sigReview: 5, sigStalled: 6, sigNoProgress: 6, sigLeaderStuck: 6, sigOverdue: 6, sigReport: 7}
 	at := func(e prompts.SuperviseEntry) int {
 		switch {
 		case e.Kind != sigReport:

@@ -2,7 +2,7 @@
 // where it runs and what it last said as a context card, then the ask.
 import { t } from "../i18n";
 import { baseName, stateOf } from "./format";
-import { contextXml } from "./kb";
+import { contextXml } from "./context-body";
 import type { Session } from "./types";
 
 export function agentHandoffText(s: Session, machineName?: string): string {

@@ -128,7 +128,6 @@ export const Composer = memo(function Composer({
   draftKey,
   placeholder,
   machineId,
-  uploadDest,
   working,
   needsYou,
   disabled,
@@ -155,8 +154,6 @@ export const Composer = memo(function Composer({
   draftKey: string;
   placeholder: string;
   machineId?: string;
-  /** Where a file sent to machineId lands: "health" keeps it in the health space's reports/ (docs/assistant/health.md "Checkup reports"). */
-  uploadDest?: "health";
   working?: boolean;
   /** Waits on a question, plan or approval card: no suggestion pill then (iOS status.isActive). */
   needsYou?: boolean;
@@ -691,7 +688,7 @@ export const Composer = memo(function Composer({
     if (refused) refuseImages();
     // other files go to the session's machine as tiles above the input, never words in it (lib/composer-files.ts, #8361)
     if (others.length) {
-      const r = addComposerFiles(draftKey, machineId!, others, uploadDest);
+      const r = addComposerFiles(draftKey, machineId!, others);
       if (r.tooMany) toast(t("chat-composer.too_many_files", { max: MAX_FILES }), "error");
       if (r.tooBig.length) toast(t("chat-composer.file_too_large"), "error");
     }

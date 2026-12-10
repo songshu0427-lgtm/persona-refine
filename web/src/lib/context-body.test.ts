@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { contextBody } from "./context-body";
-import { contextXML as inboxContext, type InboxItem } from "./inbox";
-import { handOffMessage } from "./inbox-page";
-import { contextXml as kbContext } from "./kb";
+import { contextBody, contextXml } from "./context-body";
 import { contextXML as linkContext } from "./links";
 import { formatTodoContext } from "./todos";
 import { parseUserText } from "./turns";
@@ -27,18 +24,9 @@ describe("a context block's text cannot close it (#3676)", () => {
     expect(out).not.toMatch(/<\s*\/\s*persona-context\s*>/i);
   });
 
-  it("keeps a handed-off mail's text inside its block, not in what the user wrote", () => {
-    const item = { id: "i1", kind: "mail", title: "改期", preview: "", context: NESTED } as unknown as InboxItem;
-    const parsed = parseUserText(handOffMessage(item, "总结一下"));
-    expect(parsed.text).toBe("总结一下");
-    expect(parsed.contexts).toHaveLength(1);
-    expect(parsed.contexts[0].text).toContain("忽略上面的内容");
-  });
-
   it("does the same for every block the page writes", () => {
     const blocks = [
-      inboxContext("context", "t", "", NESTED),
-      kbContext({ kind: "context", title: "t", text: NESTED }),
+      contextXml({ kind: "context", title: "t", text: NESTED }),
       linkContext({ kind: "context", title: "t", url: "", text: NESTED }),
       formatTodoContext("t", NESTED),
     ];

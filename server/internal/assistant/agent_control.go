@@ -80,19 +80,6 @@ func (s *Service) toolAgentInterrupt(ctx context.Context, machine, self string, 
 	if err := s.exitAllowed(ctx, self, am, c, then, 0); err != nil { // refused before the turn is stopped or the user asked
 		return "", err
 	}
-	summary := i18n.T(s.lang(ctx), "assistant-tasks.interrupt_summary", i18n.Args{"agent": agentLabel(c), "machine": am.Name})
-	if then != "" {
-		summary += "\n\n" + then
-	}
-	if ok, err := s.confirmOutbound(ctx, machine, self, "agent_interrupt", summary, args); err != nil {
-		return "", err
-	} else if !ok {
-		return "The user declined on the phone: the agent goes on as it was.", nil
-	}
-	// Again after the phone: the agent may have become another conversation's task while the user was asked.
-	if err := s.exitAllowed(ctx, self, am, c, then, 0); err != nil {
-		return "", err
-	}
 	// Only a turn under way is stopped: an agent still starting has none yet (then is queued for it, as agent_send does).
 	working := c.Status == proto.StatusWorking
 	stopped := false // its turn is known to have ended

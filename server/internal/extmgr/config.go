@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 
 	"github.com/nwverse/persona/server/internal/connector"
-	"github.com/nwverse/persona/server/internal/connector/github"
-	"github.com/nwverse/persona/server/internal/connector/imessage"
 	"github.com/nwverse/persona/server/internal/extension/denohost"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lark"
@@ -28,12 +26,12 @@ type Config struct {
 	// (internal/connector/gate.go).
 	LarkGate      []proto.LarkRule `json:"lark_gate,omitempty"`
 	ConnectorGate []connector.Rule `json:"connector_gate,omitempty"`
-	GitHub        *github.Config   `json:"github,omitempty"`
-	IMessage      *imessage.Config `json:"imessage,omitempty"`
-	// Google and Microsoft: mail's sign-ins (docs/extensions/mail.md).
+	GitHub        json.RawMessage  `json:"github,omitempty"`
+	IMessage      json.RawMessage  `json:"imessage,omitempty"`
+	// Google and Microsoft: kept for config compatibility.
 	Google                  GoogleConfig      `json:"google"`
 	Microsoft               MicrosoftConfig   `json:"microsoft,omitempty"`
-	Inbox                   InboxConfig       `json:"inbox"`
+	Inbox                   json.RawMessage   `json:"inbox,omitempty"`
 	Bots                    BotsConfig        `json:"bots,omitempty"`
 	Extensions              []ExtensionConfig `json:"extensions,omitempty"`
 	LegacyExtensions        []ExtensionConfig `json:"plugins,omitempty"`

@@ -196,8 +196,6 @@
   "priority_normal": "普通",
   "priority_low": "低",
   "priority_label": "优先级",
-  "project_label": "项目",
-  "project_none": "不归类",
   "due_label": "截止",
   "due_time": "截止时间",
   "remind_label": "提醒",

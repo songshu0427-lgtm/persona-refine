@@ -16,7 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
-	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
 )
@@ -345,7 +344,7 @@ func recordingDaysOf(v Settings) int {
 	if d := v.RecordingDays; d != nil && *d >= minRecordingDays && *d <= maxRecordingDays {
 		return *d
 	}
-	return kb.DefaultRecordingDays
+	return 14
 }
 
 // Bounds of minutes_days.
@@ -354,7 +353,7 @@ const (
 	maxMinutesDays = 3650
 )
 
-// minutesDaysSetting is minutes_days as saved, 0 when unset or out of bounds (kb.MinutesDaysFor: the default).
+// minutesDaysSetting is minutes_days as saved, 0 when unset or out of bounds.
 func minutesDaysSetting(v Settings) int {
 	if d := v.MinutesDays; d != nil && *d >= minMinutesDays && *d <= maxMinutesDays {
 		return *d
@@ -365,11 +364,15 @@ func minutesDaysSetting(v Settings) int {
 // minutesDays is the effective minutes_days: 0 means forever (the default); otherwise never fewer than recording_days.
 func (s *Service) minutesDays(ctx context.Context) int {
 	v := s.settings(ctx)
-	return kb.MinutesDaysFor(minutesDaysSetting(v), recordingDaysOf(v))
+	d := minutesDaysSetting(v)
+	if d == 0 {
+		return 0
+	}
+	return max(d, recordingDaysOf(v))
 }
 
 // meetingRoles are the values of meeting_attendance_default, off (the default) first.
-var meetingRoles = []string{kb.AttendanceOff, kb.AttendanceListener, kb.AttendanceParticipant}
+var meetingRoles = []string{"off", "listener", "participant"}
 
 // meetingAttendanceDefault is the role a meeting recording pre-selects (meeting_attendance_default, off by default).
 func (s *Service) meetingAttendanceDefault(ctx context.Context) string {
@@ -381,7 +384,7 @@ func meetingAttendanceOf(v Settings) string {
 	if r := v.MeetingAttendanceDefault; r != nil && slices.Contains(meetingRoles, *r) {
 		return *r
 	}
-	return kb.AttendanceOff
+	return "off"
 }
 
 // settingsLastGood is savedSettings, except that a transient read failure serves the settings read last when there
@@ -410,7 +413,7 @@ func (s *Service) recordingDaysNow() int {
 	defer cancel()
 	v, ok := s.settingsLastGood(ctx)
 	if !ok || v.RecordingDays == nil || *v.RecordingDays < minRecordingDays || *v.RecordingDays > maxRecordingDays {
-		return kb.DefaultRecordingDays
+		return 14
 	}
 	return *v.RecordingDays
 }
@@ -505,7 +508,6 @@ func keptSessions(v Settings, tasks []TaskView, links []TodoLink) []SessionRef {
 
 // settingsChanged: the hub learns them (the snapshot's profile) and the next message reads the time in the new zone.
 func (s *Service) settingsChanged(ctx context.Context) {
-	s.transcriptionSettingsChanged(ctx) // only another contribution chosen drops the readiness answer
 	s.ProfileChanged(ctx)
 	s.publish(ctx)
 }
@@ -605,11 +607,9 @@ func (s *Service) view(ctx context.Context, withArchived bool, space ...string) 
 	v.Launcher = s.launcherNow(ctx)
 	effectiveRules, _ := workspacenaming.Effective(v.WorkspaceRules, workspacenaming.Rules{})
 	out := assistantView{WorkspaceNamingVersion: workspacenaming.Version, EffectiveWorkspaceRules: effectiveRules, Settings: v, Manager: s.managerIdentity(), PermissionDefaults: s.permissionDefaults(), Conversations: []proto.Session{}, NotesEffective: s.notes(ctx), MainTasksQuiet: quietOn(v.MainTasksQuiet),
-		StartRequestedTasks: quietOn(v.StartRequestedTasks), RecordingDays: recordingDaysOf(v), MinutesDays: kb.MinutesDaysFor(minutesDaysSetting(v), recordingDaysOf(v)),
+		StartRequestedTasks: quietOn(v.StartRequestedTasks), RecordingDays: recordingDaysOf(v), MinutesDays: minutesDaysSetting(v),
 		IdleAutoCompact: s.idleAutoCompact(ctx), IdleAutoCompactMinutes: s.idleAutoCompactMinutes(ctx), IdleAutoCompactTokens: s.idleAutoCompactTokens(ctx),
 		MeetingAttendanceDefault: meetingAttendanceOf(v), KBTopics: quietOn(v.KBTopics),
-		MeetingTranscriptionDefault: meetingTranscriptionDefaultOf(v), MeetingGlossary: meetingGlossaryOf(v),
-		MeetingTranscriptionExtension: meetingTranscriptionExtensionOf(v), MeetingTranscriptionReady: s.transcriptionReadyNow(),
 		TaskWorkspacePreference: s.taskWorkspacePreference(ctx),
 		ReadonlyMode:            readonlyModeOf(v),
 		MainBackgroundFolded:    quietOn(v.MainBackgroundFolded),

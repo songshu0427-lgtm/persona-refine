@@ -5,13 +5,9 @@ go 1.27.1
 require (
 	github.com/bytemare/opaque v0.18.0
 	github.com/coder/websocket v1.8.15
-	github.com/klauspost/compress v1.19.1
 	github.com/creack/pty v1.1.24
-	github.com/emersion/go-imap/v2 v2.0.0-beta.8
-	github.com/emersion/go-message v0.18.2
-	github.com/emersion/go-sasl v0.0.0-20241020182733-b788ff22d5a6
-	github.com/emersion/go-smtp v0.25.0
 	github.com/jackc/pgx/v5 v5.7.5
+	github.com/klauspost/compress v1.19.1
 	github.com/lnquy/cron v1.1.1
 	github.com/mdp/qrterminal/v3 v3.2.1
 	github.com/nwverse/persona/sdk/go v0.0.0

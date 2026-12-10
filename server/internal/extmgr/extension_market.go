@@ -366,19 +366,6 @@ func (h *Manager) marketClient() *http.Client {
 		t.Proxy = func(*http.Request) (*url.URL, error) { return nil, upstreamErr }
 	case upstream != nil:
 		t.Proxy = http.ProxyURL(upstream)
-	default:
-		var gh *url.URL
-		if h.cfg != nil && h.cfg.GitHub != nil {
-			gh, _ = netproxy.Parse(h.cfg.GitHub.Proxy) // a malformed one: as the environment says (the connector says it is wrong)
-		}
-		if gh != nil {
-			t.Proxy = func(r *http.Request) (*url.URL, error) {
-				if githubHost(r.URL.Hostname()) {
-					return gh, nil
-				}
-				return envProxy(r)
-			}
-		}
 	}
 	ms.client = &http.Client{Transport: t}
 	return ms.client

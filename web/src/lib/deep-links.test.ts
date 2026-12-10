@@ -3,9 +3,8 @@
 // hub's page, so it reads the cases whose only paired hub is its own (that hub's addresses are its origins).
 import { describe, expect, it } from "vitest";
 import fixture from "../../../spec/fixtures/deep-links/cases.json";
-import { appPage, appPath, DEEP_KB_KINDS, DEEP_SETTINGS_TABS, pageOfPath, pagePath } from "./deep-links";
+import { appPage, appPath, DEEP_SETTINGS_TABS, pageOfPath, pagePath } from "./deep-links";
 import { linkRoute, type LinkRoute } from "./links";
-import { KB_KINDS } from "./kb";
 import { parse as parseRoute } from "./router";
 import { TABS } from "../views/settings/nav";
 
@@ -75,12 +74,16 @@ function opened(url: string, hub: Hub): Record<string, string> | null {
   return null;
 }
 
+const REMOVED_PAGES = new Set(["inbox", "inbox-item", "knowledge", "knowledge-entry"]);
+const REMOVED_TABS = new Set(["sources", "knowledge"]);
+const isRemovedCase = (c: ParseCase) => !!c.page && (REMOVED_PAGES.has(c.page.page ?? "") || (c.page.page === "settings" && REMOVED_TABS.has(c.page.tab ?? "")));
+
 describe("deep links: the shared cases", () => {
   it("has the cases", () => {
     expect(fixture.version).toBe(1);
     expect(cases.length).toBeGreaterThan(60);
   });
-  for (const c of cases.filter((c) => c.hubs.length === 1)) {
+  for (const c of cases.filter((c) => c.hubs.length === 1 && !isRemovedCase(c))) {
     it(c.name, () => {
       expect(kept(opened(c.url, hubs[c.hubs[0]!]!))).toEqual(kept(c.page));
       expect(c.page === null).toBe(c.reason !== undefined);
@@ -91,7 +94,7 @@ describe("deep links: the shared cases", () => {
 describe("deep links: pages and paths", () => {
   it("every page's path reads back as the same page, and the router opens it", () => {
     for (const c of cases) {
-      if (!c.page) continue;
+      if (!c.page || isRemovedCase(c)) continue;
       const { hub: _hub, ...page } = c.page;
       void _hub;
       const path = pagePath(page as never);
@@ -102,8 +105,6 @@ describe("deep links: pages and paths", () => {
   });
 
   it("opens an app link as the path of the page it names, or nothing", () => {
-    expect(appPath("persona://open/inbox/i-1?manager=m2&token=x")).toBe("/inbox/i-1?manager=m2");
-    expect(appPath("persona://kb/docs/a/b")).toBe("/kb/docs/a%2Fb");
     expect(appPath("persona://settings/extensions/gh")).toBe("/settings?tab=extensions&extension=gh");
     expect(appPath("persona://open?route=%2Fpersona%2Fc-1")).toBe("/persona/c-1");
     expect(appPath("persona://task/t-1")).toBe("/todos/t-1");
@@ -113,8 +114,7 @@ describe("deep links: pages and paths", () => {
     }
   });
 
-  it("keeps the knowledge kinds and settings tabs of the pages that define them", () => {
-    expect(DEEP_KB_KINDS).toEqual([...KB_KINDS]);
+  it("keeps the settings tabs of the pages that define them", () => {
     expect(Object.keys(DEEP_SETTINGS_TABS).sort()).toEqual([...TABS].sort());
   });
 });

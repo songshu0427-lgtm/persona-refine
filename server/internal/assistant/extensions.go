@@ -86,13 +86,6 @@ type ExtensionTools interface {
 	AssistantLark(ctx context.Context) (proto.AssistantLark, error)
 	// AnswerComputerElicit answers the node's computer.elicit (LCU runtime confirmations on the phone/web cards).
 	AnswerComputerElicit(ctx context.Context, machine string, params json.RawMessage) (map[string]any, error)
-	// RecordNodeSent keeps a write the node's gate proxy forwarded in the sent-as-user ledger (the node's lark.sent);
-	// machine is the connection's, never a field of params.
-	RecordNodeSent(ctx context.Context, machine string, params json.RawMessage) (any, error)
-	// MailAttachment is one mail attachment's bytes for the node that saves it (mail_save_attachment, the node's
-	// mail.attachment), only while the mail connector offers the tool to that caller; the caller's machine and
-	// conversation are checked first (fleet_tools.go mailAttachment).
-	MailAttachment(ctx context.Context, req proto.MailAttachmentRequest) (proto.MailAttachment, error)
 }
 
 // ownerHeard is told when the owner speaks in one of the assistant's conversations, a message or an answer to its
@@ -116,13 +109,11 @@ func (s *Service) SetExtensions(e ExtensionTools) {
 	if r, ok := e.(launcherSecrets); ok {
 		s.refs = r
 	}
-	s.trans, _ = e.(transcribers)
 	s.repoExt, _ = e.(repository.Extensions)
 	s.repoStarted = nil
 	if started, ok := e.(interface{ Started() <-chan struct{} }); ok && s.repoExt != nil {
 		s.repoStarted = started.Started()
 	}
-	s.transcriptionReadinessReset()
 }
 
 // AskCard is askHub for the extensions in this process: a card of theirs (a mail send, Cua's apps, persona_settings),

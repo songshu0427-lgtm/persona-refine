@@ -33,7 +33,6 @@ func (s *Service) mcpTools(ctx context.Context, assistant bool) []proto.Tool {
 	}
 	tools := append(s.phoneTools(ctx), agents...)
 	if !assistant {
-		tools = append(tools, s.knowledgeFolderTools(ctx)...)
 		tools = append(tools, s.AgentTools()...)       // report_to_supervisor, todo_decisions, todo_decision_add, todo_bind_thread (agentToolNames)
 		tools = append(tools, s.dispatchTools(ctx)...) // dispatch_start, dispatch_read, when agents.dispatch is on (dispatch.go)
 	}
@@ -123,12 +122,6 @@ func (s *Service) sessionMCPToolsChecked(ctx context.Context, machine, session s
 	if err != nil {
 		return nil, err
 	}
-	if _, room, err := s.roomOf(ctx, machine, session); guest && err == nil && room {
-		if s.isWorkMachine(machine) {
-			return []proto.Tool{}, nil
-		}
-		return guestTools(meetingRoomTools(), allowed), nil
-	}
 	if !guest {
 		if guestHint {
 			return []proto.Tool{}, nil
@@ -153,8 +146,7 @@ func (s *Service) sessionMCPToolsChecked(ctx context.Context, machine, session s
 	if s.isWorkMachine(machine) {
 		return []proto.Tool{}, nil
 	}
-	tools := guestTools(s.mcpTools(ctx, assistant), allowed)
-	return slices.DeleteFunc(tools, func(t proto.Tool) bool { return isKnowledgeFolderTool(t.Name) }), nil
+	return guestTools(s.mcpTools(ctx, assistant), allowed), nil
 }
 
 // guestRefuses refuses a guest conversation's call of a tool it was not given (and any call of one the hub cannot
@@ -167,7 +159,7 @@ func (s *Service) guestRefuses(ctx context.Context, machine, session, name strin
 		return proto.TextResult("tool unavailable for the moment: "+name, true), true
 	case !guest && guestHint:
 		return proto.TextResult("unknown tool "+name, true), true
-	case guest && (isKnowledgeFolderTool(name) || !slices.Contains(allowed, name)):
+	case guest && !slices.Contains(allowed, name):
 		return proto.TextResult("unknown tool "+name, true), true
 	}
 	return proto.ToolResult{}, false
@@ -182,9 +174,6 @@ func (s *Service) mcpCall(ctx context.Context, machine, session, name string, ar
 // mcpCallWithOrigin also takes the node's attested conversation origin. It is needed before assistant.send returns:
 // the manager's origin book is written from the returned session afterwards.
 func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name string, args json.RawMessage, assistant bool, origin string) proto.ToolResult {
-	if res, refused := s.meetingRefuses(ctx, machine, session, name, assistant); refused {
-		return res // a meeting's batch started this turn: only reading tools (meeting_turns.go)
-	}
 	if s.isWorkMachine(machine) {
 		if isAgentTool(name) {
 			return s.agentTool(ctx, machine, session, name, args)
@@ -193,12 +182,6 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	}
 	if assistant && !s.assistantCaller(ctx, machine, session) {
 		return proto.TextResult(i18n.T(s.lang(ctx), "assistant-privacy.assistant_denied"), true)
-	}
-	if res, refused := s.inboxModelRefusal(ctx, machine, session, origin, name); refused {
-		return res
-	}
-	if isKnowledgeFolderTool(name) && !assistant {
-		return s.Tool(ctx, ToolCall{Name: name, Arguments: args, MachineID: machine, SessionID: session})
 	}
 	if s.ext != nil { // the connectors', Cua's, ego's: ctx is the node's call (its caller going away withdraws a card)
 		if res, ok := s.ext.CallTool(ctx, machine, session, name, args, assistant); ok {
@@ -231,22 +214,6 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	case name == runtimeCLITool:
 		return proto.TextResult("unknown tool "+name, true)
 	case strings.HasPrefix(name, "phone_"):
-		if name == "phone_notify" && s.justMeNow(machine, session) {
-			// A Just me turn (meeting_justme.go): a phone on the table shows its notifications to the room. As
-			// notify_user's: nothing goes out, the text stays in the conversation, which the meeting page shows.
-			return proto.TextResult(justMeNotice(s.lang(ctx)), false)
-		}
-		if name == "phone_notify" && s.inHealth(ctx, session) {
-			var a map[string]any
-			if err := json.Unmarshal(args, &a); err != nil {
-				return proto.TextResult(err.Error(), true)
-			}
-			if a != nil {
-				// Local phone notifications follow the same privacy rule as notify_user.
-				a["title"], a["body"] = healthNotice(s.lang(ctx))
-				args, _ = json.Marshal(a)
-			}
-		}
 		var res proto.ToolResult
 		params := map[string]any{"name": name, "args": args}
 		mcpWaitParams(ctx, params)
@@ -306,31 +273,8 @@ func phoneCreateResultWithSource(tool string, res proto.ToolResult) proto.ToolRe
 // machine (node/mailattachment.go), for a caller that could call the tool through mcp.call: not a work machine, an
 // assistant conversation only when it is one, a guest only when it was given the tool; then the extensions decide
 // whether the mail connector offers it to that caller (extmgr MailAttachment).
-func (s *Service) mailAttachment(ctx context.Context, machine string, req proto.MailAttachmentRequest) (proto.MailAttachment, error) {
-	// Not named "name": the i18n key check resolves constants by name across the package, and a constant called
-	// name would turn every "prefix."+name text wrapper into one whole key.
-	const saveAttachmentTool = "mail_save_attachment"
-	if s.isWorkMachine(machine) {
-		return proto.MailAttachment{}, errors.New(i18n.T(s.lang(ctx), "assistant-privacy.tool_denied"))
-	}
-	if req.Assistant && !s.assistantCaller(ctx, machine, req.SessionID) {
-		return proto.MailAttachment{}, errors.New(i18n.T(s.lang(ctx), "assistant-privacy.assistant_denied"))
-	}
-	res, refused := s.guestRefuses(ctx, machine, req.SessionID, saveAttachmentTool, req.Guest)
-	if !refused {
-		res, refused = s.meetingRefuses(ctx, machine, req.SessionID, saveAttachmentTool, req.Assistant)
-	}
-	if refused {
-		var why strings.Builder
-		for _, c := range res.Content {
-			why.WriteString(c.Text)
-		}
-		return proto.MailAttachment{}, errors.New(why.String())
-	}
-	if s.ext == nil {
-		return proto.MailAttachment{}, errors.New("mail is not available")
-	}
-	return s.ext.MailAttachment(ctx, req)
+func (s *Service) mailAttachment(context.Context, string, proto.MailAttachmentRequest) (proto.MailAttachment, error) {
+	return proto.MailAttachment{}, errors.New("mail is not available")
 }
 
 // isOwnTool: name is one of the assistant's own tools.

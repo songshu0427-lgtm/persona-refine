@@ -129,14 +129,8 @@ func (ps *extensions) servesConnector(hp *hubExtension, id string) bool {
 // uiItem is inbox item id as an inbox_item is drawn for it, and the connector it came from (its source). The item is
 // read as its JSON (the manager's, inbox.item), not its fields: meta and the source blocks go to the plugin as they
 // are stored. False while the manager can't say: the app draws its own body.
-func (h *Manager) uiItem(id string) (*extension.UIInboxItem, string, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	raw, ok := h.inboxItemRaw(ctx, id)
-	if !ok {
-		return nil, "", false
-	}
-	return uiItemOf(raw)
+func (h *Manager) uiItem(string) (*extension.UIInboxItem, string, bool) {
+	return nil, "", false
 }
 
 // uiItemOf reads an inbox item's JSON as an inbox_item gets it, and its source.

@@ -87,7 +87,7 @@ func (h *Manager) hostCLI(ctx context.Context, id string, spec extension.HostInt
 	state := h.hostCLIState
 	h.hostCLIMu.Unlock()
 	version, err := state.current(ctx, func() hostCLI {
-		return larkcliadapter.New(larkcliadapter.Config{Bin: h.cfg.Lark.CLI.Bin, Profile: h.effectiveLarkCLIProfile(ctx), Timeout: 15 * time.Second})
+		return larkcliadapter.New(larkcliadapter.Config{Bin: h.cfg.Lark.CLI.Bin, Profile: h.cfg.Lark.CLI.Profile, Timeout: 15 * time.Second})
 	})
 	if err != nil {
 		return nil, publicHostCLIError(err)

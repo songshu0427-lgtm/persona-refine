@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/connector/github"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -134,37 +133,7 @@ func (s *Service) ciChecks(ctx context.Context, e db.SessionWork, c proto.Sessio
 	if err != nil || guest || s.isWorkMachine(e.MachineID) {
 		return ciResult{}, time.Time{}, false
 	}
-	checks, hasChecks := s.ext.(interface {
-		PRChecks(context.Context, string, int) (github.PRCheckSnapshot, time.Time, bool, error)
-	})
-	retryable := false
-	fromConnector := func(repo string) (ciResult, time.Time, bool) {
-		if !hasChecks || repo == "" {
-			return ciResult{}, time.Time{}, false
-		}
-		result, reset, available, err := checks.PRChecks(ctx, repo, ci.Number)
-		if available && !reset.IsZero() {
-			return ciResult{}, reset, true
-		}
-		if err != nil {
-			text := strings.ToLower(err.Error())
-			if !strings.Contains(text, " 401 ") && !strings.Contains(text, " 403 ") && !strings.Contains(text, " 404 ") {
-				retryable = true
-			}
-			return ciResult{}, time.Time{}, false
-		}
-		if !available {
-			return ciResult{}, time.Time{}, false
-		}
-		return ciResult{pending: result.Pending, failures: result.Failures, count: result.Count, fingerprint: result.Fingerprint}, time.Time{}, true
-	}
-	if result, reset, ok := fromConnector(ci.Repo); ok {
-		return result, reset, true
-	}
 	if c.Cwd == "" {
-		if retryable {
-			return ciResult{sourceError: true}, time.Time{}, true
-		}
 		return ciResult{}, time.Time{}, false
 	}
 	var result struct {
@@ -184,33 +153,19 @@ func (s *Service) ciChecks(ctx context.Context, e db.SessionWork, c proto.Sessio
 		var re *rpc.Error
 		unavailable := errors.As(err, &re) && (re.Code == proto.CodeNoGh || re.Code == proto.CodeNotSignedIn || re.Code == "method_not_found")
 		unavailable = unavailable || strings.Contains(text, "unknown method") || strings.Contains(text, "method_not_found") || strings.Contains(text, "unknown json field")
-		if retryable || !unavailable {
+		if !unavailable {
 			return ciResult{sourceError: true}, time.Time{}, true
 		}
 		return ciResult{}, time.Time{}, false
 	}
 	if result.PR == nil || result.PR.Number != ci.Number {
-		if retryable {
-			return ciResult{sourceError: true}, time.Time{}, true
-		}
 		return ciResult{}, time.Time{}, false
 	}
 	match := ciPRURL.FindStringSubmatch(result.PR.URL)
 	if len(match) != 3 || ci.Repo != "" && !strings.EqualFold(ci.Repo, match[1]) {
-		if retryable {
-			return ciResult{sourceError: true}, time.Time{}, true
-		}
 		return ciResult{}, time.Time{}, false
 	}
-	if ci.Repo == "" {
-		if result, reset, ok := fromConnector(match[1]); ok {
-			return result, reset, true
-		}
-	}
 	if !result.PR.ChecksComplete || result.PR.HeadOID == "" || len(result.PR.Checks) >= 100 {
-		if retryable {
-			return ciResult{sourceError: true}, time.Time{}, true
-		}
 		return ciResult{}, time.Time{}, false
 	}
 	out := ciResult{count: len(result.PR.Checks)}

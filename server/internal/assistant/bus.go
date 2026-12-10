@@ -190,7 +190,6 @@ func (b *BusHub) Serve(ctx context.Context, svc *Service) error {
 	b.mu.Lock()
 	b.svc, b.ctx = svc, ctx
 	b.mu.Unlock()
-	defer svc.kbEnd()
 	go b.takeEvents(ctx)
 	go b.runOutbox(ctx) // what was made while the hub was away, once it is back (outbox.go)
 	return b.client.Run(ctx)
@@ -269,18 +268,8 @@ func (b *BusHub) onHello(res json.RawMessage) error {
 				svc.Resync(context.WithoutCancel(ctx))
 			}
 		}()
-		// The inbox's "Needs you" count, which the hub keeps of this connection only (inbox_store.go): what is stored
-		// is read now if nothing read it yet, so the roster has the number before the first round.
-		go func() {
-			if b.client.Wait(ctx) == nil && svc.inboxReady(context.WithoutCancel(ctx)) == nil {
-				svc.tellInboxNeedsYou()
-			}
-		}()
 		// The conversations the channels follow (channels_handler.go).
 		go svc.channelsReconnected(context.WithoutCancel(ctx))
-		// Turns the hub sent as it connected can be taken before this answer is kept (events come on their own
-		// goroutine): without the hub's kb settings they could not be filed and wait — now they can.
-		go svc.kbFileWaiting(context.WithoutCancel(ctx))
 	}
 	return nil
 }
@@ -651,13 +640,7 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 		}
 		return b.askPreparedHub(ctx, p.Interaction, p.Replacement)
 	}
-	if out, ok, err := s.kbRequest(ctx, method, params); ok { // the knowledge base's (kb_bus.go)
-		return out, err
-	}
 	if out, ok, err := s.conversationsRequest(ctx, method, params); ok { // extensions' assistant.read (conversations_rpc.go)
-		return out, err
-	}
-	if out, ok, err := inboxRequest(ctx, s, method, decode); ok { // the inbox's (inbox_bus.go)
 		return out, err
 	}
 	if e := b.opts.Extensions; e != nil {
@@ -666,12 +649,6 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 		}
 	}
 	if out, ok, err := s.modelsRequest(ctx, method, params); ok { // the hub's plugins' (models_hub.go)
-		return out, err
-	}
-	if out, ok, err := s.transcriptionRequest(ctx, method, params); ok { // extensions' transcription (extension_transcribe.go)
-		return out, err
-	}
-	if out, ok, err := s.meetingChoiceRequest(ctx, method, params); ok { // the Volcengine extension's switch (meeting_transcription_choice.go)
 		return out, err
 	}
 	if d := b.opts.Devices; d != nil {
@@ -976,9 +953,6 @@ func (b *BusHub) event(ctx context.Context, ev busEvent) error {
 	default:
 		if s.FleetEvent(ctx, ev.name, ev.params) { // the hub's fleet.* (fleet_events.go)
 			return nil
-		}
-		if ok, err := s.kbEvent(ctx, ev.name, ev.params); ok { // the knowledge base's (kb_bus.go)
-			return err
 		}
 		return fmt.Errorf("unknown event")
 	}

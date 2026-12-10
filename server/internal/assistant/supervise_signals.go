@@ -120,12 +120,6 @@ func (g superviseSignal) id() string {
 	if g.Kind == sigEscalated && len(g.Cards) > 0 { // a leader's escalated cards, apart from its needs_user
 		return g.Todo + "|" + g.Kind + ":cards"
 	}
-	if g.Kind == sigInbox && g.Inbox != nil && g.Inbox.ToAgent == "sent" {
-		return g.Todo + "|" + g.Kind + ":agent_copy" // delivered copies never absorb an earlier failed delivery
-	}
-	if g.Kind == sigInbox && g.Inbox != nil && g.Inbox.ToAgent == "unhandled" {
-		return g.Todo + "|" + g.Kind + ":unhandled@" + g.Key
-	}
 	return g.Todo + "|" + g.Kind
 }
 
@@ -254,10 +248,7 @@ func (s *Service) signal(g superviseSignal) {
 	}
 	b.mu.Lock()
 	b.init()
-	// This early cache is not an unhandled source's delivery receipt: an owner wait
-	// can discard the entry before dispatch. Its durable fingerprint deduplicates delivery.
-	unhandled := g.Kind == sigInbox && g.Inbox != nil && g.Inbox.ToAgent == "unhandled"
-	if b.sent[g.id()] == g.Key && !unhandled {
+	if b.sent[g.id()] == g.Key {
 		b.mu.Unlock()
 		return
 	}
@@ -271,13 +262,6 @@ func (s *Service) signal(g superviseSignal) {
 		}
 		if g.Kind == sigReport && cur.Key != g.Key {
 			g = joinReports(cur, g) // two questions before the message went: both are asked
-		}
-		if g.Kind == sigInbox {
-			if cur.Key != g.Key {
-				g = joinInbox(cur, g) // more messages before the message went: the newest, with how many came
-			} else {
-				g.Inbox = cur.Inbox // the same message again: counted once
-			}
 		}
 	}
 	b.pending[g.id()] = g
@@ -431,7 +415,6 @@ func (s *Service) superviseWatch(ctx context.Context, now time.Time) {
 	s.handOverUnreviewed(ctx, now) // a review a side conversation left waiting goes to the main one's follow-up (side_handover.go)
 	routed := s.routedSessions()
 	s.pruneTurns(ctx) // the turns' ledger: read before the first signal (what was told before a restart is not told again), closed tasks off it
-	s.recoverTaskInboxEvents(ctx)
 	// Only the open tasks: everything below passes the finished ones by, and there can be thousands of them.
 	tasks := s.todosWhere(ctx, "*", func(t *Todo) bool { return t.DoneAt == nil })
 	s.pruneAllStoppedDedup(ctx)

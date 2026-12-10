@@ -241,7 +241,7 @@ func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (pr
 			}
 		}
 	}
-	ix = nodeCard(ix, s.fleetStore() != nil, s.ixInHealth(ctx, ix), s.ixInAssistant(ctx, ix))
+	ix = nodeCard(ix, s.fleetStore() != nil, false, s.ixInAssistant(ctx, ix))
 	if ix.Kind == proto.IxPermission {
 		l := s.lang(ctx)
 		ix.ToolTitle = personaToolTitle(l, ix.ToolName, ix.ToolInput)
@@ -270,9 +270,6 @@ func (s *Service) waitInteractionPrepared(ctx context.Context, ix proto.Interact
 	ix = cleanTitle(ix)
 	// Only an operation registered by this process can advertise clarification.
 	ix.CanClarify = prepared != nil
-	// A Just me turn's card, the node's or the manager's own (ask_user, a confirmation): pushed without its content,
-	// never to Lark or a channel (meeting_justme.go).
-	ix.Private = ix.Private || s.justMeNow(ix.MachineID, ix.SessionID)
 	if ix.ExpiresAt.IsZero() {
 		ix.ExpiresAt = time.Now().Add(s.notifyTimings().hookTimeout()).UTC()
 	}

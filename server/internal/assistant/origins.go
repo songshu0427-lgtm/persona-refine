@@ -196,26 +196,12 @@ func (s *Service) conversationOrigins() (map[string]shownOrigin, bool) {
 
 // originEvidence is what the hub still knows about the conversations it started before origins were noted.
 type originEvidence struct {
-	inbox map[string]*InboxItem // the AI twin's conversations, by session id
-	tasks map[string]string     // a task's own conversations → the task's id
+	tasks map[string]string // a task's own conversations → the task's id
 }
 
-// gatherOriginEvidence reads the inbox's agents and the tasks' conversations (their own, and those in the history).
+// gatherOriginEvidence reads the tasks' conversations (their own, and those in the history).
 func (s *Service) gatherOriginEvidence(ctx context.Context) originEvidence {
-	ev := originEvidence{inbox: map[string]*InboxItem{}, tasks: map[string]string{}}
-	b := &s.inbox
-	if b.loaded.Load() {
-		b.mu.Lock()
-		for _, it := range b.items {
-			if it.Agent != nil && it.Agent.SessionID != "" {
-				cp := *it
-				ag := *it.Agent
-				cp.Agent = &ag
-				ev.inbox[it.Agent.SessionID] = &cp
-			}
-		}
-		b.mu.Unlock()
-	}
+	ev := originEvidence{tasks: map[string]string{}}
 	if sc, err := s.lockedSchedule(ctx); err == nil {
 		into := map[string]bool{} // conversations tasks send into: the user's, not the task's
 		for _, t := range sc.tasks {
@@ -251,9 +237,6 @@ var (
 // message (title: the node's, which is the first message for one nobody named; SessionsChanged has the node's own
 // list); the user's when nothing tells.
 func guessOrigin(id, title, by string, ev originEvidence) (origin, ref string) {
-	if it := ev.inbox[id]; it != nil {
-		return OriginInbox, it.ID
-	}
 	if task := ev.tasks[id]; task != "" {
 		return OriginTask, task
 	}
@@ -307,7 +290,7 @@ func (s *Service) firstMessage(ctx context.Context, machine, id string) (string,
 // isAssistantRow: c runs in one of this manager's assistant directories (the hub's Assistant flag on a
 // decorated list; the node's own lists only have the directory), or a meeting room (#6048).
 func (s *Service) isAssistantRow(c proto.Session) bool {
-	return c.Assistant || c.PaneID == "" && c.Cwd != "" && (identity.IsAssistantDirOf(c.Cwd, s.id) || isMeetingRoomCwd(c.Cwd) || c.Origin == OriginMeeting)
+	return c.Assistant || c.PaneID == "" && c.Cwd != "" && identity.IsAssistantDirOf(c.Cwd, s.id)
 }
 
 // BackfillResult is what one backfill did.
@@ -403,7 +386,6 @@ func (s *Service) backfillOrigins(ctx context.Context, machine string, list []pr
 		return res, err
 	}
 	if changed {
-		s.backfillInboxTitles(inboxTitles(guesses, ev))
 		s.logf("conversation origins: backfilled %d on %s %v", res.Checked, machine, res.Filled)
 		s.publish(ctx)
 	}
@@ -413,39 +395,6 @@ func (s *Service) backfillOrigins(ctx context.Context, machine string, list []pr
 type originGuess struct {
 	c           proto.Session
 	origin, ref string
-}
-
-type inboxTitle struct {
-	machine, id, topic string
-	started            time.Time
-}
-
-// inboxTitles are the titles the AI twin's backfilled conversations get from their items.
-func inboxTitles(gs []originGuess, ev originEvidence) []inboxTitle {
-	var out []inboxTitle
-	for _, g := range gs {
-		it := ev.inbox[g.c.SessionID]
-		if g.origin != OriginInbox || it == nil {
-			continue
-		}
-		started := g.c.UpdatedAt
-		if it.Agent.StartedAt != nil {
-			started = *it.Agent.StartedAt
-		}
-		out = append(out, inboxTitle{machine: g.c.MachineID, id: g.c.SessionID, topic: it.Title, started: started})
-	}
-	return out
-}
-
-// backfillInboxTitles names the AI twin's older conversations after their item, like the new ones (titleFixed): only
-// those nobody named.
-func (s *Service) backfillInboxTitles(list []inboxTitle) {
-	for _, t := range list {
-		if by, _ := s.titleOf(t.id); by != "" {
-			continue
-		}
-		s.titleFixed(t.machine, t.id, t.started, titleInbox, t.topic)
-	}
 }
 
 // originsChanged runs the backfill in the background for a machine's new list (SessionsChanged).

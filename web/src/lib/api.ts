@@ -315,6 +315,13 @@ export function fileThumbURL(mid: string, path: string, cwd?: string, size = 256
   return `${BASE}/api/v1/machines/${enc(mid)}/file/thumb?path=${enc(path)}&cwd=${enc(cwd ?? "")}&size=${size}&token=${enc(getToken())}&thumb=${thumbnailCacheEpoch}`;
 }
 
+/** Appends the browser token to a hub `/api/…` media URL for `<img src>` tags. */
+export function withToken(url: string | undefined, token = getToken(), base = BASE): string | undefined {
+  if (!url) return undefined;
+  if (!url.startsWith("/api/")) return url;
+  return `${base}${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
+}
+
 export function isAbort(e: unknown) {
   return e instanceof DOMException && e.name === "AbortError";
 }

@@ -8,7 +8,6 @@ import type { Route } from "./router";
 import type { PaneState, TermSpace } from "./terminals";
 import type { AgentSurface } from "./agent-kind";
 import type { IconName } from "../ui/icons";
-import { byTime } from "./times";
 
 // ── state ────────────────────────────────────────────────
 
@@ -284,38 +283,6 @@ export function placeHits(places: readonly PlaceInput[], text: string): PlaceHit
     const score = textScore(p.title, (p.words ?? "").split(/\s+/), text);
     return score ? [{ key: `p:${p.key}`, place: p, score }] : [];
   });
-}
-
-/** What ⌘K reads of an inbox item (lib/inbox.ts InboxItem). */
-export interface InboxLike {
-  id: string;
-  /** Whose inbox it is (several managers may list the same id). */
-  manager?: string;
-  title: string;
-  sender?: string;
-  preview: string;
-  account_name?: string;
-  updated_at?: string;
-}
-
-export interface InboxHit<T extends InboxLike = InboxLike> {
-  key: string;
-  item: T;
-  score: number;
-}
-
-/** How many inbox items a jump lists (the Mac's otherLimit). */
-export const INBOX_LIMIT = 5;
-
-/** The open inbox items whose title, sender, preview or account match: the best first, then the newest. */
-export function inboxHits<T extends InboxLike>(items: readonly T[], text: string, limit = INBOX_LIMIT): InboxHit<T>[] {
-  return items
-    .flatMap((item) => {
-      const score = textScore(item.title, [item.sender, item.preview, item.account_name], text);
-      return score ? [{ key: item.manager ? `i:${item.manager}:${item.id}` : `i:${item.id}`, item, score }] : [];
-    })
-    .sort((a, b) => b.score - a.score || byTime(b.item.updated_at, a.item.updated_at))
-    .slice(0, limit);
 }
 
 /** The groups in their order, empty ones dropped, unless a later group has a better kind of match (typing "Settings" puts "Go to"

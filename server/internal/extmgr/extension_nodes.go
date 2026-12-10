@@ -794,8 +794,7 @@ func (h *Manager) serveNodeExtensionHTTP(w http.ResponseWriter, r *http.Request)
 	}
 	m := h.machineByID(mid)
 	prefix := "/api/v1/extensions/" + requestedID + "/-/machines/" + mid
-	// /transcription/ is the manager's only, on a computer too (transcription.go).
-	if p == nil || p.Manifest.NodeProgram() == nil || !p.Manifest.Node.HTTP || m == nil || transcriptionPath(strings.TrimPrefix(r.URL.Path, prefix)) ||
+	if p == nil || p.Manifest.NodeProgram() == nil || !p.Manifest.Node.HTTP || m == nil ||
 		!h.extensions.nodeRunsOn(r.Context(), p, m) {
 		writeErrCode(w, http.StatusNotFound, "not_found", fmt.Errorf("plugin %s serves nothing on machine %s", id, mid))
 		return

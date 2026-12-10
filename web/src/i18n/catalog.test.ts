@@ -233,10 +233,6 @@ describe("catalogs", () => {
     }
   });
 
-  it("explains the purpose of the Chinese Lark display settings title", () => {
-    expect(source["settings-larkdisplay"].title).toContain("消息显示");
-  });
-
   // A file in this repository means nothing to someone using the app and is nowhere they can open it (#3597): say what
   // to do or link to the page. The ones still left may only go away.
   it("names no file of the repository's docs", () => {

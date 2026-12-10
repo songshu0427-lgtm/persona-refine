@@ -58,8 +58,8 @@ var errWorkAssistant = i18n.Err("assistant-start.work_machine")
 // else there is no command to give, only the Agents tools.
 func (s *Service) claudeMD(ctx context.Context, here string, larkCLI bool) string {
 	hello := s.hello(ctx)
-	d := prompts.AssistantClaudeMD{Owner: strings.TrimSpace(hello.Owner), Notes: s.notes(ctx), ExtraDirs: s.kbExtraDirs(ctx),
-		KnowledgeDir: s.kb.dir, KnowledgeEnabled: s.kbOn(ctx), LarkCLI: larkCLI, Language: answerLanguage(hello.Locale),
+	d := prompts.AssistantClaudeMD{Owner: strings.TrimSpace(hello.Owner), Notes: s.notes(ctx),
+		LarkCLI: larkCLI, Language: answerLanguage(hello.Locale),
 		BackgroundSupervisor: s.backgroundOn(s.settings(ctx)), UrgentCall: s.urgentPrompt(ctx)}
 	devices := s.devices(ctx)
 	if i := slices.IndexFunc(devices, func(d Device) bool { return d.ID == here }); i >= 0 {
@@ -118,12 +118,9 @@ func (s *Service) prepareSpaceIf(ctx context.Context, machine, space string, onl
 	// The digest of the hub's own part lets the extensions' data instructions ride along when it changes (the
 	// conversation restarts for it anyway) instead of restarting it on their own (extmgr extension_assistant_data.go).
 	pluginParams := map[string]any{"machine_id": machine}
-	var own string
-	if space != SpaceHealth {
-		own = s.claudeMD(ctx, machine, conns.LarkCLI)
-		sum := sha256.Sum256([]byte(own))
-		pluginParams["base_digest"] = hex.EncodeToString(sum[:16])
-	}
+	own := s.claudeMD(ctx, machine, conns.LarkCLI)
+	sum := sha256.Sum256([]byte(own))
+	pluginParams["base_digest"] = hex.EncodeToString(sum[:16])
 	if err := s.appCall(ctx, AppPlugins, PluginsAssistant, pluginParams, &plugins); err != nil {
 		return "", false, err
 	}
@@ -131,9 +128,6 @@ func (s *Service) prepareSpaceIf(ctx context.Context, machine, space string, onl
 		plugins.Skills = json.RawMessage("null")
 	}
 	dir, md := s.assistantRel(), own+plugins.Instructions
-	if space == SpaceHealth {
-		dir, md = s.healthRel(), s.healthClaudeMD(ctx, machine)
-	}
 	key := machine + "\x00" + dir
 	digests, files := skillDigests(plugins.Skills)
 	given := preparedState{md: md, skills: digests}
@@ -232,7 +226,7 @@ func (s *Service) refreshInstructions(ctx context.Context) {
 	if !ok || !d.Online || d.Home == "" {
 		return
 	}
-	for _, space := range []string{"", SpaceHealth} {
+	for _, space := range []string{""} {
 		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		_, wrote, err := s.prepareSpaceIf(cctx, machine, space, true)
 		cancel()
@@ -256,8 +250,8 @@ func (s *Service) startOn(ctx context.Context, machine string, p StartParams, ma
 			return proto.Session{}, refusePick(http.StatusBadRequest, i18n.Err("external-adapter.scope_required"))
 		}
 	}
-	if p.Space != "" && p.Space != SpaceHealth {
-		return proto.Session{}, badRequest(fmt.Errorf("space %q: health or none", p.Space))
+	if p.Space != "" {
+		return proto.Session{}, badRequest(fmt.Errorf("space %q is not supported", p.Space))
 	}
 	if p.Origin == OriginInbox {
 		// Default keeps the explicit Persona MCP allowlist effective: Plan rejects MCP before consulting it. The
@@ -330,7 +324,7 @@ func (s *Service) startOn(ctx context.Context, machine string, p StartParams, ma
 	// A guest's profile is its own: the main chat's setting is for the user's conversations only. So is the Inbox AI
 	// twin's: it acts on what strangers sent, and the user's own setup (allow rules, hooks, MCP servers) stays out of it
 	// in Persona's profile (#10859).
-	fromSetting := p.GuestTools == nil && purpose != purposeAgent && s.withNewConversationProfile(ctx, machine, params)
+	fromSetting := p.GuestTools == nil && s.withNewConversationProfile(ctx, machine, params)
 	used, _ := params["launcher"].(string)
 	// A profile is Claude Code's: the node refuses a config_dir for any other agent before starting it (#6467). Judged
 	// here, by the launcher the start finally runs on, not the one asked for: the model configuration and a fallback
@@ -895,8 +889,8 @@ func (s *Service) startRoutes() {
 				return
 			}
 		}
-		if in.Space != "" && in.Space != SpaceHealth {
-			apierr.Write(w, http.StatusBadRequest, fmt.Errorf("space %q: health or none", in.Space))
+		if in.Space != "" {
+			apierr.Write(w, http.StatusBadRequest, fmt.Errorf("space %q is not supported", in.Space))
 			return
 		}
 		if in.Model = strings.TrimSpace(in.Model); checkModelID(in.Model) != nil {
@@ -1129,20 +1123,12 @@ func (s *Service) sendParamsOwn(ctx context.Context, p SendParams) (map[string]a
 	}
 	// Keep the raw value until external admission checks it; ordinary conversations ignore it, even on an early return.
 	defer delete(params, "runtime")
-	delete(params, "origin") // only the manager's origin book may attest an Inbox conversation
-	if s.isInboxModelCall(ctx, p.MachineID, p.SessionID, "") {
-		// A node reload does not restore the node's in-memory origin field. Re-attest it on every later send so the
-		// first resumed process is clamped to non-bypass default and its Lark gate cannot fall back to an ordinary conversation.
-		params["origin"] = OriginInbox
-	}
+	delete(params, "origin")
 	text, _ := params["text"].(string)
 	own := !contextTagRe.MatchString(text)
 	params["is_main"] = false
 	if err := s.putSupervisionInstructions(ctx, p.MachineID, p.SessionID, params); err != nil {
 		return nil, false, err
-	}
-	if err := s.roomRefusesSend(ctx, p.MachineID, p.SessionID, p.Lang); err != nil {
-		return nil, false, err // an ended room: 409 meeting_ended (meeting_room.go)
 	}
 	if s.isGuest(ctx, p.MachineID, p.SessionID) {
 		// A guest conversation keeps what it started on: no launcher, model or mode picked for a message (the node

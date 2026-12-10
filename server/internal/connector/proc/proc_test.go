@@ -19,7 +19,6 @@ import (
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
 	pserve "github.com/nwverse/persona/server/internal/extension/serve"
-	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -88,7 +87,7 @@ func (*exampleProgram) Name() string { return "Example" }
 
 func (*exampleProgram) Manifest() connector.Manifest {
 	return connector.Manifest{Capabilities: []connector.Capability{connector.CapStatus, connector.CapTools, connector.CapActions,
-		connector.CapEvents, connector.CapArchive, connector.CapItems, connector.CapLogin, connector.CapThreads}, AgentTools: []string{"example_chats"},
+		connector.CapEvents, connector.CapArchive, connector.CapLogin, connector.CapThreads}, AgentTools: []string{"example_chats"},
 		Unlisted: []string{"example_send"}, Poll: 3 * time.Minute}
 }
 
@@ -124,8 +123,8 @@ func (*exampleProgram) Changes(_ context.Context, cursor string, _ int) ([]conne
 		return nil, "1", false, nil
 	}
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	return []connector.ChatBatch{{Chat: kb.SourceChat{ID: "g1", Name: "示例群", Kind: "group"},
-		Messages: []kb.SourceMessage{{ID: "1", SenderName: "示例用户", Text: "示例消息", At: at}}}}, "1", false, nil
+	return []connector.ChatBatch{{Chat: kbwire.SourceChat{ID: "g1", Name: "示例群", Kind: "group"},
+		Messages: []kbwire.SourceMessage{{ID: "1", SenderName: "示例用户", Text: "示例消息", At: at}}}}, "1", false, nil
 }
 
 func (*exampleProgram) Tools() []proto.Tool { return []proto.Tool{{Name: "example_chats"}} }
@@ -164,21 +163,6 @@ func (*exampleProgram) ArchiveMedia(_ context.Context, ref string) (connector.Me
 		return connector.Media{}, errors.New("no such attachment")
 	}
 	return connector.Media{Mime: "application/pdf", Data: []byte("%PDF-1.7")}, nil
-}
-
-func (*exampleProgram) ItemSource() kb.ItemSource { return exampleItems{} }
-
-type exampleItems struct{}
-
-func (exampleItems) Items(context.Context) ([]kbwire.Item, error) {
-	return []kbwire.Item{{Kind: kb.KindMeeting, ID: "m1", Title: "示例周会", At: time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC), Where: "meetings"}}, nil
-}
-
-func (exampleItems) DocTitle(_ context.Context, u string) string {
-	if u == "https://example.com/docx/1" {
-		return "示例文档"
-	}
-	return ""
 }
 
 func (*exampleProgram) Watch(ctx context.Context, changed func(connector.Scope)) error {
@@ -330,7 +314,7 @@ func exercise(t *testing.T, c *Conn, sec *memSecrets) {
 	}
 	go c.Run(ctx)
 	waitUntil(t, "the program's status", func() bool { return c.Status(ctx).State == connector.StateNotSignedIn })
-	if got := connector.Capabilities(c); !slices.Equal(got, []string{"status", "tools", "actions", "events", "archive", "items", "login", "threads"}) {
+	if got := connector.Capabilities(c); !slices.Equal(got, []string{"status", "tools", "actions", "events", "archive", "login", "threads"}) {
 		t.Fatalf("the registry lists %v", got)
 	}
 	if m := c.Manifest(); !m.Proxy || !m.ForAgents("example_chats") || m.Poll != 3*time.Minute || m.Listed("example_send") {
@@ -403,16 +387,6 @@ func exercise(t *testing.T, c *Conn, sec *memSecrets) {
 	}
 	if _, err := c.ArchiveMedia(ctx, "file:2"); err == nil {
 		t.Fatal("an attachment it does not have")
-	}
-	is, ok := connector.As[connector.Items](c)
-	if !ok {
-		t.Fatal("declared items, yet no item source")
-	}
-	if items, err := is.ItemSource().Items(ctx); err != nil || len(items) != 1 || items[0].Title != "示例周会" || items[0].Kind != kb.KindMeeting || !items[0].At.Equal(time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)) {
-		t.Fatalf("items %+v %v", items, err)
-	}
-	if title := is.ItemSource().DocTitle(ctx, "https://example.com/docx/1"); title != "示例文档" {
-		t.Fatalf("doc title %q", title)
 	}
 	got := make(chan connector.Scope, 4)
 	wctx, wcancel := context.WithCancel(ctx)
@@ -493,7 +467,7 @@ func TestNeverStartedDeclaresItsManifest(t *testing.T) {
 	cfg := program(t, sec)
 	cfg.Manifest = (&exampleProgram{}).Manifest()
 	c := New(cfg)
-	if got := connector.Capabilities(c); !slices.Equal(got, []string{"status", "tools", "actions", "events", "archive", "items", "login", "threads"}) {
+	if got := connector.Capabilities(c); !slices.Equal(got, []string{"status", "tools", "actions", "events", "archive", "login", "threads"}) {
 		t.Fatalf("before it ever ran: %v", got)
 	}
 	l, ok := connector.As[connector.Login](c)

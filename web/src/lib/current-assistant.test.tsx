@@ -283,16 +283,13 @@ describe("the page after a switch", () => {
     expect(routeAfterSwitch({ name: "persona", sid: "c1" })).toEqual({ name: "persona" });
     expect(routeAfterSwitch({ name: "session", mid: "mac", sid: "s1" })).toEqual({ name: "persona" });
     expect(routeAfterSwitch({ name: "machine", mid: "mac" })).toEqual({ name: "machines" });
-    expect(routeAfterSwitch({ name: "inbox", id: "i1", manager: "m-1" })).toEqual({ name: "inbox" });
-    expect(routeAfterSwitch({ name: "inbox" })).toBeNull();
-    expect(routeAfterSwitch({ name: "kb", kind: "people", id: "p1" })).toEqual({ name: "kb", kind: "people" });
     expect(routeAfterSwitch({ name: "todos", id: "t1", view: "calendar", mode: "week" })).toEqual({ name: "todos", view: "calendar", mode: "week" });
-    for (const name of ["settings", "machines", "routines", "home", "health", "agent-list"] as const) expect(routeAfterSwitch({ name })).toBeNull();
+    for (const name of ["settings", "machines", "routines", "home", "agent-list"] as const) expect(routeAfterSwitch({ name })).toBeNull();
   });
 
   it("opens again where a page that stays reads the assistant's things itself", () => {
-    for (const route of [{ name: "history" }, { name: "profile" }, { name: "routines" }, { name: "kb", kind: "docs" }] as const) expect(reopensOnSwitch(route)).toBe(true);
+    for (const route of [{ name: "history" }, { name: "profile" }, { name: "routines" }] as const) expect(reopensOnSwitch(route)).toBe(true);
     // these follow the pick by themselves, or are no assistant's
-    for (const name of ["persona", "home", "inbox", "machines", "todos", "agent-list", "settings", "health", "messages", "terminal"] as const) expect(reopensOnSwitch({ name } as never)).toBe(false);
+    for (const name of ["persona", "home", "machines", "todos", "agent-list", "settings", "terminal"] as const) expect(reopensOnSwitch({ name } as never)).toBe(false);
   });
 });

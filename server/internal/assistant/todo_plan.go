@@ -418,10 +418,7 @@ func (s *Service) remind(ctx context.Context, id string, at, now time.Time) {
 }
 
 // reminderChannelText applies the health space's outbound rule to phone and channel copies; ordinary text is unchanged.
-func (s *Service) reminderChannelText(ctx context.Context, t Todo, title, body string) (string, string) {
-	if s.todoInHealth(ctx, t) {
-		return healthNotice(s.lang(ctx))
-	}
+func (s *Service) reminderChannelText(_ context.Context, _ Todo, title, body string) (string, string) {
 	return title, body
 }
 

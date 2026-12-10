@@ -9,7 +9,7 @@ import { api, credentialOwner, enc, onCredentialChange } from "./api";
 import { isDelegating } from "./delegate";
 import { deviceId } from "./device-id";
 import { sessionTitle } from "./format";
-import { interactionAsk } from "./inbox";
+import { interactionAsk } from "./interaction-text";
 import { plainMarkdown } from "./plain-markdown";
 import { byTime } from "./times";
 import { requestHome } from "./child-sessions";

@@ -147,64 +147,9 @@ func cardSentAt(it FeedItem) *time.Time {
 // settleCards fills in the cards among items whose item was replied to after they were put in but which do not say
 // so: cards from before it was recorded on them (the reply went out, the card still offered "Send"). When the items
 // were replied to is the inbox's (inboxRepliedAt).
-func (s *Service) settleCards(ctx context.Context, items []FeedItem) {
-	var ids []string
-	for _, it := range items {
-		if it.Kind == feedMessage && cardSentAt(it) == nil && !slices.Contains(ids, it.Ref) {
-			ids = append(ids, it.Ref)
-		}
-	}
-	if len(ids) == 0 {
-		return
-	}
-	replied := s.inboxRepliedAt(ctx, ids)
-	for _, it := range items {
-		if it.Kind != feedMessage || cardSentAt(it) != nil {
-			continue
-		}
-		at, ok := replied[it.Ref]
-		if !ok || at.Before(it.At) {
-			continue
-		}
-		for _, m := range s.markCardsSent(ctx, it.Ref, at, "", false) {
-			for j := range items {
-				if items[j].ID == m.ID {
-					items[j] = m
-				}
-			}
-		}
-	}
-}
+func (s *Service) settleCards(context.Context, []FeedItem) {}
 
-// fileCards adds filed_at to the cards among items that do not say sent_at and whose item is filed (Done, Dismiss, read
-// elsewhere, archived: not open), as of when it was filed: Send on them is refused (inbox_item_done), so the apps
-// hide it. It is worked out on each read and not stored: moved back to the inbox, the item is open and the card
-// offers Send again.
-func (s *Service) fileCards(ctx context.Context, items []FeedItem) {
-	var ids []string
-	for _, it := range items {
-		if it.Kind == feedMessage && cardSentAt(it) == nil && !slices.Contains(ids, it.Ref) {
-			ids = append(ids, it.Ref)
-		}
-	}
-	if len(ids) == 0 {
-		return
-	}
-	filed := s.inboxFiledAt(ctx, ids)
-	for i, it := range items {
-		at, ok := filed[it.Ref]
-		if it.Kind != feedMessage || !ok || cardSentAt(it) != nil {
-			continue
-		}
-		var body map[string]json.RawMessage
-		_ = json.Unmarshal(it.Body, &body)
-		if body == nil {
-			body = map[string]json.RawMessage{}
-		}
-		body["filed_at"], _ = json.Marshal(at.UTC())
-		items[i].Body, _ = json.Marshal(body)
-	}
-}
+func (s *Service) fileCards(context.Context, []FeedItem) {}
 
 // cardSent is whether card cardID, about inbox item itemID, says its reply went out ("Send" on the card sends once per
 // card: sendFromCard).

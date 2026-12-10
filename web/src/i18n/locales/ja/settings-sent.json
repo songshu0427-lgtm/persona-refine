@@ -97,5 +97,7 @@
   "recall_unavailable": "コネクタがオフ、未サインイン、またはオフラインです。オンにするかサインインしてから再試行してください。",
   "recall_no_database": "この Hub はデータベースなしで動作しているため、メッセージを取り消せません。",
   "recall_unknown": "メッセージが削除されたかどうか分かりません。もう一度試して確認してください。",
-  "recall_refused": "メッセージは取り消されませんでした：{detail}"
+  "recall_refused": "メッセージは取り消されませんでした：{detail}",
+  "kind_mail": "メール",
+  "lark": "Lark"
 }

@@ -29,7 +29,6 @@ describe("Persona is the front door (#1239)", () => {
     expect(parse("/history")).toEqual({ name: "history" });
     expect(parse("/history/inbox")).toEqual({ name: "history", origin: "inbox" });
     expect(routePath({ name: "history", origin: "task" })).toBe("/history/task");
-    expect(parse("/inbox/x")).toEqual({ name: "inbox", id: "x" });
     expect(parse("/machines/mac")).toEqual({ name: "machine", mid: "mac" });
   });
 
@@ -54,7 +53,7 @@ describe("Persona is the front door (#1239)", () => {
   });
 
   it("orders the pages under Persona like the app", () => {
-    expect(NAV_PAGES).toEqual(["home", "inbox", "health", "messages", "workspace-board", "todos", "routines", "kb", "machines", "terminal", "settings"]);
+    expect(NAV_PAGES).toEqual(["home", "workspace-board", "todos", "routines", "machines", "terminal", "settings"]);
   });
 });
 

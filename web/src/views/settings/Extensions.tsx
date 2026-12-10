@@ -33,7 +33,6 @@ import { ChannelLink } from "./Channels";
 import { MarketCatalog, MarketItem, Markets, PackMemberRow, UninstallDialog, useInstalledNames } from "./ExtensionMarket";
 import { ExtensionSettingsPage } from "./ExtensionSettingsPage";
 import { ExtensionUI } from "./ExtensionView";
-import { ExtensionConnectorInbox } from "./HubConnector";
 import { getAuth, listAuthNote, onAuthChange, shownPages, signInAsked, takeSignIn, withAuth, type ExtensionAuth } from "../../lib/extension-auth";
 import { AuthGroup } from "./ExtensionAuth";
 import { dependencyText, dependentError, type Contribution, type Dependent } from "../../lib/extension-model";
@@ -42,14 +41,13 @@ import { formatList, t } from "../../i18n";
 import { tRich } from "../../i18n/rich";
 import { ago } from "../../lib/format";
 import { scoped, useScope } from "../../lib/current-assistant";
-import { SubscriptionsEntry } from "../subscriptions/SubscriptionsEntry";
 import { isOpenBeside } from "./open-beside";
 
 /**
  * The tab's pages, by its `extension` parameter (lib/extension-market.ts extensionsRoute): the list, an extension, a page an extension
  * draws, and the market (its catalog, one extension of it, the markets).
  */
-export function Extensions({ open, onOpen, onChannel, onConnector, headerBack, openBeside }: {
+export function Extensions({ open, onOpen, onChannel, headerBack, openBeside }: {
   open: string | null;
   onOpen: (id: string | null) => void;
   /** The page's top bar has the way back (a phone, Settings.tsx itemParent): an extension's page, a page it draws, the
@@ -57,9 +55,8 @@ export function Extensions({ open, onOpen, onChannel, onConnector, headerBack, o
   headerBack?: boolean;
   /** The extension open beside the list (Settings' two columns), whose row the list marks. */
   openBeside?: string | null;
-  /** `manager`: another manager's channel / connector (its extension's page links to its own); none: the default's. */
+  /** `manager`: another manager's channel (its extension's page links to its own); none: the default's. */
   onChannel?: (id: string, manager?: string) => void;
-  onConnector?: (id: string, manager?: string) => void;
 }) {
   const r = extensionsRoute(open);
   const go = (to: Parameters<typeof routeSub>[0]) => onOpen(routeSub(to));
@@ -80,7 +77,6 @@ export function Extensions({ open, onOpen, onChannel, onConnector, headerBack, o
               onPage={(ui) => go({ kind: "page", id: r.id, ui, manager })}
               onUpgrade={(market, id) => go({ kind: "item", market, id, manager })}
               onChannel={onChannel}
-              onConnector={onConnector}
             />
           )}
         </OwnedExtension>
@@ -418,7 +414,7 @@ function useUnsaved(): ReadonlyMap<string, Unsaved> {
   return unsaved;
 }
 
-function ExtensionDetail({ id, manager, onBack: back, headerBack, onPage, onUpgrade, onChannel, onConnector }: {
+function ExtensionDetail({ id, manager, onBack: back, headerBack, onPage, onUpgrade, onChannel }: {
   id: string;
   /** Whose extension it is (several managers); none: the default's. */
   manager?: string;
@@ -428,7 +424,6 @@ function ExtensionDetail({ id, manager, onBack: back, headerBack, onPage, onUpgr
   onPage: (ui: string) => void;
   onUpgrade: (market: string, id: string) => void;
   onChannel?: (id: string, manager?: string) => void;
-  onConnector?: (id: string, manager?: string) => void;
 }) {
   usePinnedExtension(id, manager);
   const roster = useRoster();
@@ -769,10 +764,6 @@ function ExtensionDetail({ id, manager, onBack: back, headerBack, onPage, onUpgr
               ))}
             </Group>
           )}
-
-          {(p.enabled ?? true) && !!p.contributes?.connectors?.length && <ExtensionConnectorInbox ids={p.contributes.connectors} manager={manager} onOpen={onConnector} />}
-          {/* source subscriptions (#2041) of its connectors, the default manager's */}
-          {(p.enabled ?? true) && !manager && !!p.contributes?.connectors?.length && <SubscriptionsEntry pick={(l) => l.extension === p.id} scope={{ ext: p.id }} />}
 
           {editable && fields.length > 0 && (
             <>

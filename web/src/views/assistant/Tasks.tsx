@@ -78,7 +78,7 @@ import { cardLine } from "../chat/dock";
 import { interactionKicker } from "../../lib/row-line";
 import { sessionTitle, stateOf } from "../../lib/format";
 import { formatDate, formatList, t } from "../../i18n";
-import { interactionAsk } from "../../lib/inbox";
+import { interactionAsk } from "../../lib/interaction-text";
 import { answeredLookup, answeredSessions } from "./answered-lookup";
 import { lazyPage } from "../../lib/lazy-page";
 const PlanEditDialog = lazyPage(() => import("./PlanEdit").then((m) => m.PlanEditDialog));
@@ -482,8 +482,6 @@ export const FeedLineView = memo(function FeedLineView({ item, simplified = fals
       return <BriefCard item={item} />;
     case "message":
       return item.ref && !isLater ? <MessageCard item={item} /> : null;
-    case "inbox_suggestion":
-      return item.ref ? <Suspense fallback={null}><LazyHandoffCard item={item} /></Suspense> : null;
     case "urgent_call":
       // an urgent call (docs/assistant/urgent-call.md): its row, loaded with the first one
       return <Suspense fallback={null}><LazyUrgentCallLine item={item} /></Suspense>;
@@ -668,8 +666,6 @@ function useSayToPersona(conversation: string) {
 // ── message cards ──
 
 const LazyMessageDraft = lazy(() => import("./MessageDraft"));
-// a hand-off conversation's write-back (#5932): loaded with the first such card
-const LazyHandoffCard = lazy(() => import("./HandoffCard").then((m) => ({ default: m.HandoffCard })));
 const LazyUrgentCallLine = lazy(() => import("./UrgentCallLine").then((m) => ({ default: m.UrgentCallLine })));
 export const draftTasks = { useTodo, useTaskNow, progressOf, TaskMark, openTask };
 

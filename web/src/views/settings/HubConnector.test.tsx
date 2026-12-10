@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { ConnectorPrompt, HubConnector } from "../../lib/connectors";
-import { ExtensionConnectorGroup, IMessageGroups, SignInStep } from "./HubConnector";
+import type { ConnectorPrompt } from "../../lib/connectors";
+import { SignInStep } from "./HubConnector";
 
 // Settings › Connectors' login card (#1693): a QR code step is drawn and a step the page can't draw says so, never an empty
 // form whose "Next" stays grey forever.
@@ -60,65 +60,5 @@ describe("a sign-in step", () => {
     expect(html).toContain("手机号");
     expect(html).toContain("下一步");
     expect(html).not.toContain("画不了");
-  });
-});
-
-// Settings › Connectors › Messages (#2898): "Hand to Persona" and deleting what the hub kept, as on iOS.
-const imessage = (ai: boolean | undefined, extra: Partial<Parameters<typeof IMessageGroups>[0]> = {}) =>
-  renderToStaticMarkup(
-    <IMessageGroups ai={ai} busy="" deleted="" error="" confirm={false} onAI={() => {}} onDelete={() => {}} onCancel={() => {}} onConfirm={() => {}} {...extra} />,
-  );
-
-describe("信息's page", () => {
-  it("draws 交给 Persona on, with delete held back until it is off", () => {
-    const html = imessage(true);
-    expect(html).toContain('role="switch" aria-checked="true" aria-label="交给 Persona"');
-    expect(html).toMatch(/<button type="button" disabled="".*删除 hub 上已存的信息/);
-    expect(html).toContain("关掉立刻停止");
-    expect(html).not.toContain("在手机 App");
-  });
-
-  it("lets the user delete once 交给 Persona is off, and says what went", () => {
-    const html = imessage(false, { deleted: "已删除：知识库里 2 个会话、1 个人，收件箱里 3 条。" });
-    expect(html).toContain('aria-checked="false"');
-    expect(html).not.toMatch(/disabled="".{0,200}删除 hub 上已存的信息/);
-    expect(html).toContain("现在不交给 Persona");
-    expect(html).toContain("收件箱里 3 条");
-  });
-
-  it("shows only the read-only line on a hub without the switch", () => {
-    const html = imessage(undefined);
-    expect(html).not.toContain('role="switch"');
-    expect(html).not.toContain("删除 hub 上已存的信息");
-    expect(html).toContain("Persona 只读");
-  });
-
-  it("holds both while a change is saving, and shows its error", () => {
-    const html = imessage(false, { busy: "ai", error: "没改成：no database" });
-    expect(html).toMatch(/role="switch" aria-checked="false" aria-label="交给 Persona" disabled=""|disabled="".{0,80}role="switch"/);
-    expect(html).toContain("没改成：no database");
-  });
-});
-
-// Settings › Extensions › GitHub (persona#3178): the connector's own "Add to Inbox" switch, and the way to its page.
-describe("an extension's connector group", () => {
-  const github = (inbox: boolean) => ({ id: "github", name: "GitHub", inbox }) as HubConnector;
-  const draw = (c: HubConnector, onOpen?: (id: string) => void) =>
-    renderToStaticMarkup(<ExtensionConnectorGroup c={c} reload={async () => {}} onOpen={onOpen} />);
-
-  it("draws the switch on, and the link to the connector's page", () => {
-    const html = draw(github(true), () => {});
-    expect(html).toContain("连接器 GitHub");
-    expect(html).toContain("进收件箱");
-    expect(html).toContain('aria-checked="true"');
-    expect(html).toContain("GitHub 的新条目进收件箱");
-    expect(html).toContain("连接器设置");
-  });
-
-  it("says what off means, and has no link without a way to open the page", () => {
-    const html = draw(github(false));
-    expect(html).toContain('aria-checked="false"');
-    expect(html).toContain("不再收新的，已有的条目留着");
-    expect(html).not.toContain("连接器设置");
   });
 });

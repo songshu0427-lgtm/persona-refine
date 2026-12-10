@@ -19,7 +19,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/saved"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/remoteimage"
@@ -33,8 +32,6 @@ type Options struct {
 	// in memory only.
 	Store func() Store
 	Logf  func(format string, args ...any)
-	// KB is the knowledge base it keeps (kb.go); nil: none.
-	KB *KBOptions
 	// Devices is the manager's own connections to the computers: with them, what comes from the nodes is its own
 	// (fleet.go); nil (unit tests): no fleet.
 	Devices Devices
@@ -61,10 +58,6 @@ type Options struct {
 type Service struct {
 	// remoteImages fetches the pictures replies name by address for the apps (remote_image.go).
 	remoteImages *remoteimage.Fetcher
-	// inboxExt is what the extensions wrote for the Inbox, read at most once a minute (extension_context.go).
-	inboxExt inboxExtensionCache
-	// extTr are the extensions' transcription jobs running now (extension_transcribe.go).
-	extTr extTranscriptions
 	// id is Options.ID: the manager this assistant is.
 	id               string
 	repositoriesMu   sync.Mutex
@@ -94,10 +87,6 @@ type Service struct {
 	startDefaultsFor func(ctx context.Context, facts StartFacts) (StartDefaults, bool, error)
 	// refs is the provider extensions' values for launcher keys that are references (launcher_secrets.go); nil: none.
 	refs launcherSecrets
-	// trans reaches the transcription contributions (meeting_transcribe_ext.go): the extensions' when they offer it
-	// (SetExtensions); nil: none (tests).
-	trans              transcribers
-	transcriptionReady transcriptionReadiness
 	// heard is told when the owner speaks in a conversation (extensions.go ownerHeard): the extensions' when they
 	// listen; nil: none.
 	heard ownerHeard
@@ -174,7 +163,6 @@ type Service struct {
 	origins      originBook           // origins.go
 	guests       guestBook            // guest.go
 	relays       relayBook            // conversations.go
-	chatReplies  chatReplyBook        // chat_reply.go: what conversations that wrote as the user were told of the chats
 	undelivered  undeliveredBook      // undelivered.go: the owner's messages that could not go in
 	quotes       quoteBook            // relay_quote.go: the owner's messages relays carried, verified
 	avail        availBook            // availability.go
@@ -225,15 +213,7 @@ type Service struct {
 	askTodos         askTodoBook  // ask_todo.go: the questions nobody answered, now to-dos
 	askLaters        askLaterBook // ask_later.go: the questions asked without waiting, still out
 	approvals        approvalBook // approval_clarify.go: clarified prepared approvals and their result delivery
-	// minutesMu is held while confirmed action items of meeting minutes become to-dos (kb_minutes.go): one
-	// confirmation at a time reads and records what the others made.
-	minutesMu  sync.Mutex
-	attend     attendState       // meeting_feed.go: feeding the meetings Persona attends, and their turns
-	room       roomState         // meeting_room_tools.go: the meetings' rooms, their asks and sources
-	meetLive   meetingLiveEvents // meeting_events.go: the meeting_live events, at most one a second per recording
-	justMe     justMeBook        // meeting_justme.go: the Just me turns
-	meetLocks  meetingLocks      // meeting_followup.go: one creation at a time per recording
-	live       contextState      // context.go
+	live             contextState // context.go
 	todos      todoBook          // todos.go
 	work       workBook          // agents_work.go: the Agents business
 	reply      replyBook         // agents_reply.go: the reminders of questions left unanswered
@@ -250,8 +230,6 @@ type Service struct {
 	standing   standingBoard     // feishu_board.go: the standing "waiting for you" card
 	workbench  workbenchState    // feishu_workbench_pin.go: the pinned workbench
 	companions companionState    // feishu_companions.go: the notices for a companion bot
-	kb         kbState           // kb.go
-	inbox      inboxBook         // inbox_book.go
 	board      boardBook         // workspace_board.go: the workspace board
 	viewEvents viewNotifications // views.go: only coalesced notifications; contents are stored first
 	viewMemo   viewMemo          // views.go: encoded cards for the feed snapshot, checked against the database
@@ -294,17 +272,9 @@ type Service struct {
 	// sessionsSeen, when set, sees every machine's list SessionsChanged is handed (tests).
 	sessionsSeen func(DeviceSessions)
 
-	// asks are the questions of attended meetings being answered (meeting_ask.go); meetingModel stands in for the
-	// meeting.answer model in tests (nil: the configured one).
-	asks         meetingAsks
-	meetingModel kb.Model
-	// hubTr is the meetings transcribed on the hub (meeting_transcribe.go); sockets makes socketMux, ServeSocket's
-	// (meeting_audio.go).
-	hubTr     hubRuns
-	sockets   sync.Once
-	socketMux *http.ServeMux
 	// navMu: one change of the user's navigation choices at a time, each read and written whole (navigation.go)
-	navMu sync.Mutex
+	navMu        sync.Mutex
+	translations translateCache
 }
 
 var _ Handler = (*Service)(nil)
@@ -313,7 +283,6 @@ var _ Handler = (*Service)(nil)
 func New(o Options) *Service {
 	s := &Service{hub: o.Hub, store: o.Store, logf: o.Logf, mux: http.NewServeMux(), epoch: randomHex(8), tasks: newTasksState(), born: time.Now(),
 		devs: o.Devices, trustSrc: o.Trust, id: o.ID, build: o.Build, repositoryConfig: o.RepositoryConfig, urgentWake: make(chan struct{}, 1)}
-	s.inbox.lang = func() i18n.Lang { return s.lang(context.Background()) }
 	s.remoteImages = remoteimage.New(remoteimage.Options{CacheDir: o.RemoteImageCache, Logf: o.Logf, DoH: s.remoteImageDoH})
 	if s.store == nil {
 		s.store = func() Store { return nil }
@@ -352,7 +321,6 @@ func New(o Options) *Service {
 	s.availabilityRoutes()
 	s.startRoutes()
 	s.skillRoutes()
-	s.workoutRoutes()
 	s.scheduleRoutes()
 	s.scheduleGrantRoutes()
 	s.placeRoutes()
@@ -368,10 +336,7 @@ func New(o Options) *Service {
 	s.navigationRoutes() // navigation.go: the page the apps open on
 	s.channelRoutes()
 	s.companionRoutes()
-	s.kbInit(o.KB)
-	s.kbRoutes()
 	s.searchRoutes()
-	s.inboxRoutes()
 	s.modelConfigRoutes()
 	s.modelProfileRoutes()
 	s.launcherRoutes()
@@ -383,6 +348,7 @@ func New(o Options) *Service {
 	s.launcherImportRoutes()
 	s.launcherHealthRoutes()
 	s.remoteImageRoutes()
+	s.translateRoutes()
 	return s
 }
 
@@ -535,14 +501,13 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 			}
 		}
 	}
-	if p, ok := params.(map[string]any); ok && method == DeviceAssistantSend && p[holdPushesParam] != true && !meetingSource(p) {
-		// A meeting's batch is no one speaking there either: its turn is a side exchange (meeting_turns.go).
+	if p, ok := params.(map[string]any); ok && method == DeviceAssistantSend && p[holdPushesParam] != true {
 		if id, _ := p["session_id"].(string); id != "" && s.supervising(id) {
 			s.releasePushes(ctx, id) // something else speaks there: its turns are pushed again (a supervision message holds them anew)
 		}
 	}
 	var round *roundStart
-	if p, ok := params.(map[string]any); ok && method == DeviceAssistantSend && !meetingSource(p) {
+	if p, ok := params.(map[string]any); ok && method == DeviceAssistantSend {
 		round = s.roundStarting(device, p, roundKind) // read before the send: its conversation is working right after
 	}
 	raw, err := json.Marshal(params)
@@ -665,8 +630,8 @@ type startParams struct {
 	NewSessionID string `json:"new_session_id,omitempty"`
 }
 
-// kbReady: there is a knowledge base (kb.go; on, opened or about to).
-func (s *Service) kbReady(ctx context.Context) bool { return s.kbOn(ctx) }
+// kbReady: knowledge base is disabled in this slim build.
+func (s *Service) kbReady(context.Context) bool { return false }
 
 // push asks the hub to push n to the user (notify.request).
 func (s *Service) push(ctx context.Context, n Notification) {
@@ -812,8 +777,6 @@ func (s *Service) snapshot(ctx context.Context) Snapshot {
 	if cfg.Main != "" { // not snap.Profile: that is left out while a settings read fails
 		view(cfg.Main, cfg.MachineID).Title = mainTitle // never its first message, a model's name or a rename (#1313)
 	}
-	snap.Inbox = s.inboxReport(ctx)
-	snap.Partial = snap.Partial || snap.Inbox == nil
 	snap.Work = s.workReport(ctx) // before the cards: they are read back with it
 	snap.Partial = snap.Partial || snap.Work == nil
 	snap.Interactions = append(s.pendingQuestions(), s.workCards()...)
@@ -839,8 +802,6 @@ func (s *Service) userSpokeText(ctx context.Context, r SessionRef, text string) 
 	s.ownerHeard(r.SessionID)
 	s.clearToolLoop([2]string{r.MachineID, r.SessionID}, loopUserInput)
 	s.progressMade(r.MachineID, r.SessionID, time.Now()) // told something: a new stretch (supervise_progress.go)
-	// A meeting's turn under way is the user's from here on (meeting_turns.go).
-	s.meetingTurnUserSpoke(r.MachineID, r.SessionID)
 	s.releasePushes(ctx, r.SessionID) // the user speaks: its turns are pushed as ever (supervise_digest.go)
 	s.withdrawAskUser(r.SessionID)    // a question it waits on is taken back: the user's words are not left behind its turn
 	s.askLaterSpoke(ctx, r.SessionID) // one asked without waiting stays up; that they wrote is kept (ask_later.go)
@@ -857,9 +818,6 @@ func (s *Service) userSpokeText(ctx context.Context, r SessionRef, text string) 
 // TurnStarted: one of a task's agents is working; what was going to be done about an agent's last turn is off.
 func (s *Service) TurnStarted(ctx context.Context, r SessionRef) {
 	s.approvalAnswerTurnStarted(r)
-	if s.meetingTurnStarted(r.MachineID, r.SessionID, true) {
-		return // a meeting's batch started it: a side exchange (meeting_turns.go)
-	}
 	s.turnStartedObserved(ctx, r, true)
 }
 
@@ -874,7 +832,7 @@ func (s *Service) turnStartedObserved(ctx context.Context, r SessionRef, newTurn
 // triaged; a new conversation is named after its first turn.
 func (s *Service) TurnEnded(ctx context.Context, r SessionRef) {
 	s.approvalAnswerTurnEnded(r)
-	s.turnEnded(ctx, r, s.meetingTurnEnded(r.MachineID, r.SessionID))
+	s.turnEnded(ctx, r, false)
 }
 
 // turnEnded is TurnEnded; meeting: the turn was a meeting's batch's (meeting_turns.go), a side exchange that is
@@ -897,7 +855,6 @@ func (s *Service) turnEnded(ctx context.Context, r SessionRef, meeting bool) {
 	if !meeting {
 		// An assistant turn that failed is logged; a conversation conversation_new opened tells its parent (spawned.go).
 		s.afterSettle(context.WithoutCancel(ctx), s.assistantTurnSettled, r.MachineID, r.SessionID)
-		s.afterSettle(context.WithoutCancel(ctx), s.inboxAgentTurnSettled, r.MachineID, r.SessionID)
 	}
 	if !meeting {
 		s.titleAfterTurn(ctx, r.MachineID, r.SessionID)

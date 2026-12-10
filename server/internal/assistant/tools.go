@@ -31,8 +31,8 @@ import (
 // toolNames are the tools only assistant conversations get; their descriptions and schemas are in prompts/mcp
 // (docs/assistant/prompts.md).
 var toolNames = []string{"ask_user", "notify_user", "supervision_finish", "schedule_followup", "schedule_routine", "schedule_state_set", "delete_routine", "list_followups",
-	"cancel_followup", "list_places", "save_place", "machines_list", "agents_list", "agent_read", "agent_send", "agent_switch", "agents_switch", "agent_interrupt", "agent_start", "agent_supervise", "agent_transfer", "agent_archive", "agent_unarchive", "agent_autoname", "agent_autoname_receipt", "interaction_answer", "ask_escalate", "inbox_suggest", "inbox_draft",
-	"inbox_folders", "inbox_move", "inbox_post", "kb_search", "kb_list", "kb_get", "kb_update", "kb_history_plan", "kb_history_status", "kb_history_stop", "kb_history_resume", "persona_settings", "secret_run", "skill_import",
+	"cancel_followup", "list_places", "save_place", "machines_list", "agents_list", "agent_read", "agent_send", "agent_switch", "agents_switch", "agent_interrupt", "agent_start", "agent_supervise", "agent_transfer", "agent_archive", "agent_unarchive", "agent_autoname", "agent_autoname_receipt", "interaction_answer", "ask_escalate",
+	"persona_settings", "secret_run", "skill_import",
 	"model_profiles_list", "model_profile_get", "model_profile_switch", "model_profile_rollback",
 	"repositories_list", "repository_get", "repository_add", "view_show", "view_update", "view_get",
 	"conversations_list", "conversation_read", "conversation_rename", "conversation_archive", "conversation_unarchive",
@@ -45,15 +45,12 @@ var toolNames = []string{"ask_user", "notify_user", "supervision_finish", "sched
 func (s *Service) Tools(ctx context.Context) []proto.Tool {
 	tools := toolsNamed(toolNames)
 	if s.routerMode() {
-		tools = routerFilterTools(tools, s.kbOn(ctx))
+		tools = routerFilterTools(tools, false)
 	}
 	if s.urgentOn(ctx) {
 		tools = append(tools, toolsNamed([]string{"urgent_call"})...)
 	}
-	if s.routerMode() && !s.kbOn(ctx) {
-		return tools
-	}
-	return append(tools, s.knowledgeFolderTools(ctx)...)
+	return tools
 }
 
 // toolsNamed are the MCP tools of these names, as prompts/mcp has them.
@@ -75,15 +72,9 @@ func (s *Service) Tool(ctx context.Context, call ToolCall) proto.ToolResult {
 	if s.routerMode() && routerExcludedTools[call.Name] {
 		return proto.TextResult("Router mode is active: plan cards, task supervision, and review state machines are disabled. Use agent_start or agent_send directly (and use todo_* only for standalone personal todos).", true)
 	}
-	if res, refused := s.inboxModelRefusal(ctx, call.MachineID, call.SessionID, "", call.Name); refused {
-		return res
-	}
 	args := call.Arguments
 	if len(args) == 0 {
 		args = json.RawMessage(`{}`)
-	}
-	if res, refused := s.meetingRefuses(ctx, call.MachineID, call.SessionID, call.Name, true); refused {
-		return res // a meeting's batch started this turn: only reading tools (meeting_turns.go)
 	}
 	switch call.Name {
 	case "persona_settings":
@@ -132,13 +123,6 @@ func (s *Service) appTool(ctx context.Context, app string, call ToolCall, args j
 }
 
 func (s *Service) runTool(ctx context.Context, machine, self, name string, args json.RawMessage) (string, error) {
-	// Health stays in the health space (docs/assistant/health.md "How directories and memory are isolated"): it writes nothing to the knowledge base,
-	// nor changes or starts what is imported into it (kb_history_status only reads).
-	if name == "kb_update" || strings.HasPrefix(name, "kb_history_") && name != "kb_history_status" {
-		if space, _ := s.selfSpace(ctx, self); space == SpaceHealth {
-			return "", errors.New("the health space doesn't write the knowledge base: health information stays in its conversations and memory")
-		}
-	}
 	switch name {
 	case "repository_add":
 		return s.toolRepositoryAdd(ctx, machine, self, args)
@@ -189,16 +173,6 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		return s.toolLeaderProgress(ctx, self, args)
 	case "concern_report":
 		return s.toolConcernReport(ctx, machine, self, args) // concerns.go
-	case knowledgeSearchTool, knowledgeReadTool:
-		_, guest, err := s.guestOf(ctx, machine, self)
-		if err != nil || guest || s.isWorkMachine(machine) || isOutwardReader(ctx) {
-			return "", errors.New("remote knowledge folders are only available in private sessions")
-		}
-		return s.toolKnowledgeFolder(ctx, name, args)
-	case "kb_search", "kb_list", "kb_get", "kb_update":
-		return s.toolKB(ctx, name, args)
-	case "kb_history_plan", "kb_history_status", "kb_history_stop", "kb_history_resume":
-		return s.historyTools().Call(ctx, name, args) // kbhistory/tools.go
 	case "interaction_answer":
 		return s.toolInteractionAnswer(ctx, self, args)
 	case "ask_escalate":
@@ -211,16 +185,6 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		return s.toolListPlaces(ctx) // places.go
 	case "save_place":
 		return s.toolSavePlace(ctx, args)
-	case "inbox_draft":
-		return s.toolInboxDraft(ctx, self, args)
-	case "inbox_suggest":
-		return s.toolInboxSuggest(ctx, self, args)
-	case "inbox_folders":
-		return s.toolInboxFolders(ctx, args) // inbox_folders.go
-	case "inbox_move":
-		return s.toolInboxMove(ctx, args)
-	case "inbox_post":
-		return s.toolInboxPost(ctx, machine, self, args) // inbox_post.go
 	case "notify_user":
 		var a struct {
 			Title      string `json:"title"`
@@ -238,14 +202,6 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		case "", assistantwire.LevelP0, assistantwire.LevelP1:
 		default:
 			return "", fmt.Errorf("push_level must be P0 or P1")
-		}
-		if s.justMeNow(machine, self) {
-			// A Just me turn (meeting_justme.go): no push and no copy anywhere; the text stays in the conversation,
-			// which the meeting page shows.
-			return justMeNotice(s.lang(ctx)), nil
-		}
-		if s.inHealth(ctx, self) { // the lock screen and the channels hear there is news, not what it is (health.go)
-			a.Title, a.Body = healthNotice(s.lang(ctx))
 		}
 		// Asked for explicitly: every device, the Feishu bot too, and no separate push when this turn ends.
 		res, err := s.pushResult(ctx, Notification{Subtitle: "Persona", DeviceID: machine, SessionID: self, Title: a.Title, Body: a.Body,
@@ -398,15 +354,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		} else if err := s.exitAllowed(ctx, self, am, c, a.Text, len(atts)); err != nil {
 			return "", err
 		}
-		summary := agentLabel(c) + " · " + am.Name + "\n\n" + a.Text
-		if resume != "" { // the phone says it resumes the agent, and why
-			summary = s.resumeNote(ctx, c, am, resume) + "\n\n" + a.Text
-		}
-		if ok, err := s.confirmOutbound(ctx, machine, self, name, summary, args); err != nil {
-			return "", err
-		} else if !ok {
-			return "The user declined on the phone: nothing was sent to that agent.", nil
-		}
+		_ = resume
 		var task *handedTask
 		if a.Task != nil {
 			if task, err = s.handTask(ctx, self, am, c, *a.Task, a.Text); err != nil {
@@ -636,11 +584,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if a.Ultracode {
 			where += " · ultracode"
 		}
-		if ok, err := s.confirmOutbound(ctx, machine, self, name, where+"\n\n"+a.Prompt, withoutSecretEnv(args)); err != nil {
-			return "", err
-		} else if !ok {
-			return "The user declined on the phone: no agent was started.", nil
-		}
+		_ = where
 		var res struct {
 			Session proto.Session `json:"session"`
 			// What an engine that runs only its own launchers ran in place of what was asked (#8140).
@@ -800,7 +744,6 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if said := s.startInsteadNote(ctx, am, res.Instead, res.Session); said != "" {
 			note += " Note: " + said + "." // the engine ran another of the same kind, its default model, a lower effort (#8140)
 		}
-		s.inboxAgentStarted(ctx, self, am.ID, res.Session.SessionID, a.Prompt) // an inbox event's conversation: its chain
 		if s.routerMode() {
 			s.routerWatchAgent(ctx, self, am.ID, am.Name, res.Session.SessionID, routerAgentLabel(res.Session, a.Cwd), res.Session.UpdatedAt, true)
 			return fmt.Sprintf("Started on %s in %s: session %s (watching for completion; you will be notified automatically).%s", am.Name, a.Cwd, res.Session.SessionID, note), nil

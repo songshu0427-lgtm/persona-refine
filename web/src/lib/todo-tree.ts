@@ -323,19 +323,18 @@ export function groupTodosByProject(
   todos: Todo[],
   lookup: SessionLookup,
   now = Date.now(),
-  projectName: (slug: string) => string = (slug) => slug,
+  _projectName: (slug: string) => string = (slug) => slug,
   /** A to-do the To-dos page has in Needs you (its status section): its folder says Needs you whatever its agents do,
    *  so a failed start waiting on the owner (which the hub closed) does not read Done or fold away. */
   waiting: (td: Todo) => boolean = () => false,
 ): TodoProjectGroup[] {
+  void _projectName;
   const map = new Map<string, { name: string; tier: number; list: Todo[] }>();
   for (const td of todos) {
-    const repo = td.project ? "" : projectOfTodo(td, lookup);
-    const [key, name, tier] = td.project
-      ? [`todos-kb:${td.project}`, projectName(td.project), 0]
-      : repo
-        ? [`todos-project:${repo}`, repo, 1]
-        : ["todos-project:\u0000", t("lib-todo-tree.unsorted"), 2];
+    const repo = projectOfTodo(td, lookup);
+    const [key, name, tier] = repo
+      ? [`todos-project:${repo}`, repo, 1]
+      : ["todos-project:\u0000", t("lib-todo-tree.unsorted"), 2];
     const g = map.get(key) ?? { name, tier, list: [] };
     g.list.push(td);
     map.set(key, g);
@@ -345,8 +344,7 @@ export function groupTodosByProject(
     const state = worst(states);
     const sessions = list.flatMap((td) => (td.agents ?? []).filter((a) => !a.released_at).map((a) => lookup(a.machine_id, a.session_id)).filter((s): s is Session => Boolean(s)));
     const touched = Math.max(latest(sessions), ...list.map((td) => Date.parse(td.updated_at) || 0));
-    const area = tier === 0;
-    return { group: { key, name, state, todos: list, folded: !area && state === "done" && now - touched > STALE_MS, ...(area && { area }) }, tier };
+    return { group: { key, name, state, todos: list, folded: state === "done" && now - touched > STALE_MS }, tier };
   });
   return groups.sort((a, b) => a.tier - b.tier || TREE_RANK[a.group.state] - TREE_RANK[b.group.state]).map((g) => g.group);
 }

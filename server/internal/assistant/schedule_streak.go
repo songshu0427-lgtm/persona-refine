@@ -90,9 +90,6 @@ func (s *Service) pushStreak(t Task, count int, last ScheduleRun) bool {
 	}
 	l := s.lang(ctx)
 	name := t.labelIn(l)
-	if t.Space == SpaceHealth { // the lock screen does not name a health task (health.go)
-		name, _ = healthNotice(l)
-	}
 	why := clip(oneLine(last.Error), 300)
 	if why == "" {
 		why = i18n.T(l, "assistant-schedule.streak_unknown")

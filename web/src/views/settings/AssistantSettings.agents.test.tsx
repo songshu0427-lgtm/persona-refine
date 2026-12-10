@@ -17,7 +17,7 @@ import { resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
 import { toast } from "../../ui/atoms";
 import { AssistantSettings } from "./AssistantSettings";
 
-// Settings › Assistant › Agent follow-up: "Tell the supervisor about new messages on a task" (#4293).
+// Settings › Assistant › Agent follow-up: "Follow up every agent Persona starts" (#3617).
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root;
@@ -29,14 +29,14 @@ let writes: Record<string, unknown>[];
 let answer: (() => Response) | undefined;
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 const flush = async () => { for (let i = 0; i < 8; i++) await act(async () => { await Promise.resolve(); }); };
-const signals = () => host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${t("settings-assistantsettings.inbox_signals")}"]`);
+const agentTasks = () => host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${t("settings-assistantsettings.agent_tasks")}"]`);
 beforeEach(async () => {
   await initI18n("en");
   history.replaceState(null, "", "/settings?tab=persona");
   resetManagerChoice(); setRosterDefault("assistant");
   vi.mocked(toast).mockClear();
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
-  stored = { manager: "assistant", notes: "", agent_tasks: false, inbox_signals: false, archive_closed_days: 3 }; writes = []; answer = undefined;
+  stored = { manager: "assistant", notes: "", agent_tasks: false, archive_closed_days: 3 }; writes = []; answer = undefined;
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input).split("?")[0];
     if (path.endsWith("/assistant")) {
@@ -58,34 +58,33 @@ async function click(node: HTMLElement) { await act(async () => { node.click(); 
 
 it("shows the hub's value, off by default, beside the other follow-up switches", async () => {
   await render();
-  const row = signals()!;
+  const row = agentTasks()!;
   expect(row.getAttribute("aria-checked")).toBe("false");
   expect(host.textContent).toContain("Agent follow-up");
-  expect(host.textContent).toContain("Needs the AI twin");
 });
 
 it("saves only its own field and shows what the hub saved", async () => {
   await render();
-  await click(signals()!);
-  expect(writes).toEqual([{ inbox_signals: true }]);
-  expect(signals()!.getAttribute("aria-checked")).toBe("true");
-  await click(signals()!);
-  expect(writes).toEqual([{ inbox_signals: true }, { inbox_signals: false }]);
-  expect(signals()!.getAttribute("aria-checked")).toBe("false");
+  await click(agentTasks()!);
+  expect(writes).toEqual([{ agent_tasks: true }]);
+  expect(agentTasks()!.getAttribute("aria-checked")).toBe("true");
+  await click(agentTasks()!);
+  expect(writes).toEqual([{ agent_tasks: true }, { agent_tasks: false }]);
+  expect(agentTasks()!.getAttribute("aria-checked")).toBe("false");
   expect(toast).not.toHaveBeenCalled();
 });
 
 it("goes back with the hub's reason when the change is refused", async () => {
   answer = () => json({ error: "Synthetic refusal" }, 403);
   await render();
-  await click(signals()!);
+  await click(agentTasks()!);
   expect(toast).toHaveBeenCalledWith(expect.stringContaining("Synthetic refusal"), "error");
-  expect(signals()!.getAttribute("aria-checked")).toBe("false");
+  expect(agentTasks()!.getAttribute("aria-checked")).toBe("false");
 });
 
 it("has no row on a hub before it", async () => {
-  delete stored.inbox_signals;
+  delete stored.agent_tasks;
   await render();
-  expect(signals()).toBeNull();
+  expect(agentTasks()).toBeNull();
   expect(host.textContent).toContain("Agent follow-up"); // the group's other rows stay
 });

@@ -35,7 +35,7 @@ describe("routes under a sub-path", () => {
     { name: "persona", sid: "c 1" },
     { name: "session", mid: "laptop", sid: "abc", view: "term" },
     { name: "tab", mid: "laptop", space: "w1", slot: "2", sid: "abc" },
-    { name: "inbox", id: "lark:feed:1" },
+    { name: "todos", id: "t1" },
     { name: "machines" },
     { name: "machine", mid: "laptop" },
     { name: "terminal", mid: "laptop", id: "pane:w1:p2" },

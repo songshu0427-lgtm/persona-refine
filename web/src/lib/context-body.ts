@@ -10,3 +10,9 @@ import { CONTEXT_CLOSE_RE as CLOSE_RE } from "./compatibility";
 export function contextBody(text: string): string {
   return text.replace(CLOSE_RE, "").replace(CLOSE_RE, (tag) => `&lt;${tag.slice(1)}`);
 }
+
+/** `<persona-context kind="…" title="…" url="…">` wrapper with escaped attributes and sanitized closing tags. */
+export function contextXml(c: { kind: string; title: string; url?: string; text: string }): string {
+  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return `<persona-context kind="${esc(c.kind)}" title="${esc(c.title)}" url="${esc(c.url ?? "")}">\n${contextBody(c.text)}\n</persona-context>`;
+}

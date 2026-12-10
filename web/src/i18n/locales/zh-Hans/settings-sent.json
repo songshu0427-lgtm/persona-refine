@@ -97,5 +97,7 @@
   "recall_unavailable": "连接器已关闭、未登录或离线。请打开或登录后再试。",
   "recall_no_database": "这个 Hub 没有数据库，不能撤回消息。",
   "recall_unknown": "不确定消息是否已被删除。可以再试一次确认。",
-  "recall_refused": "消息没有撤回：{detail}"
+  "recall_refused": "消息没有撤回：{detail}",
+  "kind_mail": "邮件",
+  "lark": "飞书"
 }

@@ -14,7 +14,7 @@ import { defaults, elicitationDraft, elicitationResolution, elicitationSource, f
 import { answerLines } from "../../lib/answered";
 import { answerBlock, interactionCanAnswer, sessionTitle } from "../../lib/format";
 import { modeTitle, PERMISSION_MODES } from "../../lib/session-actions";
-import { interactionAsk } from "../../lib/inbox";
+import { interactionAsk } from "../../lib/interaction-text";
 import { plainMarkdown } from "../../lib/plain-markdown";
 import { cardToolName, mcpServerLabel } from "../../lib/turns";
 import { isSecretHandoff, isSecretRun, optionDisplay, secretHandoffInput, secretRunInput } from "../../lib/tool-detail";

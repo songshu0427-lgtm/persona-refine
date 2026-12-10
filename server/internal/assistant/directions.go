@@ -92,16 +92,8 @@ func directionName(d *direction, title, projectName string) string {
 }
 
 // projectNames are the knowledge base's project names by slug; false when it could not be read.
-func (s *Service) projectNames(ctx context.Context) (map[string]string, bool) {
-	e, err := s.kbGet(ctx)
-	if err != nil || e == nil {
-		return nil, false
-	}
-	out := map[string]string{}
-	for _, p := range e.Store.Projects() {
-		out[p.Slug] = p.Name
-	}
-	return out, true
+func (s *Service) projectNames(context.Context) (map[string]string, bool) {
+	return nil, false
 }
 
 // nameOf is direction d's name with the project names pn (ok false: unreadable; then a project's name last told

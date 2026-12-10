@@ -160,7 +160,7 @@ func isAssistantSession(sess *proto.Session, dir, manager string) bool {
 	if sess.PaneID != "" || sess.Cwd == "" {
 		return false
 	}
-	if isMeetingRoomCwd(sess.Cwd) || sess.Origin == OriginMeeting {
+	if isMeetingRoomCwd(sess.Cwd) {
 		return true
 	}
 	if dir == "" {

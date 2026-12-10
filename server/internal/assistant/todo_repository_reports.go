@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
 type todoRepositoryImportStore interface {
@@ -88,12 +89,8 @@ func (s *Service) toolTodoRepositoryLinksAdd(ctx context.Context, machine, self,
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return "", err
 	}
-	todo, ok := s.todoNow(in.ID)
-	if !ok {
+	if _, ok := s.todoNow(in.ID); !ok {
 		return "", db.ErrTodoNotFound
-	}
-	if ok, err := s.confirmOutbound(ctx, machine, self, name, todo.Title, args); err != nil || !ok {
-		return todoNotAllowed(err)
 	}
 	if _, ok := s.store().(todoRepositoryImportStore); !ok {
 		return "", repository.Problem("store_unavailable")
@@ -175,9 +172,11 @@ func (s *Service) agentRepositoryTool(ctx context.Context, machine, session, nam
 }
 
 // taskRepositoryReportLinks are the addresses in an agent's report, without the punctuation after them.
+var reportLinkURL = lazyre.New(`https?://[^\s<>"` + "`" + `]+`)
+
 func taskRepositoryReportLinks(text string) []string {
 	urls := []string{}
-	for _, raw := range inboxTaskURL.FindAllString(text, -1) {
+	for _, raw := range reportLinkURL.FindAllString(text, -1) {
 		urls = append(urls, strings.TrimRight(raw, ".,;:!?)]}，。；：！）》」』")) // i18n-ignore: report punctuation, not displayed text
 	}
 	return urls

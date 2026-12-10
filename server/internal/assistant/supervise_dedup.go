@@ -31,12 +31,6 @@ func digestFingerprint(e prompts.SuperviseEntry, g superviseSignal) (string, str
 		sum := sha256.Sum256(key)
 		return string(key), hex.EncodeToString(sum[:])
 	}
-	if g.Kind == sigInbox && g.Inbox != nil && g.Inbox.ToAgent == "unhandled" {
-		// An unhandled source is not new when its recipient or last reply changes.
-		key, _ := json.Marshal([]string{g.Todo, g.Kind, g.Key})
-		sum := sha256.Sum256(key)
-		return string(key), hex.EncodeToString(sum[:])
-	}
 	// State timestamps and elapsed minutes deliberately do not participate: a new
 	// turn or a periodic sweep is not new information when the last summary is unchanged.
 	parts := []string{g.Todo, g.Machine, e.Machine, g.Session, e.AgentID, g.Kind, g.Report}
@@ -76,7 +70,7 @@ func digestFingerprint(e prompts.SuperviseEntry, g superviseSignal) (string, str
 // words stay the same.
 func keyIsNews(kind string) bool {
 	switch kind {
-	case sigParkedDue, sigParkDecided, sigInbox, sigOwnerCannot, sigRecheck, sigUndecidable, sigFailed, sigStarted, sigAllStopped, sigDecisionReply:
+	case sigParkedDue, sigParkDecided, sigOwnerCannot, sigRecheck, sigUndecidable, sigFailed, sigStarted, sigAllStopped, sigDecisionReply:
 		return true
 	}
 	return false
@@ -139,9 +133,6 @@ func (s *Service) reserveSupervisionDelivery(ctx context.Context, entries []prom
 		fingerprint := superviseFingerprint{Hash: hash, At: now.UTC(), Permanent: signals[i].Kind == sigPRConflict || signals[i].Kind == sigDraftPR}
 		if signals[i].Kind == sigAllStopped {
 			fingerprint.Todo = signals[i].Todo
-		}
-		if g := signals[i]; g.Kind == sigInbox && g.Inbox != nil && g.Inbox.ToAgent == "unhandled" {
-			fingerprint.Todo = g.Todo
 		}
 		next[key] = fingerprint
 		out, kept = append(out, entry), append(kept, signals[i])
@@ -261,10 +252,8 @@ func (s *Service) restoreDigest(signals []superviseSignal, at, prev time.Time) {
 		if b.sent[g.id()] == g.Key {
 			delete(b.sent, g.id())
 		}
-		if cur, newer := b.pending[g.id()]; !newer {
+		if _, newer := b.pending[g.id()]; !newer {
 			b.pending[g.id()] = g
-		} else if g.Kind == sigInbox && cur.Key != g.Key {
-			b.pending[g.id()] = joinInbox(g, cur) // the newer item, with the messages of both
 		}
 	}
 	s.retryDigestLocked(s.superviseTimings().urgent)

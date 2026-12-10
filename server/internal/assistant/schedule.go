@@ -755,13 +755,6 @@ func (s *Service) toolScheduleFollowup(ctx context.Context, machine, sessionID s
 		push = &p
 	}
 	var inbox *string
-	if a.Inbox != nil {
-		m, err := inboxArg(*a.Inbox)
-		if err != nil {
-			return "", err
-		}
-		inbox = &m
-	}
 	prompt := stripScheduleHeader(a.Prompt)
 	if prompt == "" {
 		return "", errors.New("prompt is required")
@@ -1073,10 +1066,6 @@ func (s *Service) deleteTaskFrom(ctx context.Context, id, sessionID string) (boo
 	}
 	i := sc.indexLocked(id)
 	if i >= 0 {
-		if err := s.keepWorkoutReceipt(ctx, sc.tasks[i]); err != nil {
-			sc.mu.Unlock()
-			return false, err
-		}
 		tasks := slices.Delete(slices.Clone(sc.tasks), i, i+1)
 		if err := s.saveLocked(sc, tasks); err != nil {
 			sc.mu.Unlock()
@@ -1146,9 +1135,6 @@ func (s *Service) describeSchedule(ctx context.Context, space string) string {
 		if t.pushesOnlyAsked() {
 			b.WriteString(", " + pushText(t))
 		}
-		if t.Inbox != inboxOff {
-			b.WriteString(", " + inboxModeText(t))
-		}
 		if t.LastStatus != "" {
 			fmt.Fprintf(&b, ", last run %s %s", t.lastShown().In(loc).Format("01-02 15:04"), t.LastStatus)
 		}
@@ -1209,13 +1195,6 @@ func (s *Service) toolScheduleRoutine(ctx context.Context, machine, self string,
 		push = &p
 	}
 	var inbox *string
-	if a.Inbox != nil {
-		m, err := inboxArg(*a.Inbox)
-		if err != nil {
-			return "", err
-		}
-		inbox = &m
-	}
 	loc := s.location(ctx)
 	now := time.Now()
 	end, hasUntil, clearUntil, err := untilIn(a.Until, now, loc)
@@ -1402,9 +1381,6 @@ func checkTask(t *Task, now time.Time) error {
 	if err := checkPush(t.Push); err != nil {
 		return err
 	}
-	if err := checkInbox(t.Inbox); err != nil {
-		return err
-	}
 	if t.Launcher != "" && !launcherName.MatchString(t.Launcher) {
 		return i18n.Err("assistant-schedule.bad_launcher", i18n.Args{"launcher": strconv.Quote(t.Launcher)})
 	}
@@ -1473,7 +1449,6 @@ func weekdayText(ds []int) string {
 // knowledge base.
 func (s *Service) Run(ctx context.Context) {
 	s.running.Store(&ctx)
-	go s.transcriptionReadyLoop(ctx)
 	recoverCtx, cancel := context.WithTimeout(ctx, taskFailTimeout)
 	if err := s.recoverTaskStarts(recoverCtx, s.tasks.recoverBefore); err != nil {
 		s.logf("recover interrupted task starts: %v", err)
@@ -1490,8 +1465,6 @@ func (s *Service) Run(ctx context.Context) {
 	go s.remindLoop(ctx)         // the todos' reminders (todo_plan.go)
 	go s.urgentLoop(ctx)         // urgent calls' retries and reminders (urgent_call_loop.go)
 	go s.channelLoop(ctx)        // the channels' runs that lost their watcher (channels.go)
-	go s.kbLoop(ctx)             // the knowledge base (kb.go)
-	go s.kbHistoryLoop(ctx)      // importing chats' older history into it, off by default (kbhistory/history.go)
 	go s.memoryDreamLoop(ctx)    // consolidating assistant memory, off by default
 	go s.memoryMergeLoop(ctx)    // telling the user what the node merged into the one memory (memory_merge.go)
 	go s.viewActionLoop(ctx)     // durable card reply outbox
@@ -1709,7 +1682,7 @@ func (s *Service) runDue(ctx context.Context, now time.Time) {
 	// A one-off that ran a day ago is only history now.
 	kept := tasks[:0:0]
 	for _, t := range tasks {
-		if t.done() && now.Sub(t.LastRun) > doneKeep && s.keepWorkoutReceipt(ctx, t) == nil {
+		if t.done() && now.Sub(t.LastRun) > doneKeep {
 			changed = true
 			continue
 		}
@@ -1902,9 +1875,7 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 			}
 		}()
 	}
-	if kb {
-		t.kbDir = s.kb.dir // the hint names where the knowledge base is, not the default
-	}
+	_ = kb
 	t.factsText = s.runFacts(ctx, t, time.Now()) // the run's facts, worked out once (north_star.go)
 	isolateScheduledConversation(&t, s.mayBeMainNow(ctx))
 	// A schedule the owner let start some kinds by itself runs each round in a new conversation of its own whose
@@ -2027,7 +1998,7 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 // with no agent: it says so before starting anything, and the run goes on in it without the profile (#6884).
 func (s *Service) resumeOwn(ctx context.Context, machine, sid string, params map[string]any) error {
 	if c, ok := s.session(ctx, machine, sid); ok && signedOut(c) && (c.Agent == "" || c.Agent == "claude") {
-		params["config_dir"] = meetingProfile
+		params["config_dir"] = signedInProfile
 	}
 	err := s.call(ctx, machine, DeviceAssistantSend, params, nil)
 	if _, asked := params["config_dir"]; asked && (nodeOutdated(err) || profileRefused(err)) {
@@ -2054,9 +2025,6 @@ func (s *Service) oneOffNotStarted(ctx context.Context, t Task, run ScheduleRun)
 	}
 	l := s.lang(ctx)
 	name := t.labelIn(l)
-	if t.Space == SpaceHealth { // the lock screen does not name a health task (health.go)
-		name, _ = healthNotice(l)
-	}
 	s.push(ctx, Notification{Title: i18n.T(l, "assistant-schedule.run_failed", i18n.Args{"name": name}), Body: clip(oneLine(run.Error), 300)})
 	if run.Retried {
 		return
@@ -2114,9 +2082,6 @@ func (s *Service) tellWaitingSkip(ctx context.Context, t Task, m Device) {
 	}
 	l := s.lang(ctx)
 	name := t.labelIn(l)
-	if t.Space == SpaceHealth { // the lock screen does not name a health task (health.go)
-		name, _ = healthNotice(l)
-	}
 	s.push(ctx, Notification{Subtitle: m.Name, DeviceID: m.ID, SessionID: t.RunSessionID,
 		Title: i18n.T(l, "assistant-schedule.waiting_skipped", i18n.Args{"name": name}), Body: i18n.T(l, "assistant-schedule.waiting_skipped_body")})
 }
@@ -2224,9 +2189,6 @@ func (s *Service) watchScheduledRun(run ScheduleRun, t Task, m Device) {
 	run.Status, run.Error = runFailed, text
 	s.finishScheduledTodo(ctx, t, run)
 	name := t.labelIn(s.lang(ctx))
-	if t.Space == SpaceHealth { // the lock screen does not name a health task (health.go)
-		name, _ = healthNotice(s.lang(ctx))
-	}
 	if briefing {
 		s.briefFallback(ctx, run, t, m)
 	} else if !streak { // the streak notice already said it failed, with this reason
@@ -2618,7 +2580,7 @@ func (s *Service) forgetConversation(ctx context.Context, id string) (Task, bool
 // runs are above instead. The task's prompt is always there: it may have been edited, or compacted away.
 func taskPrompt(t Task, due, now time.Time, loc *time.Location, manual, kb, continued bool) string {
 	r := prompts.TaskRun{Label: t.label(), TodoID: t.TodoID, Once: t.Repeat == repeatOnce, Interval: t.Repeat == repeatInterval, Due: due.In(loc),
-		Prompt: t.Prompt, KBHint: kb && t.calendar(), KnowledgeDir: t.kbDir, Continued: continued, PushAsked: t.pushesOnlyAsked(), InboxWorthy: t.inboxWorthy(), InboxEvery: t.inboxEvery(), Facts: t.factsText, State: taskStatePrompt(t)}
+		Prompt: t.Prompt, KBHint: false, Continued: continued, PushAsked: t.pushesOnlyAsked(), Facts: t.factsText, State: taskStatePrompt(t)}
 	if r.Interval {
 		r.Every = everyText(t.EveryMinutes)
 	}
@@ -2780,11 +2742,6 @@ func (s *Service) scheduleRoutes() {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
 		}
-		inbox, _, err := inboxIn(raw)
-		if err != nil {
-			apierr.Write(w, http.StatusBadRequest, err)
-			return
-		}
 		now := time.Now()
 		end, hasUntil, clearUntil, err := untilIn(raw["until"], now, s.location(r.Context()))
 		if err != nil {
@@ -2806,7 +2763,7 @@ func (s *Service) scheduleRoutes() {
 			return
 		}
 		t := editTask(Task{ID: "task_" + randomHex(4), CreatedAt: now.UTC()}, in, now)
-		t.SessionID, t.Push, t.Inbox, t.RunIf = "", push, inbox, runIf
+		t.SessionID, t.Push, t.RunIf = "", push, runIf
 		if err := editTaskState(&t, in, raw, now); err != nil {
 			writeTaskStateError(w, err)
 			return
@@ -2898,13 +2855,6 @@ func (s *Service) scheduleRoutes() {
 		}
 		if has { // an app that does not know the field leaves it out: the task keeps its push
 			t.Push = push
-		}
-		if mode, has, err := inboxIn(raw); err != nil {
-			sc.mu.Unlock()
-			apierr.Write(w, http.StatusBadRequest, err)
-			return
-		} else if has { // and its inbox setting
-			t.Inbox = mode
 		}
 		if v, ok := raw["facts"]; ok { // and its facts: set only when the body has them
 			if err := json.Unmarshal(v, &t.Facts); err != nil {

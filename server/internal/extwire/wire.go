@@ -26,13 +26,8 @@ var Routes = []string{
 	"/api/v1/connectors/",
 	"/api/v1/bots/",
 	"/api/v1/channels/{id}/bind",
-	"/api/v1/mail/",
-	"/api/v1/imessage",
-	"/api/v1/imessage/",
 	"/api/v1/agents",
 	"/api/v1/agents/",
-	"/api/v1/messaging",
-	"/api/v1/messaging/",
 	"/api/v1/devices/{id}/widgets",
 	"/api/v1/machines/{mid}/computer",
 	"/api/v1/machines/{mid}/computer/",
@@ -43,8 +38,6 @@ var Routes = []string{
 	"/api/v1/iphone",
 	"/api/v1/iphone/",
 	"/api/v1/error-reports",
-	"/api/v1/subscriptions",
-	"/api/v1/subscriptions/",
 }
 
 // KeptRoutes are GET routes whose last answer the hub keeps and gives while the manager is away, so the apps keep

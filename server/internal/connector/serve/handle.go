@@ -13,7 +13,6 @@ import (
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/extension"
-	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -250,26 +249,8 @@ func (s *server) handle(ctx context.Context, method string, params json.RawMessa
 			return nil, err
 		}
 		return sn.Snapshot(ctx, p.TZ)
-	case MItems:
-		is, ok := connector.As[connector.Items](c)
-		if !ok {
-			return nil, noCapability(c, "items")
-		}
-		items, err := is.ItemSource().Items(ctx)
-		if items == nil {
-			items = []kbwire.Item{}
-		}
-		return ItemsResult{Items: items}, err
-	case MDocTitle:
-		is, ok := connector.As[connector.Items](c)
-		if !ok {
-			return nil, noCapability(c, "items")
-		}
-		var p DocTitleParams
-		if err := json.Unmarshal(params, &p); err != nil {
-			return nil, err
-		}
-		return DocTitleResult{Title: is.ItemSource().DocTitle(ctx, p.URL)}, nil
+	case MItems, MDocTitle:
+		return nil, noCapability(c, "items")
 	case MArchiveMedia:
 		am, ok := c.(connector.ArchiveMedia)
 		if _, archive := connector.As[connector.Archive](c); !ok || !archive {

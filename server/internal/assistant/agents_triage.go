@@ -186,16 +186,8 @@ func explicitUserRequest(text string) bool {
 
 // projectsFor are the names of the knowledge base's projects whose directories hold cwd on machine (none when it
 // cannot say): the assistant's own knowledge base (kb.go).
-func (s *Service) projectsFor(ctx context.Context, machine, cwd string) []string {
-	e, err := s.kbGet(ctx)
-	if err != nil || e == nil {
-		return nil
-	}
-	var names []string
-	for _, p := range e.ProjectsForDir(machine, cwd) {
-		names = append(names, p.Name)
-	}
-	return names
+func (s *Service) projectsFor(context.Context, string, string) []string {
+	return nil
 }
 
 // triageWork turns the model's answer into a work state, keeping only what it may say.

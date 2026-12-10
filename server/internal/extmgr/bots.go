@@ -342,9 +342,8 @@ type feishuBotView struct {
 	SourceReportFullReply    bool `json:"source_report_full_reply"`
 	// Target and Agents are the assistant's (feishu.view): where the chat's messages go now, the agents bound to
 	// threads of the chat; left out while it is not connected.
-	Target  string                      `json:"target,omitempty"`
-	Agents  []assistantwire.FeishuAgent `json:"agents,omitempty"`
-	LarkCLI *larkCLIBotView             `json:"larkcli,omitempty"`
+	Target string                      `json:"target,omitempty"`
+	Agents []assistantwire.FeishuAgent `json:"agents,omitempty"`
 }
 
 type botOwnerView struct {
@@ -384,9 +383,7 @@ func (h *Manager) botView(ctx context.Context) feishuBotView {
 	for _, c := range s.TopicChats {
 		v.TopicChats = append(v.TopicChats, botChatView{ChatID: c.ChatID, Name: c.Name, AddedAt: c.At.Unix(), Home: c.ChatID == s.homeChat(), RequireOwnerMention: c.RequireOwnerMention})
 	}
-	botAppID := appID
 	b.mu.Unlock()
-	v.LarkCLI = h.larkCLIView(ctx, botAppID)
 	if chat, err := h.feishuChatView(ctx); err == nil {
 		v.Target, v.Agents = chat.Target, chat.Agents
 	}
@@ -456,16 +453,6 @@ func (h *Manager) botRoutes(api *http.ServeMux) {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		if in.LarkCLIProfile != nil {
-			if fixed := h.configuredLarkCLIProfile(); fixed != "" {
-				writeErrCode(w, http.StatusConflict, "larkcli_profile_fixed", fmt.Errorf("lark-cli profile is fixed by manager.json: %s", fixed))
-				return
-			}
-			if err := h.validateLarkCLIProfile(r.Context(), *in.LarkCLIProfile); err != nil {
-				writeErr(w, http.StatusBadRequest, err)
-				return
-			}
-		}
 		nudge, err := nudgeAfterValue(in.NudgeAfter)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
@@ -529,12 +516,6 @@ func (h *Manager) botRoutes(api *http.ServeMux) {
 		}
 		if reportDelay != nil || in.SourceReportFullReply != nil {
 			if err := h.setSourceReportSettings(r.Context(), reportDelay, in.SourceReportFullReply); err != nil {
-				writeErr(w, http.StatusInternalServerError, err)
-				return
-			}
-		}
-		if in.LarkCLIProfile != nil {
-			if err := h.setLarkCLIProfile(r.Context(), *in.LarkCLIProfile); err != nil {
 				writeErr(w, http.StatusInternalServerError, err)
 				return
 			}
@@ -707,16 +688,7 @@ func (h *Manager) updateBot(ctx context.Context, enabled *bool, appID, secret, d
 	if reconnect {
 		h.restartBot()
 	}
-	if creds {
-		syncCtx := h.ctx
-		if syncCtx == nil {
-			syncCtx = context.Background()
-		}
-		if err := h.syncLarkCLIProfile(syncCtx); err != nil {
-			h.logf("larkcli profile sync: %v", err)
-		}
-		h.refreshLarkCLIConnector(syncCtx)
-	}
+	_ = creds
 	h.sendReport()
 	return nil
 }

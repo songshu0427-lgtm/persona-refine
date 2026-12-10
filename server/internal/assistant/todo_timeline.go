@@ -13,7 +13,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/todo/timeline"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -98,125 +97,8 @@ func (s *Service) todoTimelineRoutes() {
 // a conversation whose space cannot be told (not listed, and no deletion record keeps it), or a run whose link keeps
 // no directory and whose session cannot be read, hides it, and so does a to-do no longer kept. sessions are its active
 // runs' sessions as its view read them (todoFactsOf).
-func (s *Service) todoHistoryHidden(ctx context.Context, id string, sessions []proto.Session, conversations []string) bool {
-	t, ok := s.todoNow(id)
-	if !ok {
-		return true
-	}
-	read := make(map[[2]string]proto.Session, len(sessions))
-	for _, c := range sessions {
-		read[[2]string{c.MachineID, c.SessionID}] = c
-	}
-	unread := map[string]map[string]bool{} // by computer, the runs whose link keeps no directory and the view did not read
-	for _, a := range t.Agents {
-		if identity.InHealthSpace(a.Cwd) { // where the run started, as its link keeps it: its space for good
-			return true
-		}
-		if c, ok := read[[2]string{a.MachineID, a.SessionID}]; ok {
-			if healthRun(c) {
-				return true
-			}
-		} else if a.Cwd == "" {
-			if unread[a.MachineID] == nil {
-				unread[a.MachineID] = map[string]bool{}
-			}
-			unread[a.MachineID][a.SessionID] = true
-		}
-	}
-	told := map[string]bool{}
-	for _, c := range append([]string{t.Origin, supervisorOf(t)}, conversations...) {
-		if c == "" || told[c] {
-			continue
-		}
-		told[c] = true
-		if space, known := s.conversationSpace(ctx, c); !known || space == SpaceHealth {
-			return true
-		}
-	}
-	for machine, ids := range unread {
-		list, err := s.todoRunSessions(ctx, machine, ids)
-		if err != nil {
-			return true
-		}
-		found := map[string]bool{}
-		for _, c := range list {
-			if ids[c.SessionID] {
-				if healthRun(c) {
-					return true
-				}
-				found[c.SessionID] = true
-			}
-		}
-		if len(found) < len(ids) {
-			return true
-		}
-	}
+func (s *Service) todoHistoryHidden(context.Context, string, []proto.Session, []string) bool {
 	return false
-}
-
-// healthRun: session c works in the health space, by its space or its directory (identity.InHealthSpace: this only
-// hides, so a subfolder counts).
-func healthRun(c proto.Session) bool {
-	return spaceOf(c) == SpaceHealth || identity.InHealthSpace(c.Cwd)
-}
-
-// supervisorOf is the conversation that follows to-do t up ("" none).
-func supervisorOf(t Todo) string {
-	if t.Supervision == nil {
-		return ""
-	}
-	return t.Supervision.Supervisor
-}
-
-// conversationSpace is the space of the conversation a to-do names, id ("" the assistant's own, as for no
-// conversation), and whether it could be told. An assistant conversation's as the assistant's machine lists it
-// (selfSpace), else as the record of its deletion keeps it; a task leader's agent (task_leader.go, whose workers' to-dos
-// it opens and supervises) as its run's (leaderSpace). One neither knows (the node not connected yet, the call failed,
-// the conversation no longer listed) is not told.
-func (s *Service) conversationSpace(ctx context.Context, id string) (string, bool) {
-	if machine, sid, ok := parseLeaderRef(id); ok && s.isLeaderSession(machine, sid) {
-		return s.leaderSpace(ctx, s.canonical(machine), sid)
-	}
-	if space, ok := s.selfSpace(ctx, id); ok {
-		return space, true
-	}
-	if row, ok, err := s.deletedConversation(ctx, s.settings(ctx).MachineID, id); err == nil && ok {
-		return row.Space, true
-	}
-	return "", false
-}
-
-// leaderSpace is the space of task leader agent machine/sid, and whether it could be told: by the directory its link
-// keeps, else as its computer lists it.
-func (s *Service) leaderSpace(ctx context.Context, machine, sid string) (string, bool) {
-	s.todos.mu.RLock()
-	cwd := ""
-	for _, t := range s.todos.todos {
-		for _, a := range t.Agents {
-			if a.MachineID == machine && a.SessionID == sid && a.Cwd != "" {
-				cwd = a.Cwd
-			}
-		}
-	}
-	s.todos.mu.RUnlock()
-	if identity.InHealthSpace(cwd) { // a subfolder counts: this only hides
-		return SpaceHealth, true
-	} else if cwd != "" {
-		return "", true
-	}
-	list, err := s.todoRunSessions(ctx, machine, map[string]bool{sid: true})
-	if err != nil {
-		return "", false
-	}
-	for _, c := range list {
-		if c.SessionID == sid {
-			if healthRun(c) {
-				return SpaceHealth, true
-			}
-			return "", true
-		}
-	}
-	return "", false
 }
 
 // timelinePage is the page GET …/timeline answers of rounds (oldest first): the latest limit before the round whose id

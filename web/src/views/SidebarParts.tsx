@@ -4,8 +4,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../i18n";
 import { resolveTab } from "../lib/herdr-tree";
-import { useInboxBadge } from "../lib/inbox";
-import { useLarkHome } from "../lib/lark-chats";
 import { agentKey } from "../lib/pins";
 import { NAV_PAGES, extensionNavKey, sidebarActiveKey } from "../lib/persona-nav";
 import { arrangeSections, useSidebarPrefs } from "../lib/sidebar-pages";
@@ -19,7 +17,7 @@ import { scoped, useScope, useScopedCounts, useScopedTodos } from "../lib/curren
 import { triageTodos } from "../lib/todo-triage";
 import { makeSessionLookup } from "../lib/todos";
 import { useRestoredTodos } from "../lib/todo-restore";
-import { useLarkOn, useStore } from "../lib/store";
+import { useStore } from "../lib/store";
 import { connPhase } from "../lib/connection";
 import { useWorkspaceBoardSetting } from "../lib/workspace-board-setting";
 import type { Session } from "../lib/types";
@@ -80,7 +78,6 @@ export function useNavPages() {
   const todos = useScopedTodos();
   const todosSupported = useStore((s) => s.todosSupported);
   const sidebarPrefs = useSidebarPrefs();
-  const inboxVisible = !sidebarPrefs.hidden.includes("inbox");
   const todosVisible = todosSupported !== false && !sidebarPrefs.hidden.includes("todos");
   // The To-dos page's open count (#3156): not shelved, not finished; quiet tasks (#1731) are told about in the main
   // conversation, not counted here. Skip triage work when To-dos is hidden under More.
@@ -91,11 +88,6 @@ export function useNavPages() {
     [todosVisible, todos, agentSessions, restored],
   );
   const counts = useScopedCounts();
-  const inbox = useInboxBadge(inboxVisible);
-  const larkSwitch = useLarkHome();
-  const lark = useLarkOn();
-  // "Messages" needs the hub to read Feishu (feature `lark`) as well as this browser's switch
-  const larkHome = larkSwitch && lark;
   const extensionPages = useExtensionSlot("nav_page");
   // off unless turned on in Settings › General › Agent (#2475); null until the hub answered
   const board = useWorkspaceBoardSetting().enabled;
@@ -104,13 +96,9 @@ export function useNavPages() {
   const main = assistant?.main ? assistant.conversations.find((c) => c.session_id === assistant.main) : undefined;
   const page: Record<(typeof NAV_PAGES)[number], NavPage | false> = {
     home: { k: "home", to: { name: "home" }, icon: "home", label: t("sidebar.nav_home"), short: t("sidebar.nav_home_short"), badge: counts.badge || undefined, badgeTone: "attention" },
-    inbox: { k: "inbox", to: { name: "inbox" }, icon: "inbox", label: t("sidebar.nav_inbox"), short: t("sidebar.nav_inbox_short"), badge: inbox || undefined, badgeTone: "attention", title: inbox ? t("sidebar.inbox_badge_title", { count: inbox }) : undefined },
-    health: { k: "health", to: { name: "health" }, icon: "heart", label: t("sidebar.nav_health"), short: t("sidebar.nav_health_short") },
-    messages: larkHome && { k: "messages", to: { name: "messages" }, icon: "chat", label: t("sidebar.nav_messages") },
     "workspace-board": boardOn && { k: "workspace-board", to: { name: "workspace-board" }, icon: "layers", label: t("sidebar.nav_board"), short: t("sidebar.nav_board_short") },
     todos: todosSupported !== false && { k: "todos", to: { name: "todos" }, icon: "todo", label: t("sidebar.nav_todos"), badge: uncompletedTodosCount || undefined },
     routines: { k: "routines", to: { name: "routines" }, icon: "clock", label: t("sidebar.nav_routines"), short: t("sidebar.nav_routines_short") },
-    kb: { k: "kb", to: { name: "kb" }, icon: "book", label: t("sidebar.nav_kb"), short: t("sidebar.nav_kb_short") },
     machines: { k: "machines", to: { name: "machines" }, icon: "machine", label: t("sidebar.nav_machines"), short: t("sidebar.nav_machines_short"), hint: total ? `${online}/${total}` : undefined },
     terminal: false, // History belongs to Agents, not the general Pages grid (#10240).
     settings: { k: "settings", to: { name: "settings" }, icon: "gear", label: t("sidebar.nav_settings") },

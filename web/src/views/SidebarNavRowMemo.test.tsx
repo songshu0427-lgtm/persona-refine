@@ -45,7 +45,7 @@ const agents: AgentSession[] = ["a1", "a2", "a3"].map((id, i) => ({ id: `example
 const answers: Record<string, unknown> = { "/api/v1/sessions": { sessions }, "/api/v1/machines": { machines }, "/api/v1/agents/sessions": { sessions: agents }, "/api/v1/agents": { sources: [{ source: "example", enabled: true }] } };
 
 // built once here: the counting href() would count these calls too
-const pagePaths = ["home", "inbox", "settings"].map((name) => href({ name } as Parameters<typeof href>[0]));
+const pagePaths = ["home", "routines", "settings"].map((name) => href({ name } as Parameters<typeof href>[0]));
 const agentPaths = agents.map((a) => href({ name: "agents", id: a.id }));
 const homePath = pagePaths[0];
 const sum = (m: Map<string, number>, keys: string[]) => keys.reduce((n, k) => n + (m.get(k) ?? 0), 0);
@@ -98,7 +98,7 @@ describe("a sessions push", () => {
 
   it("still re-renders Home when its badge changes", async () => {
     await act(() => refresh());
-    act(() => root.render(<Sidebar route={{ name: "inbox" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    act(() => root.render(<Sidebar route={{ name: "routines" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
     const home = () => host.querySelector<HTMLAnchorElement>(`a[href="${homePath}"]`)!;
     expect(home().textContent).not.toMatch(/1/);

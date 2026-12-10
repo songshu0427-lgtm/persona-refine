@@ -5,7 +5,6 @@ import { ago } from "../lib/format";
 import { composing } from "../lib/send-history";
 import { useAgentSessions } from "../lib/sessions";
 import { refresh, refreshTodos, setSpacesSupported, useStore } from "../lib/store";
-import { projectNames, useTodoProjects } from "../lib/todo-projects";
 import {
   createTodo,
   isLegacySpacesRouteError,
@@ -273,11 +272,10 @@ export function LinkTodoDialog({
 function TodoChoices({ todos, currentTodoId, busy, onPick }: { todos: Todo[]; currentTodoId?: string; busy: boolean; onPick: (todo: Todo) => void }) {
   const sessions = useAgentSessions();
   const lookup = useMemo(() => makeSessionLookup(sessions), [sessions]);
-  const project = projectNames(useTodoProjects());
   const now = useNow(60_000);
   const [query, setQuery] = useState("");
   const searchable = todos.length >= LINK_SEARCH_FROM;
-  const shown = searchable ? matchTodos(todos, query, project) : todos;
+  const shown = searchable ? matchTodos(todos, query) : todos;
   return (
     <>
       {searchable && (
@@ -303,7 +301,7 @@ function TodoChoices({ todos, currentTodoId, busy, onPick }: { todos: Todo[]; cu
             const isCurrent = todo.id === currentTodoId;
             const status = todoStatus(todo, lookup);
             const tone = TODO_STATUS_INFO[shownStatus(todo, status)].tone;
-            const where = [todo.project ? project(todo.project) : "", ago(todo.updated_at, now, "narrow")].filter(Boolean);
+            const where = [todo.project ?? "", ago(todo.updated_at, now, "narrow")].filter(Boolean);
             return (
               <button
                 key={todo.id}

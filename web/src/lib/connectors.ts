@@ -6,7 +6,7 @@
 //
 // The pure parts (state words, rows, sign-in checks, footers, thread pages) are plain functions for the tests.
 
-import { formatList, formatNumber, t } from "../i18n";
+import { formatList, t } from "../i18n";
 import { api, enc } from "./api";
 import { itemHeaders } from "./manager-choice";
 
@@ -109,12 +109,6 @@ export interface GitHubAuth {
   missing?: GitHubMissing[];
 }
 
-export interface GitHubInboxOptions {
-  ci: string;
-  muted_repos: string[];
-  ignore_branches?: string[];
-}
-
 // ── one connector ────────────────────────────────────────
 
 /** Its state in a word or two. A state this page does not know (a newer hub's) is not "Error". */
@@ -214,8 +208,6 @@ export type BrandId = "github" | "telegram" | "lark";
  * wording in its manifest is a protocol question, not settled here. */
 interface ConnectorProfile {
   brand?: BrandId;
-  /** The inbox button for an item answered in the app itself ("Reply in Telegram"). */
-  openTitle?: string;
   /** What switching it on brings in, in the switch's footer; the default is "its content". */
   reads?: string;
   /** The sign-in step's footer: where the credentials live and what is shown of them. */
@@ -233,7 +225,6 @@ const PROFILES = new Map<string, ConnectorProfile>([
     "telegram",
     {
       brand: "telegram",
-      openTitle: t("lib-connectors.telegram_open_title"),
       reads: t("lib-connectors.telegram_reads"),
       signInFooter: t("lib-connectors.telegram_sign_in_footer"),
       logoutEndsRemoteSession: true,
@@ -244,11 +235,6 @@ const PROFILES = new Map<string, ConnectorProfile>([
 /** Which mark a connector has of its own; others draw the generic one. */
 export function connectorBrand(id: string): BrandId | undefined {
   return PROFILES.get(id)?.brand;
-}
-
-/** The inbox button for a connector's item that is answered in the app itself; undefined for a connector with no wording of its own. */
-export function connectorOpenTitle(id: string): string | undefined {
-  return PROFILES.get(id)?.openTitle;
 }
 
 // ── its page ─────────────────────────────────────────────
@@ -268,15 +254,6 @@ export function signInFooter(c: HubConnector): string {
 export function logoutMessage(c: HubConnector): string {
   if (PROFILES.get(c.id)?.logoutEndsRemoteSession) return t("lib-connectors.logout_remote", { name: c.name });
   return t("lib-connectors.logout");
-}
-
-export function feedsFooter(c: HubConnector): string {
-  const lines: string[] = [];
-  if (c.archive !== undefined) {
-    lines.push(c.archive ? t("lib-connectors.feeds_archive_on", { name: c.name }) : t("lib-connectors.feeds_archive_off", { name: c.name }));
-  }
-  if (c.inbox === false) lines.push(t("lib-connectors.feeds_inbox_off"));
-  return lines.join("\n");
 }
 
 export function deletedLine(r: ConnectorDeleted, withInbox = true): string {
@@ -362,23 +339,13 @@ export function githubScopeAdvice(auth: GitHubAuth, missing: GitHubMissing[]): s
   return t("lib-connectors.scope_advice_gh", { machine, scopes: names, command: `gh auth refresh -s ${missing.map((m) => m.scope).join(",")}` });
 }
 
-/** GitHub's inbox options as the hub gives them, or null when it gives none (or not that shape). */
-export function githubOptions(raw: unknown): GitHubInboxOptions | null {
-  if (!raw || typeof raw !== "object") return null;
-  const o = raw as Record<string, unknown>;
-  if (typeof o.ci !== "string") return null;
-  const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : undefined);
-  return { ci: o.ci, muted_repos: strings(o.muted_repos) ?? [], ignore_branches: strings(o.ignore_branches) };
-}
-
-/** lark-cli's Inbox options: group chats taken whole, watched documents and Wiki spaces, and whether every comment on
+/** lark-cli's options: group chats taken whole, watched documents and Wiki spaces, and whether every comment on
  * a watched document the user owns comes in (PUT …/larkcli/settings {options}, sent whole). */
 export interface LarkCLIInboxOptions {
   inbox_all_chats: string[];
   documents: string[];
   wiki_spaces: string[];
   owned_all_comments: boolean;
-  /** What counts as Needs you / FYI / Collapsed for these items, in the user's words (empty: the Inbox's own rules). */
   triage_rules: string;
 }
 
@@ -389,30 +356,6 @@ export function larkcliOptions(raw: unknown): LarkCLIInboxOptions | null {
   if (!Array.isArray(o.documents)) return null;
   const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
   return { inbox_all_chats: strings(o.inbox_all_chats), documents: strings(o.documents), wiki_spaces: strings(o.wiki_spaces), owned_all_comments: o.owned_all_comments === true, triage_rules: typeof o.triage_rules === "string" ? o.triage_rules : "" };
-}
-
-/** The CI choices, most quiet first. */
-export const CI_MODES: { value: string; label: string }[] = [
-  { value: "off", label: t("lib-connectors.ci_mode_off") },
-  { value: "default_branch", label: t("lib-connectors.ci_mode_default_branch") },
-  { value: "mine", label: t("lib-connectors.ci_mode_mine") },
-  { value: "all", label: t("lib-connectors.ci_mode_all") },
-];
-
-export function githubInboxFooter(o: GitHubInboxOptions): string {
-  const ci =
-    o.ci === "off" ? t("lib-connectors.ci_off")
-      : o.ci === "default_branch" ? t("lib-connectors.ci_default_branch")
-        : o.ci === "all" ? t("lib-connectors.ci_all")
-          : t("lib-connectors.ci_mine");
-  const auto = formatList(o.ignore_branches ?? ["train/*"], { type: "conjunction", style: "narrow" });
-  return t("lib-connectors.inbox_footer", { ci, auto });
-}
-
-/** A repository to mute: owner/name, not one already muted. */
-export function mutableRepo(input: string, muted: string[]): string | null {
-  const repo = input.trim();
-  return /^[^/\s]+\/[^/\s]+$/.test(repo) && !muted.includes(repo) ? repo : null;
 }
 
 // ── requests ─────────────────────────────────────────────
@@ -431,7 +374,7 @@ export function connectorLogout(id: string): Promise<unknown> {
   return api(`/connectors/${enc(id)}/logout`, { method: "POST" });
 }
 
-/** The switch (`enabled`), "Add to knowledge base" (`archive`), "Add to Inbox" (`inbox`) or its own settings (`options`).
+/** The switch (`enabled`), or its own settings (`options`).
  *  `manager`: whose connector (another manager's extension page names it); none: the default's, or the page's pin. */
 export function setConnector(id: string, body: { enabled?: boolean; archive?: boolean; inbox?: boolean; options?: unknown }, manager?: string): Promise<HubConnector> {
   return api<HubConnector>(`/connectors/${enc(id)}/settings`, { method: "PUT", json: body, headers: itemHeaders(manager) });
@@ -441,41 +384,6 @@ export function deleteConnectorData(id: string): Promise<ConnectorDeleted> {
   return api<ConnectorDeleted>(`/connectors/${enc(id)}/data`, { method: "DELETE" });
 }
 
-export function deleteConnectorArchive(id: string): Promise<ConnectorDeleted> {
-  return api<ConnectorDeleted>(`/connectors/${enc(id)}/archive`, { method: "DELETE" });
-}
-
-// ── Messages (iMessage): "Hand to Persona" and deleting what the hub kept (iOS MessagesConnectorView) ──
-
-/** GET /api/v1/imessage: the Mac's status; `ai` is "Hand to Persona" (absent from a hub before it). */
-export interface IMessageStatus {
-  machine: string;
-  status: string;
-  error?: string;
-  guide?: string[];
-  via?: string;
-  ai?: boolean;
-}
-
-export function imessageStatus(): Promise<IMessageStatus> {
-  return api<IMessageStatus>("/imessage");
-}
-
-/** "Hand to Persona" on or off: off stops at once, what the hub kept stays until deleteIMessageData. */
-export function setIMessageAI(on: boolean): Promise<IMessageStatus> {
-  return api<IMessageStatus>("/imessage/settings", { method: "PUT", json: { ai: on } });
-}
-
-/** What the hub kept of iMessage (knowledge base chats and people, inbox items); the hub refuses while "Hand to Persona" is on. */
-export function deleteIMessageData(): Promise<ConnectorDeleted> {
-  return api<ConnectorDeleted>("/imessage/data", { method: "DELETE" });
-}
-
-/** The words under the "Hand to Persona" switch, as iOS says them. */
-export function imessageAIFooter(on: boolean): string {
-  return on ? t("lib-connectors.imessage_ai_on") : t("lib-connectors.imessage_ai_off");
-}
-
 export function githubAuth(): Promise<GitHubAuth> {
   return api<GitHubAuth>("/connectors/github/auth");
 }
@@ -483,201 +391,4 @@ export function githubAuth(): Promise<GitHubAuth> {
 /** Where GitHub's token comes from: a machine's gh login, or the device flow (machine null). */
 export function setGitHubAuth(machine: string | null): Promise<GitHubAuth> {
   return api<GitHubAuth>("/connectors/github/auth", { method: "PUT", json: machine ? { source: "machine", machine } : { source: "device" } });
-}
-
-// ── threads (an inbox item opened) ───────────────────────
-
-export interface ThreadPerson {
-  id?: string;
-  name: string;
-  avatar?: string;
-}
-
-export interface ThreadMedia {
-  kind: string; // image | sticker | video | voice | file
-  ref?: string;
-  thumb?: string;
-  mime?: string;
-  name?: string;
-  size?: number;
-  duration?: number;
-  width?: number;
-  height?: number;
-  emoji?: string;
-}
-
-export interface ThreadMessage {
-  id: string;
-  at: string;
-  sender: ThreadPerson;
-  mine?: boolean;
-  event?: boolean;
-  text?: string;
-  format?: string; // "" | markdown
-  media?: ThreadMedia[];
-  reply_to?: { id: string; from?: string; text?: string };
-  edited?: boolean;
-  url?: string;
-  kind?: string; // "" | review | code | check
-  review?: string; // approved | changes_requested | commented | dismissed
-  code?: { path: string; line?: number; hunk?: string };
-  check?: { name: string; state: string; url?: string; log?: string };
-}
-
-export interface ThreadChat {
-  id: string;
-  name: string;
-  kind: string; // dm | group | channel | pr | issue
-  url?: string;
-  avatar?: string;
-  members?: number;
-  /** The action that answers here; absent: the user cannot answer in this thread. */
-  reply?: string;
-  state?: string;
-  author?: ThreadPerson;
-  labels?: { name: string; color?: string }[];
-  branch?: { head: string; base: string };
-  body?: string;
-  body_format?: string;
-}
-
-export interface ThreadPage {
-  chat: ThreadChat;
-  messages: ThreadMessage[];
-  before?: string;
-}
-
-export function isChatThread(c?: ThreadChat): boolean {
-  return c?.kind === "dm" || c?.kind === "group" || c?.kind === "channel";
-}
-
-export function isGitHubThread(c?: ThreadChat): boolean {
-  return c?.kind === "pr" || c?.kind === "issue";
-}
-
-export const THREAD_PAGE = 30;
-
-/** `manager`: whose connector it is (an inbox item's, docs/assistant/managers.md "Clients"; none: the default's). */
-export function loadThread(id: string, thread: string, before = "", manager?: string): Promise<ThreadPage> {
-  const q = new URLSearchParams({ thread, limit: String(THREAD_PAGE) });
-  if (before) q.set("before", before);
-  return api<ThreadPage>(`/connectors/${enc(id)}/thread?${q}`, { headers: itemHeaders(manager) });
-}
-
-export function replyInThread(id: string, body: { thread: string; action: string; text: string; reply_to?: string }, manager?: string): Promise<unknown> {
-  return api(`/connectors/${enc(id)}/thread/reply`, { method: "POST", json: body, headers: itemHeaders(manager) });
-}
-
-/** A media ref's URL under /api/ (an <img> adds the token with withToken). */
-export function mediaURL(id: string, ref: string): string {
-  return `/api/v1/connectors/${enc(id)}/media?ref=${encodeURIComponent(ref)}`;
-}
-
-/** An older page put before what is on screen, one copy per id, the page's chat the newest. */
-export function mergeOlder(have: ThreadPage, older: ThreadPage): ThreadPage {
-  const ids = new Set(have.messages.map((m) => m.id));
-  return { chat: have.chat, messages: [...older.messages.filter((m) => !ids.has(m.id)), ...have.messages], before: older.before };
-}
-
-/** The newest page again (after a reply): its messages replace the newest ones, the older ones stay. */
-export function mergeNewest(have: ThreadPage | null, newest: ThreadPage): ThreadPage {
-  if (!have || !newest.messages.length) return newest;
-  const first = newest.messages[0].id;
-  const cut = have.messages.findIndex((m) => m.id === first);
-  if (cut < 0) return newest;
-  return { chat: newest.chat, messages: [...have.messages.slice(0, cut), ...newest.messages], before: have.before };
-}
-
-/** Whether a message starts a new group (another sender, or more than five minutes after the last). */
-export function startsGroup(m: ThreadMessage, prev?: ThreadMessage): boolean {
-  if (!prev || prev.event || m.event || m.reply_to) return true;
-  if ((prev.sender.id || prev.sender.name) !== (m.sender.id || m.sender.name) || !!prev.mine !== !!m.mine) return true;
-  return Date.parse(m.at) - Date.parse(prev.at) > 5 * 60_000;
-}
-
-/** A file / voice message described: example.pdf · 278 KB, voice 0:12. */
-export function mediaLine(m: ThreadMedia): string {
-  const dur = m.duration ? `${Math.floor(m.duration / 60)}:${String(m.duration % 60).padStart(2, "0")}` : "";
-  if (m.kind === "voice") return [t("lib-connectors.media_voice"), dur].filter(Boolean).join(" ");
-  if (m.kind === "video") return [t("lib-connectors.media_video"), dur].filter(Boolean).join(" ");
-  // MB from 1023.5 KB, where the KB figure would round to 1024.
-  const size = m.size ? (m.size >= 1023.5 * 1024 ? `${(m.size / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(m.size / 1024))} KB`) : "";
-  return [m.name || t("lib-connectors.media_file"), size].filter(Boolean).join(" · ");
-}
-
-/** GitHub's state of a pull request / issue in a word. */
-export function githubStateLabel(state?: string, kind?: string): string {
-  switch (state) {
-    case "open":
-      return t("lib-connectors.gh_state_open");
-    case "merged":
-      return t("lib-connectors.gh_state_merged");
-    case "closed":
-      return kind === "issue" ? t("lib-connectors.gh_state_closed") : t("lib-connectors.gh_state_closed_unmerged");
-    case "draft":
-      return t("lib-connectors.gh_state_draft");
-    default:
-      return state ?? "";
-  }
-}
-
-export function reviewLabel(review?: string): string {
-  switch (review) {
-    case "approved":
-      return t("lib-connectors.review_approved");
-    case "changes_requested":
-      return t("lib-connectors.review_changes_requested");
-    case "dismissed":
-      return t("lib-connectors.review_dismissed");
-    default:
-      return t("lib-connectors.review_commented");
-  }
-}
-
-export function checkLabel(state: string): string {
-  switch (state) {
-    case "success":
-      return t("lib-connectors.check_success");
-    case "failure":
-      return t("lib-connectors.check_failure");
-    case "pending":
-      return t("lib-connectors.check_pending");
-    case "skipped":
-      return t("lib-connectors.check_skipped");
-    case "cancelled":
-      return t("lib-connectors.check_cancelled");
-    default:
-      return state;
-  }
-}
-
-/** A label's own color (six hex digits) or none. */
-export function labelColor(color?: string): string | undefined {
-  return color && /^[0-9a-f]{6}$/i.test(color) ? `#${color}` : undefined;
-}
-
-/** Pages a jump to a quote's message reads back at most before giving up (iOS ConnectorThreadModel.jumpPages). */
-export const QUOTE_JUMP_PAGES = 3;
-
-/**
- * The line over a group's or channel's conversation, as iOS ThreadLayout.subtitle: the kind of chat and, when the hub
- * knows (`chat.members`, first page only), how many are in it — "Group chat · 128 members". Nothing for a direct chat.
- */
-export function chatHeadline(chat?: ThreadChat): string | undefined {
-  const n = chat?.members && chat.members > 0 ? chat.members : 0;
-  switch (chat?.kind) {
-    case "group":
-      return n ? t("lib-connectors.chat_group_members", { count: n, n: formatNumber(n) }) : t("lib-connectors.chat_group");
-    case "channel":
-      return n ? t("lib-connectors.chat_channel_members", { count: n, n: formatNumber(n) }) : t("lib-connectors.chat_channel");
-    default:
-      return undefined;
-  }
-}
-
-/** The page with older pages put before it until message [id] is on it (at most [pages] more), and whether it is. */
-export async function reachMessage(have: ThreadPage, id: string, older: (before: string) => Promise<ThreadPage>, pages = QUOTE_JUMP_PAGES): Promise<{ page: ThreadPage; found: boolean }> {
-  let page = have;
-  for (let i = 0; i < pages && !page.messages.some((m) => m.id === id) && page.before; i++) page = mergeOlder(page, await older(page.before));
-  return { page, found: page.messages.some((m) => m.id === id) };
 }

@@ -446,7 +446,7 @@ func (s *Service) setupRead(ctx context.Context, now time.Time) (setupEvidence, 
 		}
 		return s.ruleTodoScope(ctx, t, seen)
 	}
-	ev.health = func(conversation string) bool { return s.inHealth(ctx, conversation) }
+	ev.health = func(string) bool { return false }
 	return ev, nil
 }
 

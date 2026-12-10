@@ -9,7 +9,7 @@ import { sentOwner, subscribeSentOwner } from "../../lib/sent-chat-rules";
 import { SentChatRules } from "./SentChatRules";
 import { formatNumber, t } from "../../i18n";
 import { ago } from "../../lib/format";
-import { conversationRoute } from "../../lib/inbox";
+import { conversationRoute } from "../../lib/conversation-page";
 import { href, onLinkClick } from "../../lib/router";
 import {
   allowedBy, connectorChoices, connectorName, listSent, mergeSent, originInfo, previewLines, recallProblem, recallSent, refreshed, seenConnectors,
@@ -19,7 +19,7 @@ import { useStore } from "../../lib/store";
 import { documentPage, visiblePoll } from "../../lib/visible-poll";
 import { Button, copyText, cx, Dialog, Loading } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
-import { Chip } from "../inbox/InboxParts";
+import { Chip } from "../../ui/Chip";
 import { Group, Pill } from "./SettingsParts";
 
 /** One filter's reading of the ledger: a response that arrives after the filter changed (or the page left) is dropped by `live`. */

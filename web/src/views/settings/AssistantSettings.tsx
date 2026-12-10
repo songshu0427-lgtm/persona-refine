@@ -59,20 +59,10 @@ interface AssistantState extends AgentAutoNamingState {
   /** "Show scheduled task chats" in the sidebar's Recent (#8324): off by default, one value for all of the user's
    *  devices; unset from a hub before it (no switch). All chats' ⋯ menu has the same switch (lib/recent-task-chats.ts). */
   recent_task_chats?: boolean;
-  /** The role a meeting recording pre-selects (#2981, docs/assistant/meeting-minutes.md "Attendance fields"); only from a hub
-   *  that attends meetings. */
-  meeting_attendance_default?: string;
-  /** How many days recordings stay in the knowledge base (#3235), in effect; the phone drops its own older ones too. */
-  recording_days?: number;
-  /** How many days a meeting's minutes stay once its transcript went (#3780), in effect: 0 means forever; finite windows never below `recording_days`. */
-  minutes_days?: number;
   /** "Follow up every agent Persona starts" (#3617, docs/assistant/unified-entry.md "Agent tasks"): off by default; unset
    *  from a hub before it. */
   agent_tasks?: boolean;
   close_ended_terminals?: boolean;
-  /** "Tell supervisors about new messages" (#4293, docs/assistant/unified-entry.md "Supervision (#3124)"): off
-   *  by default; unset from a hub before it. */
-  inbox_signals?: boolean;
   /** "The main chat supervises its own tasks" (#4927, #5082, docs/assistant/unified-entry.md "Background supervisor"):
    *  off by default, which means the built-in background supervisor follows up the tasks no leader supervises; unset
    *  from a hub before it. */
@@ -95,13 +85,6 @@ interface AssistantState extends AgentAutoNamingState {
 const MAX_ARCHIVE_DAYS = 3650;
 /** `idle_close_hours`' upper bound, the hub's (assistant/tasks_idle.go). */
 const MAX_IDLE_HOURS = 8760;
-
-/** `meeting_attendance_default`'s values, in the picker's order. */
-const MEETING_ROLES = ["off", "listener", "participant"] as const;
-
-/** Finite day bounds (docs/protocol/protocol.md). Minutes also accept 0, selected as Forever rather than typed. */
-const RETENTION = { recording_days: { min: 1, max: 365 }, minutes_days: { min: 1, max: 3650 } } as const;
-type Retention = keyof typeof RETENTION;
 
 export function AssistantSettings({ bare }: { /** Without its header (the profile page has its own). */ bare?: boolean } = {}) {
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner);
@@ -159,32 +142,6 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
     } catch (e) {
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally { setReadonlyBusy(false); }
-  };
-  const [meetingBusy, setMeetingBusy] = useState(false);
-  const setMeetingRole = async (role: string) => {
-    setMeetingBusy(true);
-    try {
-      const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { meeting_attendance_default: role } });
-      if (r.manager !== manager || r.meeting_attendance_default !== role) throw new Error(t("settings-assistantsettings.meeting_attendance_unconfirmed"));
-      setInfo((i) => i ? { ...i, meeting_attendance_default: r.meeting_attendance_default } : i);
-    } catch (e) {
-      toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
-    } finally { setMeetingBusy(false); }
-  };
-
-  const [retentionBusy, setRetentionBusy] = useState(false);
-  const [retentionTries, setRetentionTries] = useState(0);
-  // Confirmed by the echo: the hub answers the days in effect (minutes never fewer than the recordings' own).
-  const setRetention = async (field: Retention, days: number) => {
-    setRetentionBusy(true);
-    try {
-      const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { [field]: days } });
-      const want = field === "minutes_days" && days !== 0 ? Math.max(days, r.recording_days ?? days) : days;
-      if (r.manager !== manager || r[field] !== want) throw new Error(t("settings-assistantsettings.retention_unconfirmed"));
-      setInfo((i) => i ? { ...i, recording_days: r.recording_days, minutes_days: r.minutes_days } : i);
-    } catch (e) {
-      toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
-    } finally { setRetentionBusy(false); setRetentionTries((n) => n + 1); }
   };
 
   const [suggestBusy, setSuggestBusy] = useState(false);
@@ -264,17 +221,17 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
   };
 
   const [agentsBusy, setAgentsBusy] = useState(false);
-  // One field of the Agents group (#3617, #3618, #4293, #5082): shown as chosen at once, taken back with the reason when the hub refuses.
-  const setAgents = async (patch: { agent_tasks: boolean } | { close_ended_terminals: boolean } | { inbox_signals: boolean } | { main_supervises_own_tasks: boolean } | { archive_closed_days: number } | { idle_close_hours: number }) => {
+  // One field of the Agents group (#3617, #3618, #5082): shown as chosen at once, taken back with the reason when the hub refuses.
+  const setAgents = async (patch: { agent_tasks: boolean } | { close_ended_terminals: boolean } | { main_supervises_own_tasks: boolean } | { archive_closed_days: number } | { idle_close_hours: number }) => {
     const before = info;
     setAgentsBusy(true);
     setInfo((i) => (i ? { ...i, ...patch } : i));
     try {
       const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: patch });
       // what the hub saved, when it says
-      setInfo((i) => (i ? { ...i, agent_tasks: r.agent_tasks ?? i.agent_tasks, close_ended_terminals: r.close_ended_terminals ?? i.close_ended_terminals, inbox_signals: r.inbox_signals ?? i.inbox_signals, main_supervises_own_tasks: r.main_supervises_own_tasks ?? i.main_supervises_own_tasks, archive_closed_days: r.archive_closed_days ?? i.archive_closed_days, idle_close_hours: r.idle_close_hours ?? i.idle_close_hours } : i));
+      setInfo((i) => (i ? { ...i, agent_tasks: r.agent_tasks ?? i.agent_tasks, close_ended_terminals: r.close_ended_terminals ?? i.close_ended_terminals, main_supervises_own_tasks: r.main_supervises_own_tasks ?? i.main_supervises_own_tasks, archive_closed_days: r.archive_closed_days ?? i.archive_closed_days, idle_close_hours: r.idle_close_hours ?? i.idle_close_hours } : i));
     } catch (e) {
-      setInfo((i) => (i && before ? { ...i, agent_tasks: before.agent_tasks, close_ended_terminals: before.close_ended_terminals, inbox_signals: before.inbox_signals, main_supervises_own_tasks: before.main_supervises_own_tasks, archive_closed_days: before.archive_closed_days, idle_close_hours: before.idle_close_hours } : i));
+      setInfo((i) => (i && before ? { ...i, agent_tasks: before.agent_tasks, close_ended_terminals: before.close_ended_terminals, main_supervises_own_tasks: before.main_supervises_own_tasks, archive_closed_days: before.archive_closed_days, idle_close_hours: before.idle_close_hours } : i));
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally {
       setAgentsBusy(false);
@@ -411,8 +368,8 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
         <TaskTrust manager={manager} machineName={(id) => machines.find((machine) => machine.id === id)?.name || id} />
       </Group>
 
-      {/* Who follows up the main chat's tasks (#5082), following up agents, their tasks' new messages, stopping idle ones and tidying closed ones (#3617, #4293, #4754, #3618): each row only from a hub that has its setting */}
-      {(supportsAgentAutoNaming(info) || typeof info?.main_supervises_own_tasks === "boolean" || typeof info?.agent_tasks === "boolean" || typeof info?.close_ended_terminals === "boolean" || typeof info?.inbox_signals === "boolean" || typeof info?.idle_close_hours === "number" || typeof info?.archive_closed_days === "number") && info && (
+      {/* Who follows up the main chat's tasks (#5082), following up agents, stopping idle ones and tidying closed ones (#3617, #4754, #3618): each row only from a hub that has its setting */}
+      {(supportsAgentAutoNaming(info) || typeof info?.main_supervises_own_tasks === "boolean" || typeof info?.agent_tasks === "boolean" || typeof info?.close_ended_terminals === "boolean" || typeof info?.idle_close_hours === "number" || typeof info?.archive_closed_days === "number") && info && (
         <Group anchor="agents" title={t("settings-assistantsettings.agents_title")}>
           {supportsAgentAutoNaming(info) && <AgentAutoNaming info={info} manager={manager} owner={owner}
             onSaved={(patch) => setInfo((current) => current ? { ...current, ...patch } : current)} />}
@@ -430,11 +387,6 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
           {typeof info.close_ended_terminals === "boolean" && (
             <Row label={t("settings-assistantsettings.close_ended_terminals")} hint={t("settings-assistantsettings.close_ended_terminals_hint")} wrapHint>
               <Switch on={info.close_ended_terminals} onChange={(on) => void setAgents({ close_ended_terminals: on })} disabled={agentsBusy} label={t("settings-assistantsettings.close_ended_terminals")} />
-            </Row>
-          )}
-          {typeof info.inbox_signals === "boolean" && (
-            <Row label={t("settings-assistantsettings.inbox_signals")} hint={t("settings-assistantsettings.inbox_signals_hint")} wrapHint>
-              <Switch on={info.inbox_signals} onChange={(on) => void setAgents({ inbox_signals: on })} disabled={agentsBusy} label={t("settings-assistantsettings.inbox_signals")} />
             </Row>
           )}
           {typeof info.idle_close_hours === "number" && (
@@ -492,32 +444,6 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
           <StandingAuthorizations manager={manager} />
         </Suspense>
       </PageBoundary>
-
-      {typeof info?.meeting_attendance_default === "string" && (
-        <Group anchor="meetings" title={t("settings-assistantsettings.meetings_title")} footer={t("settings-assistantsettings.meeting_attendance_footer")}>
-          <Row label={t("settings-assistantsettings.meeting_attendance")}>
-            <select aria-label={t("settings-assistantsettings.meeting_attendance")} value={info.meeting_attendance_default} disabled={info.manager !== manager || meetingBusy}
-              className="min-w-0 max-w-full rounded-control bg-field px-3 py-2 text-[13px] text-ink shadow-inset-field"
-              onChange={(e) => void setMeetingRole(e.target.value)}>
-              {/* A role this page does not know yet stays shown as it is, not as the first option. */}
-              {!(MEETING_ROLES as readonly string[]).includes(info.meeting_attendance_default) && <option value={info.meeting_attendance_default} disabled>{info.meeting_attendance_default}</option>}
-              {MEETING_ROLES.map((role) => <option key={role} value={role}>{t(`settings-assistantsettings.meeting_attendance_${role}`)}</option>)}
-            </select>
-          </Row>
-        </Group>
-      )}
-
-      {typeof info?.recording_days === "number" && (
-        // A manager from before minutes_days (#3780) deletes a recording's minutes with it: only one that says the minutes'
-        // days promises they stay longer.
-        <Group anchor="recordings" title={t("settings-assistantsettings.recordings_title")}
-          footer={t(typeof info.minutes_days === "number" ? "settings-assistantsettings.recordings_footer" : "settings-assistantsettings.recordings_footer_with_minutes")}>
-          <DaysRow field="recording_days" label={t("settings-assistantsettings.recording_days")} value={info.recording_days} tries={retentionTries}
-            disabled={info.manager !== manager || retentionBusy} onSave={(days) => void setRetention("recording_days", days)} />
-          {typeof info.minutes_days === "number" && <DaysRow field="minutes_days" label={t("settings-assistantsettings.minutes_days")} value={info.minutes_days} tries={retentionTries}
-            disabled={info.manager !== manager || retentionBusy} onSave={(days) => void setRetention("minutes_days", days)} />}
-        </Group>
-      )}
 
       <Group anchor="knows" title={t("settings-assistantsettings.knows_title")} footer={t("settings-assistantsettings.knows_footer")}>
         {info && <AboutMe notesSaves={notesSaves} info={info} onSaved={(notes) => setInfo((i) => (i ? { ...i, notes, notes_effective: notes.trim() } : i))} />}
@@ -710,48 +636,6 @@ function AboutMe({ notesSaves, info, onSaved }: { notesSaves: ReturnType<typeof 
         <Button tone="primary" busy={busy} disabled={!changed} onClick={() => void save()}>{t("common.save")}</Button>
       </div>
     </div>
-  );
-}
-
-/** One retention in days (#3780): saved on Enter or on leaving the field, and only as a whole number within the hub's
- *  bounds (said under it otherwise). The field shows the hub's value again after every try (`tries`), so a refused,
- *  unconfirmed or raised one (minutes never below the recordings' days) shows what is in effect. */
-function DaysRow({ field, label, value, tries, disabled, onSave }: { field: Retention; label: string; value: number; tries: number; disabled: boolean; onSave: (days: number) => void }) {
-  const { min, max } = RETENTION[field];
-  const savedForever = field === "minutes_days" && value === 0;
-  const [forever, setForever] = useState(savedForever);
-  const [draft, setDraft] = useState(String(value));
-  useEffect(() => { setDraft(String(value)); setForever(savedForever); }, [value, tries, savedForever]);
-  const reset = () => { setDraft(String(value)); setForever(savedForever); };
-  const days = Number(draft.trim());
-  const valid = forever || /^\d+$/.test(draft.trim()) && days >= min && days <= max;
-  const commit = () => {
-    if (forever || !valid || disabled) return;
-    if (days !== value) onSave(days);
-    else setDraft(String(value));
-  };
-  return (
-    <Row label={label} hint={valid ? undefined : t("settings-assistantsettings.days_range", { min, max })}>
-      {field === "minutes_days" && <select aria-label={label} value={forever ? "forever" : "days"} disabled={disabled}
-        className={settingsInputClass} onChange={(e) => {
-          if (e.target.value === "forever") {
-            if (!savedForever) onSave(0);
-            else reset();
-          } else {
-            // Exposing the editor must not shorten retention before the user commits their intended days.
-            setDraft(String(value || 365));
-            setForever(false);
-          }
-        }}>
-        <option value="forever">{t("settings-assistantsettings.forever")}</option>
-        <option value="days">{t("settings-assistantsettings.days_unit")}</option>
-      </select>}
-      {!forever && <input type="number" inputMode="numeric" min={min} max={max} step={1} aria-label={label} aria-invalid={!valid || undefined}
-        value={draft} disabled={disabled} onChange={(e) => setDraft(e.target.value)} onBlur={commit}
-        onKeyDown={(e) => { if (e.key === "Enter") commit(); else if (e.key === "Escape") reset(); }}
-        className={`${settingsInputClass} max-w-20 text-right tabular-nums`} />}
-      {field === "recording_days" && <span>{t("settings-assistantsettings.days_unit")}</span>}
-    </Row>
   );
 }
 

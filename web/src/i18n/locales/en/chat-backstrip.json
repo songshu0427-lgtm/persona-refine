@@ -1,6 +1,4 @@
 {
   "handoff_from": "Came from {title} · click to return",
-  "handoff_dismiss": "Hide the way back",
-  "inbox_back_title": "Back to “{title}”",
-  "inbox_back_generic": "Back to this Inbox item"
+  "handoff_dismiss": "Hide the way back"
 }

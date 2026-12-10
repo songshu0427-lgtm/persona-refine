@@ -11,8 +11,6 @@ export function sidebarActiveKey(route: Route, main?: string): string {
       return !route.sid || route.sid === main ? "persona" : `j:${route.sid}`;
     case "persona-new":
       return "j:new";
-    case "health":
-      return "health";
     case "history":
       return route.origin && route.origin !== "all" ? `auto:${route.origin}` : "history";
     case "machine":
@@ -36,9 +34,8 @@ export function firstAndCurrent<T>(list: readonly T[], n: number, isCurrent: (x:
   return current ? [...first, current] : first;
 }
 
-/** The page entries under Persona, in the sidebar's order (the app's "Assistant" first, then the rest of its drawer). "Messages" shows
- * only in a browser that turned on "Show messages on home" (lark-chats.ts), on a hub with feature `lark`. The extensions' pages (nav_page) go right before "Settings". */
-export const NAV_PAGES = ["home", "inbox", "health", "messages", "workspace-board", "todos", "routines", "kb", "machines", "terminal", "settings"] as const;
+/** The page entries under Persona, in the sidebar's order. The extensions' pages (nav_page) go right before "Settings". */
+export const NAV_PAGES = ["home", "workspace-board", "todos", "routines", "machines", "terminal", "settings"] as const;
 
 /**
  * Where the page goes when another assistant becomes the current one (the sidebar's switcher): a page about one thing
@@ -57,10 +54,6 @@ export function routeAfterSwitch(route: Route): Route | null {
       return { name: "persona" };
     case "machine":
       return { name: "machines" };
-    case "inbox":
-      return route.id ? { name: "inbox" } : null;
-    case "kb":
-      return route.id ? { name: "kb", ...(route.kind && { kind: route.kind }) } : null;
     case "todos": {
       if (!route.id) return null;
       const { id: _id, ...list } = route;
@@ -83,5 +76,5 @@ export function routeAfterSwitch(route: Route): Route | null {
  * their own target; the rest are no assistant's (the health space, Messages, the terminals, an extension's page).
  */
 export function reopensOnSwitch(route: Route): boolean {
-  return route.name === "history" || route.name === "profile" || route.name === "routines" || route.name === "kb";
+  return route.name === "history" || route.name === "profile" || route.name === "routines";
 }

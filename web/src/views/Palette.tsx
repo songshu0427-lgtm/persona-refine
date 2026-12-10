@@ -8,8 +8,7 @@ import { credentialOwner, subscribeCredentialOwner, enc, api } from "../lib/api"
 import { machineWithHub } from "../lib/mesh";
 import { createPortal } from "react-dom";
 import { ago, sessionTitle, shortPath, stateOf, tabLabel } from "../lib/format";
-import { appCommands, commandKeys, contextCommands, filterCommands, inboxHits, matchPaletteWords, orderGroups, parseQuery, placeHits, openPaletteWith, setPaletteQuery, terminalHits, usePalette, type InboxHit, type MachinePanes, type PaletteCommand, type PlaceHit, type PlaceInput, type TerminalHit } from "../lib/palette";
-import { isDone, itemRoute, useInbox, type InboxItem } from "../lib/inbox";
+import { appCommands, commandKeys, contextCommands, filterCommands, matchPaletteWords, orderGroups, parseQuery, placeHits, openPaletteWith, setPaletteQuery, terminalHits, usePalette, type MachinePanes, type PaletteCommand, type PlaceHit, type PlaceInput, type TerminalHit } from "../lib/palette";
 import { useNavPages } from "./Sidebar";
 import type { EvidenceSnippet } from "../lib/agent-chatlist-filter";
 import { storedValue } from "../lib/compatibility";
@@ -64,7 +63,6 @@ type Row =
   /** `recent`: in "Recently opened" (#2191), `previous` its first, the one ⌘K ⏎ goes back to. */
   | { kind: "session"; key: string; hit: Hit; recent?: boolean; previous?: boolean }
   | { kind: "pane"; key: string; hit: TerminalHit }
-  | { kind: "inbox"; key: string; hit: InboxHit<InboxItem> }
   | { kind: "place"; key: string; hit: PlaceHit }
   | { kind: "command"; key: string; cmd: PaletteCommand }
   | { kind: "saved"; key: string; item: SavedAgentSearch }
@@ -184,8 +182,6 @@ export function Palette({ open, onClose, onNewAgent, pane, route = HOME, listSho
   // Persona chats found by what was said in them too (#6283): the manager's search, merged into the local matches
   const searchOn = useStore((s) => s.features.includes("assistant_search"));
   const bindings = useBindings();
-  // "Inbox" and "Go to" (the Mac's quick open): the open inbox items, and the sidebar's pages with Persona and "All chats"
-  const inboxItems = useInbox((s) => s.items);
   // every page, the ones under More too: finding a page is what this is for
   const { all: pages } = useNavPages();
   // the pages come anew each render: kept by what they are, so the list (and the highlight under it) stays put
@@ -316,14 +312,13 @@ export function Palette({ open, onClose, onNewAgent, pane, route = HOME, listSho
     ];
     all.sort((a, b) => b.score - a.score || (agentSearch && a.kind === "session" && b.kind === "session" && !a.hit.assistant && !b.hit.assistant
       ? agentSearch.runtimeOrder(a.hit.s, b.hit.s) : byTime(b.at, a.at)));
-    const mail = (operators ? [] : inboxHits(inboxItems.filter((it) => !isDone(it)), text)).map((h) => ({ kind: "inbox" as const, key: h.key, hit: h, score: h.score }));
     const go = (operators ? [] : placeHits(places, text)).map((h) => ({ kind: "place" as const, key: h.key, hit: h, score: h.score }));
     const savedRows: Row[] = !query && !saved.state.unsupported ? (saved.state.document?.searches ?? []).slice(0, 5).map((item) => ({ kind: "saved", key: `saved:${item.id}`, item })) : [];
     // Loaded runtime pages stay reachable; unrelated local groups retain their existing cap.
     let others = 0;
     const window = all.filter((row) => remoteKeys.has(row.key) || others++ < 40);
-    return [...recentRows, ...savedRows, ...orderGroups<Row & { score: number }>([window, mail, go]).flat()];
-  }, [mode, text, operators, agentSearch, sessions, assistant, machines, pins, interactions, machinePanes, inboxItems, places, recentChats, answer, saved.state.document, saved.state.unsupported, runtimeSearch.hits, runtimeSearch.loaded, runtimeSearch.supported, runtimeSearch.loading, runtimeSearch.loadingMore, runtimeSearch.hasMore, runtimeSearch.error, runtimeSearch.moreError, runtimeSearch.mergeHits, revision]);
+    return [...recentRows, ...savedRows, ...orderGroups<Row & { score: number }>([window, go]).flat()];
+  }, [mode, text, operators, agentSearch, sessions, assistant, machines, pins, interactions, machinePanes, places, recentChats, answer, saved.state.document, saved.state.unsupported, runtimeSearch.hits, runtimeSearch.loaded, runtimeSearch.supported, runtimeSearch.loading, runtimeSearch.loadingMore, runtimeSearch.hasMore, runtimeSearch.error, runtimeSearch.moreError, runtimeSearch.mergeHits, revision]);
 
   // command mode: what other modules offer for here, then the registered commands with their shortcuts
   const commands = useMemo((): Row[] => {
@@ -394,7 +389,6 @@ export function Palette({ open, onClose, onNewAgent, pane, route = HOME, listSho
     onClose();
     if (r.kind === "command") r.cmd.run();
     else if (r.kind === "file") openFileHit(r);
-    else if (r.kind === "inbox") navigate(itemRoute(r.hit.item));
     else if (r.kind === "place") navigate(r.hit.place.to);
     else navigate(r.hit.to);
   };
@@ -502,30 +496,15 @@ export function Palette({ open, onClose, onNewAgent, pane, route = HOME, listSho
               const first = (shown[i - 1] as Row | undefined)?.kind !== "file";
               return { key: r.key, heading: first ? <FilesHeading /> : null, row: <FileResultRow ref={ref} row={r} option={option} className={rowClass} onMouseMove={() => setActive(i)} onClick={() => pick(r)} /> };
             }
-            if (r.kind === "inbox" || r.kind === "place") {
-              const heading = (shown[i - 1] as Row | undefined)?.kind !== r.kind;
-              const body =
-                r.kind === "inbox" ? (
-                  <>
-                    <span className="flex size-5 shrink-0 items-center justify-center"><Icon name="inbox" size={13} className="text-ink-3" /></span>
-                    <span className="min-w-0 flex-1">
-                      <span className={ROW_TITLE}>{r.hit.item.title}</span>
-                      <span className={ROW_DETAIL}>{[r.hit.item.sender, r.hit.item.preview].filter(Boolean).join(t("palette.sender_separator"))}</span>
-                    </span>
-                    <span className={ROW_END}>{ago(r.hit.item.updated_at)}</span>
-                  </>
-                ) : (
-                  <>
-                    <span className="flex size-5 shrink-0 items-center justify-center"><Icon name={r.hit.place.icon} size={13} className="text-ink-3" /></span>
-                    <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">{r.hit.place.title}</span>
-                  </>
-                );
+            if (r.kind === "place") {
+              const heading = (shown[i - 1] as Row | undefined)?.kind !== "place";
               return {
                 key: r.key,
-                heading: heading ? <GroupHeading>{r.kind === "inbox" ? t("palette.group_inbox") : t("palette.group_places")}</GroupHeading> : null,
+                heading: heading ? <GroupHeading>{t("palette.group_places")}</GroupHeading> : null,
                 row: (
                   <button ref={ref} type="button" {...option} onMouseMove={() => setActive(i)} onClick={() => pick(r)} className={rowClass}>
-                    {body}
+                    <span className="flex size-5 shrink-0 items-center justify-center"><Icon name={r.hit.place.icon} size={13} className="text-ink-3" /></span>
+                    <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">{r.hit.place.title}</span>
                   </button>
                 ),
               };

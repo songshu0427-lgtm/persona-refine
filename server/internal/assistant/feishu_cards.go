@@ -66,7 +66,7 @@ func (s *Service) feishuCardWanted(ctx context.Context, ix proto.Interaction) bo
 		return false // a Just me turn's card: never on Lark (meeting_justme.go)
 	}
 	// "All cards" does not take a health conversation's: only one the chat drives itself (health.go).
-	if drives := s.botDrives(ctx, ix.MachineID, ix.SessionID); !drives && (!f.AllCards || s.ixInHealth(ctx, ix)) {
+	if drives := s.botDrives(ctx, ix.MachineID, ix.SessionID); !drives && !f.AllCards {
 		return false
 	}
 	return true

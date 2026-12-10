@@ -84,12 +84,6 @@ func (s *Service) toolUrgentCall(ctx context.Context, machine, self string, args
 	if a.Why != urgentWhyOwner && a.Why != urgentWhyRule {
 		return "", errors.New(`why must be "owner_asked" or "rule"`)
 	}
-	if s.justMeNow(machine, self) {
-		return justMeNotice(s.lang(ctx)), nil
-	}
-	if s.inHealth(ctx, self) { // the lock screen hears there is news, not what it is (health.go)
-		a.Title, a.Body = healthNotice(s.lang(ctx))
-	}
 	a.Title = clipRunesTo(a.Title, urgentTitleMax)
 	st := s.urgentStore()
 	set, err := s.urgentSettings(ctx)

@@ -12,8 +12,6 @@ import (
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connector/serve"
 	"github.com/nwverse/persona/server/internal/connectorwire"
-	"github.com/nwverse/persona/server/internal/kb"
-	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -181,27 +179,6 @@ func (c *Conn) Media(ctx context.Context, ref string) (connector.Media, error) {
 	return out, err
 }
 
-// ItemSource is the program's knowledge-base items (items.list, items.doc_title); the hub asks only when it declared
-// items.
-func (c *Conn) ItemSource() kb.ItemSource { return connItems{c} }
-
-type connItems struct{ c *Conn }
-
-func (s connItems) Items(ctx context.Context) ([]kbwire.Item, error) {
-	var out serve.ItemsResult
-	err := s.c.call(ctx, serve.MItems, struct{}{}, &out)
-	return out.Items, err
-}
-
-// DocTitle is "" when the program cannot tell (or fails): a title is a nicety.
-func (s connItems) DocTitle(ctx context.Context, url string) string {
-	var out serve.DocTitleResult
-	if s.c.call(ctx, serve.MDocTitle, serve.DocTitleParams{URL: url}, &out) != nil {
-		return ""
-	}
-	return out.Title
-}
-
 // ArchiveMedia is an archived message's attachment (archive.media); a program without it answers unknown_method and
 // the line keeps the [attachment] marker (in Chinese).
 func (c *Conn) ArchiveMedia(ctx context.Context, ref string) (connector.Media, error) {
@@ -245,7 +222,6 @@ var (
 	_ connector.Threads        = (*Conn)(nil)
 	_ connector.Events         = (*Conn)(nil)
 	_ connector.Runner         = (*Conn)(nil)
-	_ connector.Items          = (*Conn)(nil)
 	_ connector.ArchiveMedia   = (*Conn)(nil)
 	_ connector.Snapshot       = (*Conn)(nil)
 	_ connector.Grouper        = (*Conn)(nil)

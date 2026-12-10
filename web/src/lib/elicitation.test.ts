@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, CLIENT_FEATURES } from "./api";
 import { answerLines } from "./answered";
 import { defaults, dropElicitationDraft, elicitationDraft, elicitationResolution, elicitationSource, fields, numberInputMode, saveElicitationDraft, supported, urlHost, urlTarget, validate } from "./elicitation";
-import { interactionAsk, interactionTitle } from "./inbox";
+import { interactionAsk, interactionTitle } from "./interaction-text";
 import type { Interaction } from "./types";
 
 const schema = {

@@ -22,7 +22,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -36,7 +35,6 @@ type fakeHub struct {
 	mu                 sync.Mutex
 	revokedDevices     map[string]bool
 	credentialCheckErr error
-	inboxHook          func(ctx context.Context) // runs first in InboxChanged, no lock held (#4924)
 	readHooks          receiptHooks              // around session.items reads and on receipt broadcasts, no lock held
 	itemReads          int                       // session.items reads since the hooks were set
 	onDevicesList      func()                    // runs once, then clears, before the next devices.list; no lock held
@@ -139,7 +137,6 @@ type fakeHub struct {
 	blocking map[string]bool // app methods whose answer runs outside the lock (answerAppBlocking)
 	appCalls []AppCall
 
-	inbox *fakeInbox // the inbox's sources (inbox_fake_test.go); nil: the hub has none
 	// The Agents business's models (agents_*.go): the triage's answer ("": it fails) and the tab names', what they
 	// were asked; the sessions whose pushes are off, by machine.
 	triage      string
@@ -231,11 +228,8 @@ func (f *fakeHub) withMachine() *fakeHub {
 
 func (f *fakeHub) Hello(context.Context) (Hello, error) {
 	f.mu.Lock()
-	h, in := f.hello, f.inbox
+	h := f.hello
 	f.mu.Unlock()
-	if in != nil { // the inbox's tests give the models there (inbox_fake_test.go)
-		h.Models = in.hubModels()
-	}
 	return h, nil
 }
 
@@ -696,11 +690,6 @@ func (f *fakeHub) AppCall(ctx context.Context, p AppCall) (json.RawMessage, erro
 	if err := f.hungAppCall(ctx, p); err != nil {
 		return nil, err
 	}
-	if f.inbox != nil { // outside the lock: a round calls back into the assistant
-		if out, ok, err := f.inbox.answer(ctx, p); ok {
-			return out, err
-		}
-	}
 	if p.AppID == AppConnectors && p.Method == ConnectorsSnapshots {
 		f.mu.Lock()
 		f.snapshotAsks++
@@ -818,18 +807,7 @@ func (f *fakeHub) CredentialRevoked(_ context.Context, id string) (bool, error) 
 	return f.revokedDevices[id], f.credentialCheckErr
 }
 
-func (f *fakeHub) InboxChanged(ctx context.Context, c assistantwire.InboxChanged) {
-	f.mu.Lock()
-	hook := f.inboxHook
-	f.mu.Unlock()
-	if hook != nil {
-		hook(ctx)
-	}
-	if in := f.inbox; in != nil {
-		in.mu.Lock()
-		in.changed = append(in.changed, c)
-		in.mu.Unlock()
-	}
+func (f *fakeHub) InboxChanged(_ context.Context, _ assistantwire.InboxChanged) {
 	f.mu.Lock()
 	f.events = append(f.events, "inbox")
 	f.mu.Unlock()
@@ -1114,42 +1092,9 @@ func newTestService(t *testing.T, f *fakeHub) *Service {
 	return withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)}))
 }
 
-// newKBService is newTestService with a knowledge base in a directory of its own (kb.go), on as the hub says (its
-// hello's kb section, the defaults unless the test set one).
-func newKBService(t *testing.T, f *fakeHub) *Service {
+func newTestServiceOn(t *testing.T, f *fakeHub, st Store) *Service {
 	t.Helper()
-	st := &memStore{}
-	f.mu.Lock()
-	if f.hello.KB == nil {
-		f.hello.KB = &KBSettings{}
-	}
-	f.mu.Unlock()
-	s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t), KB: &KBOptions{Dir: t.TempDir()}}))
-	t.Cleanup(s.kbEnd)
-	return s
-}
-
-// newKBServiceOn is newKBService with st as its database.
-func newKBServiceOn(t *testing.T, f *fakeHub, st Store) *Service {
-	t.Helper()
-	f.mu.Lock()
-	if f.hello.KB == nil {
-		f.hello.KB = &KBSettings{}
-	}
-	f.mu.Unlock()
-	s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t), KB: &KBOptions{Dir: t.TempDir()}}))
-	t.Cleanup(s.kbEnd)
-	return s
-}
-
-// kbEng is s's knowledge base, open now.
-func kbEng(t *testing.T, s *Service) *kb.Engine {
-	t.Helper()
-	e, err := s.kbGet(context.Background())
-	if err != nil {
-		t.Fatalf("the knowledge base did not open: %v", err)
-	}
-	return e
+	return withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)}))
 }
 
 // newStorelessService is an assistant on f with no database: its state lives in memory only.

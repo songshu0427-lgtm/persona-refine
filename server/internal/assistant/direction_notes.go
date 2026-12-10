@@ -112,16 +112,6 @@ func (s *Service) directionPrompt(ctx context.Context, id string) prompts.Direct
 	}
 	out.Notes = d.Notes
 	out.Name = s.leaderNames(ctx, []string{id})[id]
-	if d.Project != "" {
-		if e, err := s.kbGet(ctx); err == nil && e != nil {
-			for _, p := range e.Store.Projects() {
-				if p.Slug == d.Project {
-					out.ProjectName, out.ProjectGoal = oneLine(p.Name), clip(oneLine(p.Goal), 300)
-					break
-				}
-			}
-		}
-	}
 	if out.Notes == "" {
 		// Without the owner's notes a project's goal alone is not added: a leader without notes keeps its policy as
 		// it was before notes existed, and a project being rewritten never restarts it.
@@ -183,7 +173,7 @@ func (s *Service) directionContext(ctx context.Context, lead string, slugs []str
 		if block := prompts.RenderTodoDirection(s.directionPrompt(ctx, id)); block != "" {
 			blocks = append(blocks, block)
 		}
-		if len(blocks) == projectContextMost {
+		if len(blocks) == 2 {
 			break
 		}
 	}
@@ -193,19 +183,6 @@ func (s *Service) directionContext(ctx context.Context, lead string, slugs []str
 // directionStatus is the one-line status of the project leader id's direction is filed under, for its per-message
 // context; "" when the direction has no notes (a leader without them sees its context as before), no project, or the
 // knowledge base cannot be read.
-func (s *Service) directionStatus(ctx context.Context, id string) string {
-	d := s.directionOf(id)
-	if d == nil || d.Notes == "" || d.Project == "" {
-		return ""
-	}
-	e, err := s.kbGet(ctx)
-	if err != nil || e == nil {
-		return ""
-	}
-	for _, p := range e.Store.Projects() {
-		if p.Slug == d.Project {
-			return clip(oneLine(p.OneLine), 300)
-		}
-	}
+func (s *Service) directionStatus(context.Context, string) string {
 	return ""
 }

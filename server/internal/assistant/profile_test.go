@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -215,8 +214,8 @@ func TestRecordingDaysKeepsLastGoodOnReadFailure(t *testing.T) {
 	if _, ok := s.settingsLastGood(ctx); ok {
 		t.Fatal("never read + failure: want !ok")
 	}
-	if d := s.recordingDaysNow(); d != kb.DefaultRecordingDays {
-		t.Fatalf("never read + failure: days=%d, want %d", d, kb.DefaultRecordingDays)
+	if d := s.recordingDaysNow(); d != 14 {
+		t.Fatalf("never read + failure: days=%d, want %d", d, 14)
 	}
 
 	// The user picked 365; a failure past the 5s freshness keeps serving 365 instead of falling back to 14.

@@ -2,7 +2,7 @@
 // their colors; GitHub's is a template (one color), drawn in the text color so it reads in light and dark.
 // A connector with no mark of its own (see `connectorBrand`) draws the generic icon where it is shown, not one of these.
 import type { BrandId } from "../lib/connectors";
-import larkMark from "../views/inbox/lark.svg";
+import larkMark from "./brands/lark.svg";
 import githubMark from "./brands/github.svg";
 import telegramMark from "./brands/telegram.svg";
 

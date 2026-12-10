@@ -53,10 +53,6 @@ func (s *Service) feishuTodoPush(ctx context.Context, machine, session, title, b
 // feishuPushToldTodo is feishuPushTold, with a to-do only on the reminder path. Ordinary notify_user passes nil and
 // keeps its conversation link, context-free reply routing and body exactly as before.
 func (s *Service) feishuPushToldTodo(ctx context.Context, machine, session, title, body, key string, r *copyReport, todo *Todo) error {
-	private := todo != nil && s.todoInHealth(ctx, *todo)
-	if private {
-		title, body = healthNotice(s.botLang(ctx))
-	}
 	st, err := s.feishuStatus(ctx)
 	ready := err == nil && st.Ready
 	s.workbenchOn(st.Features, ready) // as feishuFeatures
@@ -122,7 +118,7 @@ func (s *Service) feishuPushToldTodo(ctx context.Context, machine, session, titl
 		}
 		if session != "" {
 			target := botTarget{Kind: targetPersona, MachineID: machine, SessionID: session}
-			if todo != nil && !private {
+			if todo != nil {
 				target.TodoID = todo.ID
 			}
 			s.rememberBotThread(mid, target, title)
@@ -137,9 +133,6 @@ func (s *Service) feishuPushToldTodo(ctx context.Context, machine, session, titl
 // feishuMirror sends a turn that ended without being asked for in Feishu: the main conversation's when sync is on
 // (what was said in the app, a scheduled task's run), a scheduled task's own conversation's when pushes is on.
 func (s *Service) feishuMirror(ctx context.Context, machine, session string) {
-	if s.justMeNow(machine, session) {
-		return // a Just me turn stays off Feishu (meeting_justme.go)
-	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	f, ready := s.feishuFeatures(ctx)
@@ -158,7 +151,7 @@ func (s *Service) feishuMirror(ctx context.Context, machine, session string) {
 		return // its notify_user already went to Feishu
 	}
 	sess, ok := s.session(ctx, machine, session)
-	if !ok || sess.WokeByTask && !main || spaceOf(sess) == SpaceHealth { // a health task's runs stay off Feishu (health.go)
+	if !ok || sess.WokeByTask && !main {
 		return
 	}
 	asked, answer, turn, ok := s.channelLastTurnOf(ctx, machine, session)
@@ -325,8 +318,7 @@ func (s *Service) feishuAgentDone(machine string, sess proto.Session, head, text
 		return
 	}
 	session := sess.SessionID
-	if sess.Assistant || s.mainSessionRep(machine, session) || s.taskSessionRep(machine, session) ||
-		spaceOf(sess) == SpaceHealth {
+	if sess.Assistant || s.mainSessionRep(machine, session) || s.taskSessionRep(machine, session) {
 		return
 	}
 	l := s.botLang(ctx)

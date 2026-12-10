@@ -63,8 +63,6 @@ var capabilities = []capability{
 	{CapInbox, reflect.TypeFor[Inbox](), true},
 	{CapSettle, reflect.TypeFor[InboxSettler](), false},
 	{CapArchive, reflect.TypeFor[Archive](), true},
-	{CapChats, reflect.TypeFor[Chats](), true},
-	{CapItems, reflect.TypeFor[Items](), true},
 	{CapLogin, reflect.TypeFor[Login](), true},
 	{CapOptions, reflect.TypeFor[Options](), true},
 	{CapThreads, reflect.TypeFor[Threads](), true},

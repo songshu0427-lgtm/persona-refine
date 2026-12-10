@@ -2,7 +2,7 @@
 // hub serves at a path of its own), a row's switch / slider / stepper, a row's extra actions, grids and carousels of
 // tiles, new fields (date, time, datetime, multichoice, multiline), named colors, and the new charts' geometry
 // (area, candlestick, donut, pie, sparks). What is drawn is in views/extensions; the reading and the arithmetic here.
-import { withToken } from "./inbox";
+import { withToken } from "./api";
 import { isHttps, isObject, readAction } from "./extension-ui-read";
 import type { ChartSeries, UIAction, UITone } from "./extension-ui";
 

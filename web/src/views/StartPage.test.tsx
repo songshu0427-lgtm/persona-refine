@@ -133,9 +133,9 @@ describe("opening on a page that is not there", { timeout: 30_000 }, () => {
   it("leaves the user where they went before the hub answered", async () => {
     places = [otherPlace];
     const { hello, router, act } = await open(TODAY, "sidebar");
-    act(() => router.navigate({ name: "inbox" }));
+    act(() => router.navigate({ name: "todos" }));
     await hello();
-    expect(location.pathname).toBe("/inbox");
+    expect(location.pathname).toBe("/todos");
   });
 
   it("keeps a built-in page, which is always there", async () => {

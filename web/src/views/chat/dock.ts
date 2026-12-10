@@ -1,7 +1,7 @@
 // What sits under the chat on a phone (#1996): the composer, and above it the cards waiting on you, the running status,
 // the queue. Without a limit, two or three cards (or a keyboard) pushed the conversation away and the composer off the
 // screen. The heights follow the visible viewport (`--kb-h`, lib/viewport.ts), so they shrink with the keyboard.
-import { interactionAsk, interactionTitle } from "../../lib/inbox";
+import { interactionAsk, interactionTitle } from "../../lib/interaction-text";
 import type { AgentState, Interaction } from "../../lib/types";
 import type { Segment } from "../../lib/turns";
 

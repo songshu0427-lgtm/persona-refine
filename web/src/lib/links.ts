@@ -166,7 +166,7 @@ export function linkRoute(url: string, lark = larkOn(), origin: string | string[
       return { kind: "none" };
     }
     // the route table's other forms (docs/protocol/deep-links.md): read when opened, off the first screen
-    return /^(open|session|task|kb|settings|extension)$/.test(u.host) ? { kind: "app", url: url.trim() } : { kind: "none" };
+    return /^(open|session|task|settings|extension)$/.test(u.host) ? { kind: "app", url: url.trim() } : { kind: "none" };
   }
   if (scheme === "mailto:" || scheme === "tel:") return { kind: "system" };
   if (scheme !== "http:" && scheme !== "https:") return { kind: "none" };

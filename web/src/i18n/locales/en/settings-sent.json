@@ -97,5 +97,7 @@
   "recall_unavailable": "The connector is off, signed out or offline. Turn it on or sign in, then try again.",
   "recall_no_database": "This hub runs without a database, so it can't recall messages.",
   "recall_unknown": "It isn't known whether the message was removed. Try again to check.",
-  "recall_refused": "The message was not recalled: {detail}"
+  "recall_refused": "The message was not recalled: {detail}",
+  "kind_mail": "Mail",
+  "lark": "Lark"
 }

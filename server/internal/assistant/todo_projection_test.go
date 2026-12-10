@@ -12,7 +12,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -195,10 +194,7 @@ func ptrTo[T any](v T) *T { return &v }
 // decoded from GET /api/v1/todos read the same views.
 func TestProjectionOfTheManagersList(t *testing.T) {
 	f := newFakeHub().withMachine()
-	s := newKBService(t, f)
-	if _, err := kbEng(t, s).Apply(kb.KindProject, "Garden", kb.Update{Name: "Garden", Kind: "long"}); err != nil {
-		t.Fatal(err)
-	}
+	s := newTestService(t, f)
 	e := &todoEnv{t: t, s: s, f: f}
 	ctx := context.Background()
 	began := time.Now().UTC().Add(-time.Minute)

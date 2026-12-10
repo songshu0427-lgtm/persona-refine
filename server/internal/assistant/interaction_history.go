@@ -138,7 +138,7 @@ func (s *Service) extensionHiddenCards(ctx context.Context, ext bool, recs []db.
 			if list, err := s.sessions(ctx, ix.MachineID); err == nil {
 				l.ok = true
 				for _, c := range list {
-					l.health[c.SessionID] = spaceOf(c) == SpaceHealth || identity.InHealthSpace(c.Cwd)
+					l.health[c.SessionID] = identity.InHealthSpace(c.Cwd)
 				}
 			}
 			machines[ix.MachineID] = l

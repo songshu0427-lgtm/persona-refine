@@ -12,7 +12,6 @@ import (
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -163,9 +162,6 @@ func (s *Service) ownSettings() []ownSetting {
 			Value: "off, listener or participant"},
 			get: func(ctx context.Context) (string, error) { return s.meetingAttendanceDefault(ctx), nil },
 			set: s.setMeetingAttendanceDefault},
-		{Setting: Setting{Key: "assistant.meeting_transcription_default", Title: i18n.T(i18n.Default, "assistant-settings_tool.title_meeting_transcription_default"), Actions: getSet,
-			About: prompts.RenderMeetingTranscriptionSetting(), Value: "device or hub"},
-			get: s.getMeetingTranscriptionDefault, set: s.setMeetingTranscriptionDefault},
 		{Setting: Setting{Key: "assistant.done_needs_delivery", Title: "上线并实测才算做完", Actions: getSet,
 			About: "off (the default): a task_plan task closes when its work is judged done; on: only once it is live and checked " +
 				"(or has nothing to ship): stopped at a PR, merged or off by default it stays open with where it is held, its agent is told " +
@@ -251,16 +247,6 @@ func (s *Service) ownSettings() []ownSetting {
 			Value: "true or false"},
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.closeEndedTerminals(ctx)), nil },
 			set: s.setCloseEndedTerminals},
-		{Setting: Setting{Key: "assistant.inbox_signals", Title: "Tell a task's supervisor about new Inbox messages on it", Actions: getSet,
-			About: "off (the default): an Inbox message the AI twin's judge links to a task only reaches the twin's handling chat " +
-				"(and a message card once it drafts a reply). on: new messages from other people linked to a supervised task also " +
-				"reach the task's supervisor (its leader conversation, else the main conversation) as an inbox entry of the next " +
-				"supervision message, several collapsed into one per task with their count. Needs the Inbox AI twin, which makes the " +
-				"link; Persona's own sends, bot chats and tasks waiting for the user's decision never raise one. Costs supervisor " +
-				"turns. Applies from the next new message",
-			Value: "true or false"},
-			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.inboxSignalsOn(ctx)), nil },
-			set: s.setInboxSignals},
 		{Setting: Setting{Key: "assistant.main_supervises_own_tasks", Title: "The main chat supervises its own tasks", Actions: getSet,
 			About: "on (the default): the main conversation supervises every task it hands out that no leader supervises, receiving " +
 				"their supervision signals directly and reviewing them with task_review as a unified single-brain Super-Agent. " +
@@ -661,8 +647,7 @@ func (s *Service) setRecordingDays(ctx context.Context, v json.RawMessage) (*own
 				return "", err
 			}
 			s.settingsChanged(ctx)
-			s.kbWake() // a shorter retention prunes now
-			return fmt.Sprintf("assistant.recording_days is %d: recordings older than that leave the knowledge base.", days), nil
+			return fmt.Sprintf("assistant.recording_days is %d.", days), nil
 		}}, nil
 }
 
@@ -685,7 +670,13 @@ func (s *Service) setMinutesDays(ctx context.Context, v json.RawMessage) (*ownCh
 	}
 	cur := s.settings(ctx)
 	saved, recording := minutesDaysSetting(cur), recordingDaysOf(cur)
-	before, after := kb.MinutesDaysFor(saved, recording), kb.MinutesDaysFor(days, recording)
+	before, after := max(saved, recording), max(days, recording)
+	if saved == 0 {
+		before = 0
+	}
+	if days == 0 {
+		after = 0
+	}
 	args := func(l i18n.Lang) i18n.Args {
 		return i18n.Args{"before": minutesDaysLabel(l, before), "after": minutesDaysLabel(l, after),
 			"saved": minutesDaysLabel(l, days), "previous": minutesDaysLabel(l, saved)}
@@ -707,7 +698,6 @@ func (s *Service) setMinutesDays(ctx context.Context, v json.RawMessage) (*ownCh
 				return "", err
 			}
 			s.settingsChanged(ctx)
-			s.kbWake() // a shorter retention prunes now
 			return i18n.T(s.lang(ctx), "assistant-settings_tool.minutes_applied", args(s.lang(ctx))), nil
 		}}, nil
 }
@@ -797,13 +787,6 @@ func (s *Service) setCloseEndedTerminals(ctx context.Context, v json.RawMessage)
 		return i18n.T(l, "assistant-settings_tool.change_close_ended_terminals", i18n.Args{"before": before, "after": after})
 	}, func(v *Settings) **bool { return &v.CloseEndedTerminals },
 		"assistant.close_ended_terminals is %v for Agents that end from now on (terminals already left open stay).")
-}
-
-func (s *Service) setInboxSignals(ctx context.Context, v json.RawMessage) (*ownChange, error) {
-	return s.setBoolSetting(ctx, v, s.inboxSignalsOn, "assistant.inbox_signals is unchanged", func(l i18n.Lang, before, after string) string {
-		return i18n.T(l, "assistant-settings_tool.change_inbox_signals", i18n.Args{"before": before, "after": after})
-	}, func(v *Settings) **bool { return &v.InboxSignals },
-		"assistant.inbox_signals is %v from the next new Inbox message on (signals already waiting go out only while it is on).")
 }
 
 func (s *Service) setMainSupervisesOwnTasks(ctx context.Context, v json.RawMessage) (*ownChange, error) {

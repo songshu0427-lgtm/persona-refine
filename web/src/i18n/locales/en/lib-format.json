@@ -14,5 +14,14 @@
   "minutes": "{m} min",
   "hours_minutes": "{h} hr {m} min",
   "hours": "{h} hr",
-  "date_time": "{date}, {time}"
+  "date_time": "{date}, {time}",
+  "ix_persona_asks": "Persona has a question",
+  "ix_named_asks": "{name} has a question",
+  "ix_named_permission": "{name} is waiting for your approval",
+  "ix_claude_asks": "Claude has a question",
+  "ix_plan": "Plan awaiting approval",
+  "ix_permission": "Waiting for your approval",
+  "ix_screen": "Terminal needs you",
+  "ix_elicitation_form": "An MCP form needs you",
+  "ix_elicitation_url": "An MCP link needs you"
 }

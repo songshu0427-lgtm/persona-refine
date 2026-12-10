@@ -94,22 +94,12 @@ afterEach(() => {
 const button = (text: string) => [...host.querySelectorAll<HTMLElement>("button, [role=button], [role=switch]")].find((b) => b.textContent?.includes(text) || b.getAttribute("aria-label") === text);
 
 describe("another manager's extension page", () => {
-  it("shows and changes that manager's connector, and links to its connector and channel pages", async () => {
+  it("reads that manager's extension and links to its channel page", async () => {
     setRoster(ROSTER);
     const onChannel = vi.fn();
-    const onConnector = vi.fn();
-    act(() => root.render(<Extensions open="example-wechat@m-1" onOpen={() => {}} onChannel={onChannel} onConnector={onConnector} />));
+    act(() => root.render(<Extensions open="example-wechat@m-1" onOpen={() => {}} onChannel={onChannel} />));
     await flush();
     expect(calls.find((c) => /example-wechat\/-\/$/.test(c.url))?.header).toBe("m-1");
-    // m-1's copy (inbox on), not the default's (off)
-    const sw = host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="进收件箱"]')!;
-    expect(sw.getAttribute("aria-checked")).toBe("true");
-    await act(async () => sw.click());
-    await flush();
-    const put = calls.find((c) => c.method === "PUT" && c.url.includes("/connectors/wechat/settings"))!;
-    expect(put.header).toBe("m-1");
-    act(() => button("连接器设置")!.click());
-    expect(onConnector).toHaveBeenCalledWith("wechat", "m-1");
     // its channel is read from m-1 and opens as m-1's
     expect(calls.some((c) => c.url.endsWith("/channels") && c.header === "m-1")).toBe(true);
     act(() => button("在 设置 › 渠道 里设置微信")!.click());
@@ -134,10 +124,8 @@ describe("another manager's extension page", () => {
 
   it("the default's own page names no manager anywhere", async () => {
     setRoster(ROSTER);
-    act(() => root.render(<Extensions open="example-wechat" onOpen={() => {}} onChannel={() => {}} onConnector={() => {}} />));
+    act(() => root.render(<Extensions open="example-wechat" onOpen={() => {}} onChannel={() => {}} />));
     await flush();
-    const sw = host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="进收件箱"]')!;
-    expect(sw.getAttribute("aria-checked")).toBe("false");
     expect(calls.filter((c) => !c.url.endsWith("/managers")).every((c) => c.header === null)).toBe(true);
   });
 

@@ -84,7 +84,7 @@ describe("startRoute", () => {
     const { startRoute } = await load();
     expect(startRoute("")).toBeNull();
     expect(startRoute("home")).toEqual({ name: "home" });
-    expect(startRoute("inbox")).toEqual({ name: "inbox" });
+    expect(startRoute("todos")).toEqual({ name: "todos" });
     expect(startRoute("workspace-board")).toEqual({ name: "workspace-board" });
     expect(startRoute(TODAY)).toEqual({ name: "extension", extension: "example-today", ui: "today" });
     for (const k of ["settings", "persona", "unknown", "p:", "p:/today", "p:example-today/", "p:example-today"]) expect(startRoute(k)).toBeNull();
@@ -278,24 +278,24 @@ describe("a hub without the route", () => {
     await hello();
     expect(startPageSynced()).toBe(false);
     const { chooseStartPage } = await import("../views/settings/StartPage");
-    await chooseStartPage("inbox");
-    expect(startPage()).toBe("inbox");
-    expect(localStorage.getItem("persona.startPage")).toBe("inbox");
+    await chooseStartPage("todos");
+    expect(startPage()).toBe("todos");
+    expect(localStorage.getItem("persona.startPage")).toBe("todos");
     // no PUT after the hub said it has no route
     expect(vi.mocked(fetch).mock.calls.filter(([, i]) => (i as RequestInit | undefined)?.method === "PUT")).toEqual([]);
     vi.resetModules();
     const next = await load();
     next.openStartPage();
-    expect(location.pathname).toBe("/inbox");
+    expect(location.pathname).toBe("/todos");
   });
 
   it("a refused save puts the last choice back", async () => {
-    hub = { start: "inbox" };
+    hub = { start: "todos" };
     const { hello, startPage } = await load();
     await hello();
     vi.mocked(fetch).mockImplementationOnce(async () => Response.json({ error: "database down" }, { status: 503 }));
     const { chooseStartPage } = await import("../views/settings/StartPage");
-    await chooseStartPage("kb");
-    expect(startPage()).toBe("inbox");
+    await chooseStartPage("routines");
+    expect(startPage()).toBe("todos");
   });
 });

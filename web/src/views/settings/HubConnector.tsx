@@ -11,11 +11,11 @@ import { errorText } from "../../lib/api";
 import { otherManager, ownedSub, pinManagerAt, sameManager, useChosenManager } from "../../lib/manager-choice";
 import { isOpenBeside } from "./open-beside";
 import {
-  canSendStep, CI_MODES, deleteIMessageData, imessageAIFooter, imessageStatus, setIMessageAI, connectorBrand, connectorLogin, connectorLogout, connectorState, connectorSummary, connectorTone, deleteConnectorArchive,
-  deleteConnectorData, deletedLine, feedsFooter, fieldInput, githubAuth, githubInboxFooter, githubMachineLine, githubMachineWarns, githubOptions, larkcliOptions,
-  githubScopeAdvice, isEnabled, isPolledStep, isSignedIn, isStarting, listConnectors, logoutMessage, mutableRepo, otherConnectors, setConnector, setGitHubAuth,
+  canSendStep, connectorBrand, connectorLogin, connectorLogout, connectorState, connectorSummary, connectorTone,
+  deleteConnectorData, deletedLine, fieldInput, githubAuth, githubMachineLine, githubMachineWarns,
+  githubScopeAdvice, isEnabled, isPolledStep, isSignedIn, isStarting, listConnectors, logoutMessage, otherConnectors, setConnector, setGitHubAuth,
   signInFooter, signsInHere, stepView, storesData, switchFooter, switchLabel, undescribed,
-  type ConnectorPrompt, type ConnectorTone, type GitHubAuth, type GitHubInboxOptions, type LarkCLIInboxOptions, type HubConnector, type IMessageStatus,
+  type ConnectorPrompt, type ConnectorTone, type GitHubAuth, type HubConnector,
 } from "../../lib/connectors";
 import { useChannels } from "../../lib/channels";
 import { ago } from "../../lib/format";
@@ -27,10 +27,9 @@ import { Icon } from "../../ui/icons";
 import { t } from "../../i18n";
 import { ChannelLink } from "./Channels";
 import { QRCode, QRLinkStep, QRStep, UnsupportedStep, useStepPolling } from "./LoginSteps";
-import { Group, Row, Switch } from "./SettingsParts";
+import { Group, Switch } from "./SettingsParts";
 import { scoped, useScope } from "../../lib/current-assistant";
 import { OfflineState, useShownOffline } from "../ManagerParts";
-import { SubscriptionsEntry } from "../subscriptions/SubscriptionsEntry";
 
 const DOT: Record<ConnectorTone, string> = { green: "bg-green", orange: "bg-orange", red: "bg-red", idle: "bg-line-strong" };
 const fieldClass = "h-8 w-full rounded-control bg-field px-2.5 text-[12.5px] text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";
@@ -46,7 +45,7 @@ function Mark({ id, size }: { id: string; size: number }) {
   }
   return (
     <span className="flex shrink-0 items-center justify-center rounded-[9px] bg-accent-tint text-accent-ink" style={{ width: size, height: size }}>
-      <Icon name={id === "imessage" ? "chat" : "link"} size={Math.round(size * 0.45)} />
+      <Icon name="link" size={Math.round(size * 0.45)} />
     </span>
   );
 }
@@ -128,7 +127,7 @@ export function ConnectorList({ onOpen, onLarkCli, openBeside }: { onOpen: (id: 
  *  merged list's copy of that manager, and every request of the page names it while it is open; none: the current assistant's (Connectors fills it in). */
 /** `onBack`: none where the page's top bar has the way back (a phone). */
 export function ConnectorDetail({ id, manager, onBack, onChannel }: { id: string; manager?: string; onBack?: () => void; onChannel?: (id: string, manager?: string) => void }) {
-  useLayoutEffect(() => pinManagerAt(id === "imessage" ? [`/connectors/${encodeURIComponent(id)}`, "/imessage"] : [`/connectors/${encodeURIComponent(id)}`], otherManager(manager)), [id, manager]);
+  useLayoutEffect(() => pinManagerAt([`/connectors/${encodeURIComponent(id)}`], otherManager(manager)), [id, manager]);
   const [c, setC] = useState<HubConnector | null>(null);
   const [failure, setFailure] = useState("");
   const [loading, setLoading] = useState(true);
@@ -213,12 +212,9 @@ export function ConnectorDetail({ id, manager, onBack, onChannel }: { id: string
         {err && <p className={cx("border-t border-line px-4 py-2.5 text-[12px] break-words select-text", rateLimited ? "text-ink-2" : "text-red")}>{err}</p>}
       </section>
       {onChannel && <ChannelLink id={id} manager={manager} onOpen={onChannel} />}
-      {/* source subscriptions (#2041) are the default manager's */}
-      {c && !manager && <SubscriptionsEntry pick={(l) => l.connector === id} scope={{ c: id }} />}
-      {c && id !== "imessage" && !signsInHere(c) && !undescribed(c) && (
+      {c && !signsInHere(c) && !undescribed(c) && (
         <p className="-mt-4 mb-6 px-1 text-[11.5px] leading-relaxed text-ink-3">{t("settings-hubconnector.hub_side_note")}</p>
       )}
-      {c && id === "imessage" && <IMessageSections />}
 
       {c && id === "github" && signsInHere(c) && <GitHubSections c={c} reload={reload} />}
       {c && id !== "github" && (signsInHere(c) || undescribed(c)) && <SignInSections c={c} reload={reload} />}
@@ -236,10 +232,6 @@ export function ConnectorDetail({ id, manager, onBack, onChannel }: { id: string
           </div>
         </Group>
       )}
-
-      {c && id === "github" && githubOptions(c.options) && <GitHubInbox key={JSON.stringify(c.options)} options={githubOptions(c.options)!} onSaved={setC} />}
-      {c && id === "larkcli" && larkcliOptions(c.options) && <LarkCLITriage key={`t:${JSON.stringify(c.options)}`} options={larkcliOptions(c.options)!} onSaved={setC} />}
-      {c && id === "larkcli" && larkcliOptions(c.options) && <LarkCLIDocuments key={JSON.stringify(c.options)} options={larkcliOptions(c.options)!} onSaved={setC} />}
     </div>
   );
 }
@@ -282,79 +274,6 @@ function SwitchGroup({ c, a }: { c: HubConnector; a: Actions }) {
         {a.busy === "enabled" && <Spinner />}
         <Switch on={isEnabled(c)} disabled={!!a.busy} label={switchLabel(c)} onChange={(on) => void a.run("enabled", () => setConnector(c.id, { enabled: on }))} />
       </div>
-    </Group>
-  );
-}
-
-function FeedsGroup({ c, a }: { c: HubConnector; a: Actions }) {
-  const [confirm, setConfirm] = useState(false);
-  const [deleted, setDeleted] = useState("");
-  if (c.archive === undefined && c.inbox === undefined) return null;
-  const toggle = (title: string, on: boolean, feed: "archive" | "inbox") => (
-    <div className="flex items-center gap-3 px-4 py-2.5">
-      <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{title}</span>
-      {a.busy === feed && <Spinner />}
-      <Switch on={on} disabled={!!a.busy} label={title} onChange={(v) => void a.run(feed, () => setConnector(c.id, { [feed]: v }))} />
-    </div>
-  );
-  return (
-    <Group footer={<span className="whitespace-pre-line">{deleted || feedsFooter(c)}</span>}>
-      {c.archive !== undefined && toggle(t("settings-hubconnector.to_knowledge"), c.archive, "archive")}
-      {c.inbox !== undefined && toggle(t("settings-hubconnector.to_inbox"), c.inbox, "inbox")}
-      {c.archive !== undefined && (
-        <div className="px-4 py-2.5">
-          <button type="button" disabled={!!a.busy} onClick={() => setConfirm(true)} className="text-[13px] whitespace-nowrap text-red hover:underline disabled:opacity-50">{t("settings-hubconnector.delete_archive")}</button>
-        </div>
-      )}
-      <Confirm
-        open={confirm}
-        title={t("settings-hubconnector.delete_archive_title", { name: c.name })}
-        message={t("settings-hubconnector.delete_archive_message", { name: c.name })}
-        action={t("settings-hubconnector.delete")}
-        busy={a.busy === "deleteArchive"}
-        onClose={() => setConfirm(false)}
-        onConfirm={() => void a.run("deleteArchive", () => deleteConnectorArchive(c.id), (r) => (setDeleted(deletedLine(r as object, false)), setConfirm(false)))}
-      />
-    </Group>
-  );
-}
-
-/**
- * An extension's page (Settings › Extensions › …) for the connectors it contributes: each one's "Add to Inbox" switch, the hub's own
- * (the same as on the connector's page), and the way to the connector's page for the rest (persona#3178). `manager`: whose
- * extension it is (each manager has its own connectors, docs/assistant/managers.md "Clients"); none: the default's.
- */
-export function ExtensionConnectorInbox({ ids, manager, onOpen }: { ids: string[]; manager?: string; onOpen?: (id: string, manager?: string) => void }) {
-  const [list, setList] = useState<HubConnector[]>([]);
-  const key = ids.join(",");
-  const load = useCallback(async () => {
-    try {
-      const all = await listConnectors();
-      // the merged list has each manager's copy: this extension's manager's
-      setList(key.split(",").flatMap((id) => all.find((c) => c.id === id && sameManager(c.manager, manager)) ?? []));
-    } catch {
-      setList([]); // the connector page says what is wrong; this group just stays away
-    }
-  }, [key, manager]);
-  useEffect(() => void load(), [load]);
-  return (
-    <>
-      {list.map((c) => (c.inbox === undefined ? null : <ExtensionConnectorGroup key={`${c.manager ?? ""}:${c.id}`} c={c} reload={load} onOpen={onOpen} />))}
-    </>
-  );
-}
-
-export function ExtensionConnectorGroup({ c, reload, onOpen }: { c: HubConnector; reload: () => Promise<void>; onOpen?: (id: string, manager?: string) => void }) {
-  const a = useActions(c.id, reload);
-  const label = t("settings-hubconnector.to_inbox");
-  return (
-    <Group title={t("settings-hubconnector.extension_title", { name: c.name })} footer={c.inbox ? t("settings-hubconnector.extension_inbox_on", { name: c.name }) : t("lib-connectors.feeds_inbox_off")}>
-      <div className="flex items-center gap-3 px-4 py-2.5">
-        <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{label}</span>
-        {a.busy === "inbox" && <Spinner />}
-        <Switch on={!!c.inbox} disabled={!!a.busy} label={label} onChange={(v) => void a.run("inbox", () => setConnector(c.id, { inbox: v }, c.manager))} />
-      </div>
-      {onOpen && <Row label={t("settings-hubconnector.extension_open")} hint={t("settings-hubconnector.extension_open_hint")} onClick={() => (otherManager(c.manager) ? onOpen(c.id, otherManager(c.manager)) : onOpen(c.id))} />}
     </Group>
   );
 }
@@ -426,115 +345,9 @@ function Confirm({ open, title, message, action, busy, onClose, onConfirm }: {
   );
 }
 
-// ── Messages (iMessage) ──────────────────────────────────
-
-/** Messages' "Hand to Persona" switch and deleting what the hub kept (iOS MessagesConnectorView); a hub without the switch
- *  (no `ai` in GET /imessage, or no Mac chosen yet) shows only the read-only line. */
-export function IMessageSections() {
-  const [st, setSt] = useState<IMessageStatus | null>(null);
-  const [busy, setBusy] = useState<"" | "ai" | "delete">("");
-  const [confirm, setConfirm] = useState(false);
-  const [deleted, setDeleted] = useState("");
-  const [error, setError] = useState("");
-  useEffect(() => {
-    imessageStatus().then(setSt, () => setSt(null));
-  }, []);
-
-  const setAI = async (on: boolean) => {
-    setBusy("ai");
-    try {
-      setSt(await setIMessageAI(on));
-      setDeleted("");
-      setError("");
-    } catch (e) {
-      setError(t("settings-hubconnector.imessage_ai_failed", { error: errorText(e) }));
-    } finally {
-      setBusy("");
-    }
-  };
-  const remove = async () => {
-    setBusy("delete");
-    try {
-      setDeleted(deletedLine(await deleteIMessageData()));
-      setError("");
-      setConfirm(false);
-    } catch (e) {
-      setError(t("settings-hubconnector.imessage_delete_failed", { error: errorText(e) }));
-      setConfirm(false);
-    } finally {
-      setBusy("");
-    }
-  };
-
-  return (
-    <IMessageGroups
-      ai={st?.ai}
-      busy={busy}
-      deleted={deleted}
-      error={error}
-      confirm={confirm}
-      onAI={(on) => void setAI(on)}
-      onDelete={() => setConfirm(true)}
-      onCancel={() => setConfirm(false)}
-      onConfirm={() => void remove()}
-    />
-  );
-}
-
-/** The groups as drawn, apart from loading them (for the tests). */
-export function IMessageGroups({ ai, busy, deleted, error, confirm, onAI, onDelete, onCancel, onConfirm }: {
-  ai?: boolean;
-  busy: "" | "ai" | "delete";
-  deleted: string;
-  error: string;
-  confirm: boolean;
-  onAI: (on: boolean) => void;
-  onDelete: () => void;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  const label = t("settings-hubconnector.imessage_ai");
-  return (
-    <>
-      {ai !== undefined && (
-        <Group footer={imessageAIFooter(ai)}>
-          <div className="flex items-center gap-3 px-4 py-2.5">
-            <Icon name="spark" size={15} className="shrink-0 text-accent" />
-            <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{label}</span>
-            {busy === "ai" && <Spinner />}
-            <Switch on={ai} disabled={!!busy} label={label} onChange={onAI} />
-          </div>
-          <div className="px-4 py-2.5">
-            <button
-              type="button"
-              disabled={ai || !!busy}
-              onClick={onDelete}
-              className="text-[13px] whitespace-nowrap text-red enabled:hover:underline disabled:opacity-50"
-            >
-              {t("settings-hubconnector.imessage_delete")}
-            </button>
-          </div>
-          {deleted && <p className="px-4 py-2.5 text-[12px] text-ink-2">{deleted}</p>}
-          {error && <p role="alert" className="px-4 py-2.5 text-[12px] break-words text-red">{error}</p>}
-          <Confirm
-            open={confirm}
-            title={t("settings-hubconnector.imessage_delete_title")}
-            message={t("settings-hubconnector.imessage_delete_message")}
-            action={t("settings-hubconnector.delete")}
-            busy={busy === "delete"}
-            onClose={onCancel}
-            onConfirm={onConfirm}
-          />
-        </Group>
-      )}
-      <p className="-mt-4 mb-6 px-1 text-[11.5px] leading-relaxed text-ink-3">{t("settings-hubconnector.imessage_read_only")}</p>
-    </>
-  );
-}
-
 // ── signing in, a step at a time ─────────────────────────
 
-/** A connector the user signs in to here (Telegram, an extension's): switch, sign-in, feeds, sign-out and delete. */
+/** A connector the user signs in to here (Telegram, an extension's): switch, sign-in, sign-out and delete. */
 function SignInSections({ c, reload }: { c: HubConnector; reload: () => Promise<void> }) {
   const a = useActions(c.id, reload);
   return (
@@ -546,7 +359,6 @@ function SignInSections({ c, reload }: { c: HubConnector; reload: () => Promise<
         // Just switched on: its program has not started yet (the page asks again every second).
         <Group><p className="px-4 py-3 text-[12.5px] text-ink-3">{t("settings-hubconnector.starting", { name: c.name })}</p></Group>
       ))}
-      <FeedsGroup c={c} a={a} />
       <DataGroup c={c} a={a} logout />
     </>
   );
@@ -798,153 +610,7 @@ function GitHubSections({ c, reload }: { c: HubConnector; reload: () => Promise<
           {missing.flatMap((m) => m.affects).map((x) => <p key={x} className="px-4 py-2 text-[12.5px] text-ink-2">{x}</p>)}
         </Group>
       )}
-      <FeedsGroup c={c} a={a} />
       <DataGroup c={c} a={a} logout={false} />
     </>
-  );
-}
-
-/** GitHub's "Inbox": which CI failures come in, and repositories that bring nothing in (PUT …/github/settings {options}). */
-function GitHubInbox({ options, onSaved }: { options: GitHubInboxOptions; onSaved: (c: HubConnector) => void }) {
-  const [o, setO] = useState(options);
-  const [repo, setRepo] = useState("");
-  const [error, setError] = useState("");
-  const [saving, setSaving] = useState(false);
-  const save = async (next: GitHubInboxOptions) => {
-    const before = o;
-    setO(next);
-    setSaving(true);
-    try {
-      onSaved(await setConnector("github", { options: next }));
-      setError("");
-    } catch (e) {
-      setO(before);
-      setError(t("settings-hubconnector.save_failed", { error: errorText(e) }));
-    } finally {
-      setSaving(false);
-    }
-  };
-  const add = () => {
-    const r = mutableRepo(repo, o.muted_repos);
-    if (!r) return;
-    setRepo("");
-    void save({ ...o, muted_repos: [...o.muted_repos, r] });
-  };
-  return (
-    <Group title={t("settings-hubconnector.inbox")} footer={githubInboxFooter(o)}>
-      <Row label={t("settings-hubconnector.ci_failures")}>
-        {saving && <Spinner />}
-        <select value={o.ci} disabled={saving} onChange={(e) => void save({ ...o, ci: e.target.value })} aria-label={t("settings-hubconnector.ci_failures")} className={cx(fieldClass, "w-auto min-w-[140px]")}>
-          {CI_MODES.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
-        </select>
-      </Row>
-      {o.muted_repos.map((r) => (
-        <div key={r} className="flex items-center gap-3 px-4 py-2">
-          <Icon name="bellOff" size={14} className="shrink-0 text-ink-3" />
-          <span className="min-w-0 flex-1 truncate font-mono text-[12.5px] text-ink">{r}</span>
-          <IconButton icon="trash" label={t("settings-hubconnector.unmute", { repo: r })} disabled={saving} onClick={() => void save({ ...o, muted_repos: o.muted_repos.filter((x) => x !== r) })} />
-        </div>
-      ))}
-      <form
-        className="flex items-center gap-2 px-4 py-2.5"
-        onSubmit={(e) => {
-          e.preventDefault();
-          add();
-        }}
-      >
-        <input value={repo} onChange={(e) => setRepo(e.target.value)} placeholder={t("settings-hubconnector.mute_placeholder")} aria-label={t("settings-hubconnector.mute_repo")} spellCheck={false} autoCapitalize="off" className={cx(fieldClass, "font-mono")} />
-        <Button type="submit" tone="secondary" icon="plus" disabled={!mutableRepo(repo, o.muted_repos) || saving}>{t("settings-hubconnector.add")}</Button>
-      </form>
-      {error && <p className="px-4 py-2.5 text-[12px] text-red">{error}</p>}
-    </Group>
-  );
-}
-
-/** lark-cli's watched documents (PUT …/larkcli/settings {options}, sent whole so the chat options stay): links and Wiki
- * spaces whose comments that mention you come in, and whether every comment on a document you own does. */
-function LarkCLIDocuments({ options, onSaved }: { options: LarkCLIInboxOptions; onSaved: (c: HubConnector) => void }) {
-  const [o, setO] = useState(options);
-  const [error, setError] = useState("");
-  const [saving, setSaving] = useState(false);
-  const save = async (next: LarkCLIInboxOptions) => {
-    const before = o;
-    setO(next);
-    setSaving(true);
-    try {
-      onSaved(await setConnector("larkcli", { options: next }));
-      setError("");
-    } catch (e) {
-      setO(before);
-      setError(t("settings-hubconnector.save_failed", { error: errorText(e) }));
-    } finally {
-      setSaving(false);
-    }
-  };
-  return (
-    <Group title={t("settings-hubconnector.lark_docs")} footer={t("settings-hubconnector.lark_docs_footer")}>
-      <LinkList label={t("settings-hubconnector.lark_docs_links")} placeholder={t("settings-hubconnector.lark_docs_link_placeholder")} values={o.documents} disabled={saving} onChange={(documents) => void save({ ...o, documents })} />
-      <LinkList label={t("settings-hubconnector.lark_docs_spaces")} placeholder={t("settings-hubconnector.lark_docs_space_placeholder")} values={o.wiki_spaces} disabled={saving} onChange={(wiki_spaces) => void save({ ...o, wiki_spaces })} />
-      {error && <p className="px-4 py-2.5 text-[12px] text-red">{error}</p>}
-    </Group>
-  );
-}
-
-/** A list of links with a remove button each and a field to add one. */
-function LinkList({ label, placeholder, values, disabled, onChange }: { label: string; placeholder: string; values: string[]; disabled: boolean; onChange: (next: string[]) => void }) {
-  const [value, setValue] = useState("");
-  const link = value.trim();
-  const canAdd = link !== "" && !values.includes(link);
-  return (
-    <>
-      {values.map((v) => (
-        <div key={v} className="flex items-center gap-3 px-4 py-2">
-          <Icon name="link" size={14} className="shrink-0 text-ink-3" />
-          <span className="min-w-0 flex-1 truncate font-mono text-[12.5px] text-ink">{v}</span>
-          <IconButton icon="trash" label={t("settings-hubconnector.lark_docs_remove", { link: v })} disabled={disabled} onClick={() => onChange(values.filter((x) => x !== v))} />
-        </div>
-      ))}
-      <form
-        className="flex items-center gap-2 px-4 py-2.5"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (!canAdd) return;
-          setValue("");
-          onChange([...values, link]);
-        }}
-      >
-        <input value={value} onChange={(e) => setValue(e.target.value)} placeholder={placeholder} aria-label={label} spellCheck={false} autoCapitalize="off" className={cx(fieldClass, "font-mono")} />
-        <Button type="submit" tone="secondary" icon="plus" disabled={!canAdd || disabled}>{t("settings-hubconnector.add")}</Button>
-      </form>
-    </>
-  );
-}
-
-/** lark-cli's triage rules: what counts as Needs you for its items, in the user's words (sent with the other options). */
-function LarkCLITriage({ options, onSaved }: { options: LarkCLIInboxOptions; onSaved: (c: HubConnector) => void }) {
-  const [text, setText] = useState(options.triage_rules);
-  const [error, setError] = useState("");
-  const [saving, setSaving] = useState(false);
-  const changed = text.trim() !== options.triage_rules.trim();
-  const save = async () => {
-    setSaving(true);
-    try {
-      onSaved(await setConnector("larkcli", { options: { ...options, triage_rules: text } }));
-      setError("");
-    } catch (e) {
-      setError(t("settings-hubconnector.save_failed", { error: errorText(e) }));
-    } finally {
-      setSaving(false);
-    }
-  };
-  return (
-    <Group title={t("settings-hubconnector.lark_triage")} footer={t("settings-hubconnector.lark_triage_footer")}>
-      <div className="flex flex-col gap-2 px-4 py-3">
-        <textarea value={text} onChange={(e) => setText(e.target.value)} maxLength={4000} rows={4} placeholder={t("settings-hubconnector.lark_triage_placeholder")} aria-label={t("settings-hubconnector.lark_triage")} disabled={saving} className={cx(fieldClass, "min-h-24 resize-y py-2")} />
-        <div className="flex justify-end">
-          <Button tone="primary" busy={saving} disabled={!changed || saving} onClick={() => void save()}>{t("settings-hubconnector.lark_triage_save")}</Button>
-        </div>
-        {error && <p className="text-[12px] text-red">{error}</p>}
-      </div>
-    </Group>
   );
 }

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
-	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
@@ -129,24 +128,10 @@ func (s *Service) routeNewChat(machine, id, sentence string) {
 		return
 	}
 	leaders := s.routeLeaders(ctx)
-	e, kbErr := s.kbGet(ctx)
-	find := func(name string) (string, bool) {
-		if kbErr != nil || e == nil {
-			return "", false
-		}
-		p := e.FindProject(name)
-		if p == nil || !p.Live() || p.Status == "ignored" {
-			return "", false
-		}
-		return p.Slug, true
-	}
-	var projects []string
-	if kbErr == nil && e != nil {
-		projects = routeProjects(e)
-	}
+	find := func(string) (string, bool) { return "", false }
 	system := prompts.RenderRoute(prompts.Route{Language: answerLanguage(s.hello(ctx).Locale), TitleMax: routeTitleMax,
 		Crowded: len(leaders) >= routeCrowded, Leaders: len(leaders)})
-	in := prompts.RouteInput{Sentence: cutRunes(sentence, 1500), Projects: projects}
+	in := prompts.RouteInput{Sentence: cutRunes(sentence, 1500)}
 	for _, ld := range leaders {
 		in.Leaders = append(in.Leaders, prompts.RouteLeader{ID: ld.ID, Title: ld.Title, Project: ld.Project})
 	}
@@ -200,31 +185,6 @@ func (s *Service) routeLeaders(ctx context.Context) []routeLeader {
 			ld.Project = d.Project
 		}
 		out = append(out, ld)
-	}
-	return out
-}
-
-// routeProjects are the names of the live projects the model may file a direction under, long ones first, then by
-// the most recently updated.
-func routeProjects(e *kb.Engine) []string {
-	var list []*kb.Project
-	for _, p := range e.Store.Projects() {
-		if p.Live() && p.Status != "ignored" && p.Status != "done" && p.MergedInto == "" {
-			list = append(list, p)
-		}
-	}
-	slices.SortFunc(list, func(a, b *kb.Project) int {
-		if (a.Kind == "long") != (b.Kind == "long") {
-			return cond(a.Kind == "long", -1, 1)
-		}
-		return b.Updated.Compare(a.Updated)
-	})
-	var out []string
-	for _, p := range list {
-		if len(out) == routeProjectsMax {
-			break
-		}
-		out = append(out, p.Name)
 	}
 	return out
 }
@@ -337,16 +297,7 @@ func (s *Service) makeDirection(ctx context.Context, id, project, newProject, ti
 		}
 		s.settingsChanged(ctx)
 	}
-	if project == "" && newProject != "" {
-		if e, err := s.kbGet(ctx); err == nil && e != nil {
-			slug, err := e.Apply(kb.KindProject, newProject, kb.Update{Name: newProject, Kind: "long"})
-			if err != nil {
-				s.logf("direction %s: project %q: %v (filed under none)", short(id), newProject, err)
-			} else {
-				project = slug
-			}
-		}
-	}
+	_ = newProject
 	now := time.Now().UTC()
 	b := &s.directions
 	b.mu.Lock()

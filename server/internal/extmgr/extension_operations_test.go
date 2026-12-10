@@ -13,8 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/connector"
-	"github.com/nwverse/persona/server/internal/connector/github"
 	"github.com/nwverse/persona/server/internal/extension"
 )
 
@@ -225,47 +223,11 @@ func opCall(t *testing.T, h http.Handler, method, path, token, body string) stri
 	return opID(t, code, out)
 }
 
-// TestMarketClientGitHubProxy: market requests to GitHub's hosts go through hub.json's github.proxy, others as the
-// environment says (#3277: a package from GitHub stalled for minutes without it).
-func TestMarketClientGitHubProxy(t *testing.T) {
-	h, _, _ := marketHub(t)
-	h.cfg.GitHub = &github.Config{Egress: connector.Egress{Proxy: "http://127.0.0.1:3128"}}
-	h.extensions.markets.client = nil
-	tr := h.marketClient().Transport.(*http.Transport)
-	check := func(env string) {
-		t.Helper()
-		prev := envProxy
-		t.Cleanup(func() { envProxy = prev })
-		envProxy = func(*http.Request) (*url.URL, error) {
-			if env == "" {
-				return nil, nil
-			}
-			return &url.URL{Scheme: "http", Host: env}, nil
-		}
-		for host, want := range map[string]string{"api.github.com": "127.0.0.1:3128", "objects.githubusercontent.com": "127.0.0.1:3128",
-			"ghcr.io": "127.0.0.1:3128", "pkg-containers.githubusercontent.com": "127.0.0.1:3128",
-			"github.com": "127.0.0.1:3128", "example.com": env, "registry-mirror.example.com": env, "notgithub.com": env, "notghcr.io": env} {
-			req, _ := http.NewRequest("GET", "https://"+host+"/x", nil)
-			u, err := tr.Proxy(req)
-			got := ""
-			if u != nil {
-				got = u.Host
-			}
-			if err != nil || got != want {
-				t.Errorf("env proxy %q, %s: %q %v, want %q", env, host, got, err, want)
-			}
-		}
-	}
-	check("")               // no proxy in the environment: only GitHub's hosts go through github.proxy
-	check("127.0.0.1:7897") // one in the environment: the others take it, GitHub's still github.proxy
-}
-
 // extension_market.proxy is independent of the GitHub connector and covers every marketplace host, including mirrors.
 func TestMarketClientHTTPAndSOCKS5Proxy(t *testing.T) {
 	for _, raw := range []string{"http://proxy.example:3128", "socks5://proxy.example:1080"} {
 		t.Run(raw, func(t *testing.T) {
 			h, _, _ := marketHub(t)
-			h.cfg.GitHub = &github.Config{Egress: connector.Egress{Proxy: "http://127.0.0.1:3128"}}
 			h.cfg.ExtensionMarket.Proxy = raw
 			h.extensions.markets.client = nil
 			prev := envProxy

@@ -3,7 +3,6 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -140,8 +139,6 @@ func wbNavButton(label, style, to string) feishubot.Button {
 type wbCounts struct {
 	working, unread, idle int // agents by state
 	pending               int // questions and approvals waiting
-	inboxNeed, inboxFYI   int
-	inboxTop              []InboxItem
 	online, machines      int
 }
 
@@ -184,39 +181,7 @@ func (s *Service) workbenchCount(ctx context.Context, now time.Time) (wbCounts, 
 	order := map[string]int{proto.StateNeedsYou: 0, proto.StateWorking: 1, proto.StateUnread: 2}
 	slices.SortStableFunc(busy, func(a, b wbAgent) int { return order[a.sess.State] - order[b.sess.State] })
 	c.pending = len(s.pendingInteractions())
-	for _, it := range s.workbenchInbox() {
-		if wbNeedsYou(it) {
-			c.inboxNeed++
-			if len(c.inboxTop) < wbHomeRows {
-				c.inboxTop = append(c.inboxTop, it)
-			}
-		} else {
-			c.inboxFYI++
-		}
-	}
 	return c, busy
-}
-
-func wbNeedsYou(it InboxItem) bool { return it.Tier == TierAction || it.Urgent }
-
-// workbenchInbox is the open Inbox without its noise, what needs the owner first, newest first within.
-func (s *Service) workbenchInbox() []InboxItem {
-	var open []InboxItem
-	for _, it := range s.inboxList(true) {
-		if it.DoneAt == nil && it.Tier != TierNoise {
-			open = append(open, it)
-		}
-	}
-	slices.SortStableFunc(open, func(a, b InboxItem) int {
-		if na, nb := wbNeedsYou(a), wbNeedsYou(b); na != nb {
-			if na {
-				return -1
-			}
-			return 1
-		}
-		return b.UpdatedAt.Compare(a.UpdatedAt)
-	})
-	return open
 }
 
 // homeCard is the workbench: where messages go, what waits for the owner (each with a way to it), the agents at work,
@@ -271,21 +236,10 @@ func (s *Service) homeCard(ctx context.Context, f FeishuFeatures) (card *feishub
 			map[string]any{"a": "switch", "k": targetAgent, "m": r.d.ID, "s": r.sess.SessionID, "t": label + " · " + r.d.Name}))
 	}
 
-	// The Inbox and the day.
+	// The day and machines.
 	card.HR()
 	var day strings.Builder
-	day.WriteString("📥 " + wbInboxLine(l, c))
-	for i, it := range c.inboxTop {
-		if i == 2 {
-			break
-		}
-		day.WriteString("\n· " + wbT(l, "pair", i18n.Args{"a": feishubot.EscapeMarkdown(clip(wbSender(it), 10)), "b": feishubot.EscapeMarkdown(clip(wbGist(it), 40))}))
-	}
-	if cal := snapshotCalendar(s.connectorSnapshots(ctx), now); cal != nil && len(cal.Events) > 0 {
-		e := cal.Events[0]
-		day.WriteString("\n📅 " + wbT(l, "home_next_meeting", i18n.Args{"time": e.Start.In(loc).Format("15:04"), "title": feishubot.EscapeMarkdown(clip(e.Title, 30))}))
-	}
-	day.WriteString("\n🖥 " + wbT(l, "home_machines", i18n.Args{"online": c.online, "count": c.machines}))
+	day.WriteString("🖥 " + wbT(l, "home_machines", i18n.Args{"online": c.online, "count": c.machines}))
 	card.Markdown(day.String())
 	fb.WriteString(day.String())
 
@@ -301,27 +255,12 @@ func (s *Service) homeCard(ctx context.Context, f FeishuFeatures) (card *feishub
 		card.Buttons(row1...)
 	}
 	companions := s.companionBots(ctx)
-	row2 := []feishubot.Button{wbNavButton(wbT(l, "btn_today"), feishubot.Default, "today"), wbNavButton(wbT(l, "btn_tasks"), feishubot.Default, "tasks")}
-	if !slices.ContainsFunc(companions, func(b CompanionBot) bool { return b.Kind == CompanionInbox }) {
-		label, style := wbT(l, "btn_inbox"), feishubot.Default
-		if c.inboxNeed > 0 {
-			label, style = wbT(l, "btn_inbox_count", i18n.Args{"count": c.inboxNeed}), wbFilled
-		}
-		row2 = append(row2, wbNavButton(label, style, "inbox"))
-	}
-	row2 = append(row2, wbNavButton(wbT(l, "btn_refresh"), feishubot.Default, "refresh"))
+	row2 := []feishubot.Button{wbNavButton(wbT(l, "btn_today"), feishubot.Default, "today"), wbNavButton(wbT(l, "btn_tasks"), feishubot.Default, "tasks"), wbNavButton(wbT(l, "btn_refresh"), feishubot.Default, "refresh")}
 	card.Buttons(row2...)
 	var jump []feishubot.Button
 	for _, b := range companions {
 		label := strings.TrimSpace(b.Icon + " " + b.Name)
-		if b.Kind == CompanionInbox && c.inboxNeed > 0 {
-			label += " · " + fmt.Sprint(c.inboxNeed)
-		}
-		btn := feishubot.LinkBtn(label, b.link())
-		if b.Kind == CompanionInbox && c.inboxNeed > 0 {
-			btn["type"] = wbFilled
-		}
-		jump = append(jump, btn)
+		jump = append(jump, feishubot.LinkBtn(label, b.link()))
 	}
 	if len(jump) > 0 {
 		card.Markdown("**🧭 " + wbT(l, "home_agents_head") + "**").Buttons(jump...)
@@ -335,47 +274,6 @@ func (s *Service) homeCard(ctx context.Context, f FeishuFeatures) (card *feishub
 func stripMarkdownMarks(s string) string {
 	r := strings.NewReplacer("```", "", "**", "", "`", "", "## ", "", "# ", "", "> ", "")
 	return r.Replace(s)
-}
-
-func wbWho(it InboxItem) string {
-	switch {
-	case it.Sender != "" && it.Title != "" && it.Sender != it.Title:
-		return it.Sender + " · " + it.Title
-	case it.Sender != "":
-		return it.Sender
-	}
-	return it.Title
-}
-
-func wbSender(it InboxItem) string {
-	if it.Sender != "" {
-		return it.Sender
-	}
-	return it.Title
-}
-
-func wbGist(it InboxItem) string {
-	for _, t := range []string{it.Recap, it.Summary, it.Preview} {
-		if t = strings.TrimSpace(t); t != "" {
-			return t
-		}
-	}
-	return ""
-}
-
-// wbSource is where an item came from, in words: a connector's label for it, else its source's name (a subscription's
-// one row has no label, its title being the subscription's name, #5671), never an id when there is a name.
-func wbSource(l i18n.Lang, it InboxItem) string {
-	if it.Connector != nil && it.Connector.Label != "" {
-		return it.Connector.Label
-	}
-	if it.Connector != nil && strings.TrimSpace(it.AccountName) != "" {
-		return it.AccountName
-	}
-	if it.Mail != nil || it.Source == "mail" {
-		return wbT(l, "source_mail")
-	}
-	return it.Source
 }
 
 // todayCard is the day at a glance: the main conversation's "Today" (the one the app shows), plus what waits.
@@ -409,12 +307,6 @@ func (s *Service) todayCard(ctx context.Context) (*feishubot.Card, string) {
 	for _, t := range body.Waiting {
 		wait = append(wait, feishubot.EscapeMarkdown(clip(t.Title, 60)))
 	}
-	for i, it := range s.workbenchInbox() {
-		if i == wbHomeRows || !wbNeedsYou(it) {
-			break
-		}
-		wait = append(wait, "📥 "+wbT(l, "pair", i18n.Args{"a": feishubot.EscapeMarkdown(clip(wbWho(it), 16)), "b": feishubot.EscapeMarkdown(clip(wbGist(it), 50))}))
-	}
 	section(wbT(l, "today_waiting"), wait)
 	var meet []string
 	for _, m := range body.Meetings {
@@ -443,7 +335,6 @@ func (s *Service) todayCard(ctx context.Context) (*feishubot.Card, string) {
 	quiet := strings.TrimSpace(b.String()) == ""
 	fmt.Fprintf(&b, "**%s**\n", wbT(l, "today_now"))
 	fmt.Fprintf(&b, "🤖 %s\n", wbAgentsLine(l, c))
-	fmt.Fprintf(&b, "📥 %s\n", wbInboxLine(l, c))
 	if body.Working > 0 {
 		fmt.Fprintf(&b, "%s\n", wbT(l, "today_working", i18n.Args{"count": body.Working}))
 	}
@@ -451,219 +342,23 @@ func (s *Service) todayCard(ctx context.Context) (*feishubot.Card, string) {
 		b.WriteString("\n" + wbT(l, "today_quiet"))
 	}
 	card.Markdown(strings.TrimSpace(b.String()))
-	card.Buttons(wbNavButton(wbT(l, "btn_tasks"), feishubot.Default, "tasks"), wbNavButton(wbT(l, "btn_inbox"), feishubot.Default, "inbox"),
+	card.Buttons(wbNavButton(wbT(l, "btn_tasks"), feishubot.Default, "tasks"),
 		wbNavButton(wbT(l, "btn_home"), feishubot.Default, "home"))
 	return card, title + "\n\n" + strings.TrimSpace(b.String())
 }
 
-// inboxCard lists the open Inbox with a row of actions per item.
 func (s *Service) inboxCard(ctx context.Context) (*feishubot.Card, string) {
-	l := s.botLang(ctx)
-	open := s.workbenchInbox()
-	need := 0
-	for _, it := range open {
-		if wbNeedsYou(it) {
-			need++
-		}
-	}
-	title := wbT(l, "inbox_title", i18n.Args{"count": need})
-	color := feishubot.Blue
-	if need > 0 {
-		color = feishubot.Orange
-	}
-	card := feishubot.NewCard(title, color, title)
-	var fb strings.Builder
-	fb.WriteString(title + "\n")
-	if len(open) == 0 {
-		card.Markdown(wbT(l, "inbox_empty"))
-		return card.Buttons(wbNavButton(wbT(l, "btn_home"), feishubot.Default, "home")), title
-	}
-	for i, it := range open {
-		if i == wbInboxMost {
-			card.Note(wbT(l, "inbox_more", i18n.Args{"count": len(open) - wbInboxMost}))
-			break
-		}
-		icon := "📥"
-		if it.Urgent {
-			icon = "⏰"
-		} else if !wbNeedsYou(it) {
-			icon = "ℹ️"
-		}
-		head := fmt.Sprintf("%s **%s**", icon, feishubot.EscapeMarkdown(clip(wbSender(it), 16)))
-		if it.Sender != "" && it.Title != "" && it.Title != it.Sender {
-			head += " · " + feishubot.EscapeMarkdown(clip(it.Title, 16))
-		}
-		head += " · " + feishubot.EscapeMarkdown(wbSource(l, it)) + " · " + wbClock(s.location(ctx), it.UpdatedAt, s.standing.clock())
-		line := head
-		if g := wbGist(it); g != "" {
-			line += "\n" + feishubot.EscapeMarkdown(clip(g, 120))
-		}
-		if i > 0 {
-			card.HR()
-		}
-		card.Markdown(line)
-		btns := []feishubot.Button{feishubot.Btn(wbT(l, "btn_done"), feishubot.Default, map[string]any{"a": "ib", "op": "done", "id": it.ID})}
-		if inboxCanReply(it) {
-			btns = append(btns, feishubot.Btn(wbT(l, "btn_draft"), feishubot.Primary, map[string]any{"a": "ib", "op": "draft", "id": it.ID}))
-		}
-		if len(it.Mutes) > 0 {
-			btns = append(btns, feishubot.Btn(wbT(l, "btn_mute"), feishubot.Default, map[string]any{"a": "ib", "op": "mute", "id": it.ID}))
-		}
-		card.Buttons(btns...)
-		fmt.Fprintf(&fb, "- %s\n", wbT(l, "pair", i18n.Args{"a": wbWho(it), "b": clip(wbGist(it), 60)}))
-	}
-	card.Note(wbT(l, "inbox_note"))
-	return card, strings.TrimSpace(fb.String())
+	return s.homeCardNoSaid(ctx)
 }
 
-// inboxCanReply: a reply can be sent to the item's source as the owner.
-func inboxCanReply(it InboxItem) bool {
-	if it.Connector != nil {
-		return it.Connector.CanReply
-	}
-	return it.Lark != nil || it.Mail != nil
+func (s *Service) homeCardNoSaid(ctx context.Context) (*feishubot.Card, string) {
+	f, _ := s.feishuFeatures(ctx)
+	card, fb, _ := s.homeCard(ctx, f)
+	return card, fb
 }
 
-// workbenchItem is the item a card's button names, as listed, while it is open or done within inboxKeepDone (the list
-// carries only the newest of those, inbox_list_done.go, so it is looked up by id rather than in a list).
-func (s *Service) workbenchItem(id string) (InboxItem, bool) {
-	b := &s.inbox
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	it, ok := b.items[id]
-	if !ok || it.DoneAt != nil && it.DoneAt.Before(time.Now().Add(-inboxKeepDone)) {
-		return InboxItem{}, false
-	}
-	return it.listed(), true
-}
-
-// workbenchInboxAction answers an Inbox button ({a: ib, op, id}): done and mute change the list card in place;
-// drafting posts a draft card (the model takes longer than the callback may), and sending it updates that card. The
-// hub checked the owner pressed it; sending is the same reply the app's Send makes, once per draft card.
-func (s *Service) workbenchInboxAction(ctx context.Context, a *feishubot.CardAction) *feishubot.CardResponse {
-	l := s.botLang(ctx)
-	if f, _ := s.feishuFeatures(ctx); !f.Workbench {
-		return toast("info", i18n.T(l, "assistant-feishu_cards.card_expired"))
-	}
-	id, op, mid := a.Str("id"), a.Str("op"), a.Context.MessageID
-	it, ok := s.workbenchItem(id)
-	if !ok {
-		return toast("info", wbT(l, "inbox_gone"))
-	}
-	refresh := func(msg string) *feishubot.CardResponse {
-		card, _ := s.inboxCard(ctx)
-		return &feishubot.CardResponse{Toast: &feishubot.Toast{Type: "success", Content: msg}, Card: card.Raw()}
-	}
-	switch op {
-	case "done":
-		if _, err := s.setInboxDone(ctx, id, true, false); err != nil {
-			return toast("error", clip(oneLine(err.Error()), 120))
-		}
-		return refresh(wbT(l, "done_ok"))
-	case "mute":
-		if len(it.Mutes) == 0 {
-			return toast("info", wbT(l, "mute_none"))
-		}
-		m := it.Mutes[0]
-		for _, x := range it.Mutes {
-			if x.Tag == "sender" {
-				m = x
-			}
-		}
-		if _, _, err := s.addMute(ctx, InboxMute{Source: it.Source, Tag: m.Tag, Value: m.Value, Name: m.Name}); err != nil {
-			return toast("error", clip(oneLine(err.Error()), 120))
-		}
-		_, _ = s.setInboxDone(ctx, id, true, true)
-		return refresh(wbT(l, "mute_ok", i18n.Args{"name": clip(m.Name, 20)}))
-	case "draft", "redraft":
-		instruction := strings.TrimSpace(a.Form("instruction"))
-		current := strings.TrimSpace(a.Form("text"))
-		if op == "redraft" && current != "" {
-			instruction = strings.TrimSpace(wbT(l, "redraft_prompt", i18n.Args{"draft": current}) + "\n" + instruction)
-		}
-		list := a.Str("list")
-		if op == "draft" {
-			list = mid // pressed on the Inbox card: it is redrawn once the reply goes out
-		}
-		go func() {
-			cctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			defer cancel()
-			text, err := s.draftReply(cctx, id, instruction)
-			card := s.draftCard(cctx, it, text, err, list)
-			if op == "redraft" {
-				if err := s.botUpdateCard(cctx, mid, card); err == nil {
-					return
-				}
-			}
-			if _, err := s.botPost(cctx, mid, card, ""); err != nil {
-				s.logf("bots: draft card: %v", err)
-			}
-		}()
-		return toast("info", wbT(l, "drafting"))
-	case "send":
-		text := strings.TrimSpace(a.Form("text"))
-		if text == "" {
-			return toast("warning", wbT(l, "send_empty"))
-		}
-		if it.DoneAt != nil {
-			return toast("info", wbT(l, "inbox_gone"))
-		}
-		list := a.Str("list")
-		go func() {
-			cctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-			defer cancel()
-			// One reply per draft card however many presses: the card's message is the send's id, and a press that
-			// comes after the reply filed the item changes nothing (the first one drew the card).
-			_, err := s.replyInboxFrom(cctx, id, text, "feishu-workbench-"+mid, true)
-			if errors.Is(err, errInboxItemDone) {
-				return
-			}
-			card := feishubot.NewCard(wbT(l, "sent_title", i18n.Args{"who": clip(wbWho(it), 20)}), feishubot.Green, wbT(l, "sent_title", i18n.Args{"who": wbWho(it)})).
-				Markdown(feishubot.EscapeMarkdown(text))
-			if err != nil {
-				card = feishubot.NewCard(wbT(l, "send_failed_title"), feishubot.Red, wbT(l, "send_failed_title")).Markdown(feishubot.EscapeMarkdown(clip(oneLine(err.Error()), 200)))
-			}
-			if err := s.botUpdateCard(cctx, mid, card); err != nil {
-				s.logf("bots: sent card: %v", err)
-			}
-			if list != "" && err == nil {
-				listCard, _ := s.inboxCard(cctx)
-				_ = s.botUpdateCard(cctx, list, listCard)
-			}
-		}()
-		return toast("info", wbT(l, "sending"))
-	}
-	return toast("info", i18n.T(l, "assistant-feishu_cards.card_expired"))
-}
-
-// draftCard is a draft to edit and send as the owner; list is the Inbox card to redraw once it is sent.
-func (s *Service) draftCard(ctx context.Context, it InboxItem, text string, err error, list string) *feishubot.Card {
-	l := s.botLang(ctx)
-	title := wbT(l, "draft_title", i18n.Args{"who": clip(wbWho(it), 20)})
-	if err != nil || strings.TrimSpace(text) == "" {
-		why := wbT(l, "draft_failed")
-		if err != nil {
-			why = wbT(l, "pair", i18n.Args{"a": why, "b": clip(oneLine(err.Error()), 200)})
-		}
-		return feishubot.NewCard(title, feishubot.Red, title).Markdown(feishubot.EscapeMarkdown(why)).
-			Buttons(feishubot.Btn(wbT(l, "btn_draft"), feishubot.Primary, map[string]any{"a": "ib", "op": "draft", "id": it.ID, "list": list}))
-	}
-	card := feishubot.NewCard(title, feishubot.Purple, title)
-	if p := strings.TrimSpace(it.Preview); p != "" {
-		card.Note(wbT(l, "draft_original", i18n.Args{"text": feishubot.EscapeMarkdown(clip(p, 160))}))
-	}
-	box := feishubot.Input("text", wbT(l, "draft_text"), "", true)
-	box["default_value"] = text
-	instr := feishubot.Input("instruction", wbT(l, "draft_instruction"), wbT(l, "draft_instruction_placeholder"), false)
-	card.Form("draft", []any{box, instr},
-		feishubot.Submit(wbT(l, "btn_send"), wbFilled, "send_submit", map[string]any{"a": "ib", "op": "send", "id": it.ID, "list": list}),
-		feishubot.Submit(wbT(l, "btn_redraft"), feishubot.Default, "redraft_submit", map[string]any{"a": "ib", "op": "redraft", "id": it.ID, "list": list}))
-	reply := wbT(l, "draft_as_you")
-	if it.Connector != nil && it.Connector.ReplyTo != "" {
-		reply = it.Connector.ReplyTo
-	}
-	card.Note(feishubot.EscapeMarkdown(reply))
-	return card
+func (s *Service) workbenchInboxAction(ctx context.Context, _ *feishubot.CardAction) *feishubot.CardResponse {
+	return toast("info", i18n.T(s.botLang(ctx), "assistant-feishu_cards.card_expired"))
 }
 
 // wbModeSelect is the /start form's permission field: one of proto.PermissionModes, or none (the launcher's own).
@@ -702,16 +397,4 @@ func wbAgentsLine(l i18n.Lang, c wbCounts) string {
 		return wbT(l, "agents_none")
 	}
 	return wbT(l, "agents_head") + strings.Join(parts, " · ")
-}
-
-func wbInboxLine(l i18n.Lang, c wbCounts) string {
-	switch {
-	case c.inboxNeed == 0 && c.inboxFYI == 0:
-		return wbT(l, "inbox_clear")
-	case c.inboxFYI == 0:
-		return wbT(l, "inbox_need", i18n.Args{"count": c.inboxNeed})
-	case c.inboxNeed == 0:
-		return wbT(l, "inbox_fyi", i18n.Args{"count": c.inboxFYI})
-	}
-	return wbT(l, "inbox_need", i18n.Args{"count": c.inboxNeed}) + " · " + wbT(l, "inbox_fyi_short", i18n.Args{"count": c.inboxFYI})
 }

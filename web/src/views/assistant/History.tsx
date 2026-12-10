@@ -24,7 +24,7 @@ import { InfoTip } from "../../ui/InfoTip";
 import { Icon } from "../../ui/icons";
 import { arrange, conversationTitle, filterConversations, inUseTags, mergeConversations, normalizeTags, splitTitle, withTag, TAG_MAX_LENGTH, TAGS_MAX, type Conversation } from "./conversations";
 import { Empty, inputClass, SectionTitle } from "./parts";
-import { Chip } from "../inbox/InboxParts";
+import { Chip } from "../../ui/Chip";
 import { autoConversations, autoOrigin, matchesOrigin, originLabel, parseOriginFilter, type OriginFilter } from "../../lib/conversation-origins";
 import { backgroundSupervisorTitle, isBackgroundSupervisor } from "../../lib/background-supervisor";
 import { t } from "../../i18n";

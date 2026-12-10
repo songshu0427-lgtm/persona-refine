@@ -303,11 +303,7 @@ func (h *Manager) channelsCall(ctx context.Context, method string, params json.R
 	case assistantwire.ChannelsTyping:
 		return map[string]any{}, h.extensionCall(ctx, a.Channel, channel.MTyping, channel.TypingParams{On: a.On}, nil)
 	case assistantwire.ChannelsEnable:
-		err := h.enableChannel(ctx, a.Channel, a.On)
-		if errors.Is(err, errNeedsTriageModel) {
-			return nil, &rpc.Error{Code: assistantwire.CodeNeedsTriageModel, Message: err.Error()}
-		}
-		return map[string]any{}, err
+		return map[string]any{}, h.enableChannel(ctx, a.Channel, a.On)
 	case assistantwire.ChannelsUnbind:
 		return map[string]any{}, h.unbindChannel(ctx, a.Channel)
 	}

@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  canSendStep, chatHeadline, connectorBrand, connectorOpenTitle, connectorState, connectorSummary, connectorTone, deletedLine, feedsFooter, fieldInput, githubInboxFooter, githubMachineLine,
-  githubOptions, githubScopeAdvice, deleteIMessageData, imessageAIFooter, setIMessageAI, isPolledStep, isStarting, labelColor, listConnectors, logoutMessage, mediaLine, mergeNewest, mergeOlder, mutableRepo,
-  otherConnectors, reachMessage, setGitHubAuth, signInFooter, signsInHere, startsGroup, stepView, storesData, switchFooter, switchLabel, undescribed,
-  type HubConnector, type ThreadMessage, type ThreadPage,
+  canSendStep, connectorBrand, connectorState, connectorSummary, connectorTone, deletedLine, fieldInput, githubMachineLine,
+  githubScopeAdvice, isPolledStep, isStarting, listConnectors, logoutMessage,
+  otherConnectors, setGitHubAuth, signInFooter, signsInHere, stepView, storesData, switchFooter, switchLabel, undescribed,
+  type HubConnector,
 } from "./connectors";
 
 const conn = (status: string, extra: Partial<HubConnector> = {}): HubConnector => ({ id: "github", name: "GitHub", status, ...extra });
@@ -55,13 +55,11 @@ describe("连接器的状态", () => {
     expect(signInFooter(conn("not_signed_in", { id: "telegram", name: "Telegram" }))).toContain("api_id");
     // an extension's connector says its own storage words in its sign-in hint, so the footer is the generic one
     expect(signInFooter(conn("not_signed_in", { id: "examplechat", name: "示例聊天" }))).toBe("登录状态加密存在 hub 上，退出登录时删掉。");
-    expect(connectorOpenTitle("telegram")).toBe("在 Telegram 里回复");
 
     // not in the table: the generic wording, with the connector's own name where one is shown
     const plugin = off("example", "示例");
     expect(switchFooter(plugin)).toBe("打开后才能登录，登录后它的内容进知识库和收件箱，助手也能查。");
     expect(signInFooter(plugin)).toBe("登录状态加密存在 hub 上，退出登录时删掉。");
-    expect(connectorOpenTitle("example")).toBeUndefined();
     expect(switchFooter({ ...plugin, enabled: true })).toContain("关掉后不再读 示例");
     for (const text of [switchFooter(plugin), signInFooter(plugin)]) expect(text).not.toMatch(/Telegram|api_id|私聊和群/);
   });
@@ -99,10 +97,6 @@ describe("连接器的状态", () => {
 
   it("words the footers", () => {
     expect(switchFooter(conn("ok"))).toContain("关掉后不再读 GitHub");
-    expect(feedsFooter(conn("ok", { archive: true, inbox: false }))).toBe(
-      "进知识库：GitHub 的内容存进知识库，助手和 AI 分身都能查。关掉后不再存新的，已存的留着。\n不进收件箱：不再收新的，已有的条目留着。",
-    );
-    expect(feedsFooter(conn("ok"))).toBe("");
     expect(deletedLine({ chats: 3, people: 5, inbox: 2 })).toBe("已删除：知识库里 3 个会话、5 个人，收件箱里 2 条。");
     expect(deletedLine({ chats: 1 }, false)).toBe("已删除：知识库里 1 个会话、0 个人。");
   });
@@ -165,16 +159,6 @@ describe("GitHub", () => {
     expect(githubScopeAdvice({ source: "device", machines: [] }, missing)).toContain("设备码登录少了");
   });
 
-  it("reads its inbox options and checks a repository to mute", () => {
-    expect(githubOptions({ ci: "mine", muted_repos: ["a/b", 3] })).toEqual({ ci: "mine", muted_repos: ["a/b"], ignore_branches: undefined });
-    expect(githubOptions({ muted_repos: [] })).toBeNull();
-    expect(githubOptions(null)).toBeNull();
-    expect(mutableRepo(" owner/name ", [])).toBe("owner/name");
-    expect(mutableRepo("owner/name", ["owner/name"])).toBeNull();
-    expect(mutableRepo("owner", [])).toBeNull();
-    expect(githubInboxFooter({ ci: "off", muted_repos: [] })).toMatch(/^CI 失败不进收件箱。.*自动分支（train\/\*）不提醒/);
-  });
-
   it("asks the hub with the right bodies", async () => {
     const calls: { url: string; init: RequestInit }[] = [];
     vi.stubGlobal("localStorage", { getItem: () => "jd_test" });
@@ -187,88 +171,5 @@ describe("GitHub", () => {
     await setGitHubAuth("mbp");
     expect(calls.map((c) => c.url)).toEqual(["/api/v1/connectors?all=1", "/api/v1/connectors/github/auth", "/api/v1/connectors/github/auth"]);
     expect(calls.slice(1).map((c) => c.init.body)).toEqual(['{"source":"device"}', '{"source":"machine","machine":"mbp"}']);
-  });
-});
-
-describe("会话页", () => {
-  const msg = (id: string, extra: Partial<ThreadMessage> = {}): ThreadMessage => ({ id, at: "2026-11-01T09:00:00Z", sender: { id: "u1", name: "示例" }, ...extra });
-  const page = (ids: string[], before?: string): ThreadPage => ({ chat: { id: "c", name: "c", kind: "dm" }, messages: ids.map((i) => msg(i)), before });
-
-  it("puts an older page before, one copy per id", () => {
-    const merged = mergeOlder(page(["3", "4"], "3"), page(["1", "2", "3"], "1"));
-    expect(merged.messages.map((m) => m.id)).toEqual(["1", "2", "3", "4"]);
-    expect(merged.before).toBe("1");
-  });
-
-  it("puts the newest page in place of the newest messages, keeping the older ones", () => {
-    const have = page(["1", "2", "3", "4"], "1");
-    expect(mergeNewest(have, page(["3", "4", "5"], "3")).messages.map((m) => m.id)).toEqual(["1", "2", "3", "4", "5"]);
-    expect(mergeNewest(have, page(["3", "4", "5"], "3")).before).toBe("1");
-    expect(mergeNewest(have, page(["9"])).messages.map((m) => m.id)).toEqual(["9"]); // nothing in common: the new page
-    expect(mergeNewest(null, page(["1"])).messages.length).toBe(1);
-  });
-
-  it("groups a sender's messages within five minutes", () => {
-    const a = msg("1");
-    expect(startsGroup(msg("2", { at: "2026-11-01T09:04:00Z" }), a)).toBe(false);
-    expect(startsGroup(msg("2", { at: "2026-11-01T09:06:00Z" }), a)).toBe(true);
-    expect(startsGroup(msg("2", { sender: { name: "我" }, mine: true }), a)).toBe(true);
-    expect(startsGroup(msg("2", { reply_to: { id: "1" } }), a)).toBe(true);
-    expect(startsGroup(a)).toBe(true);
-  });
-
-  it("describes media and label colors", () => {
-    expect(mediaLine({ kind: "voice", duration: 72 })).toBe("语音 1:12");
-    expect(mediaLine({ kind: "file", name: "示例.pdf", size: 284000 })).toBe("示例.pdf · 277 KB");
-    expect(mediaLine({ kind: "file", size: 3 << 20 })).toBe("文件 · 3.0 MB");
-    expect(mediaLine({ kind: "file", size: 1048000 })).toBe("文件 · 1023 KB");
-    expect(mediaLine({ kind: "file", size: 1048500 })).toBe("文件 · 1.0 MB");
-    expect(mediaLine({ kind: "file", size: 1048575 })).toBe("文件 · 1.0 MB");
-    expect(labelColor("a2eeef")).toBe("#a2eeef");
-    expect(labelColor("red")).toBeUndefined();
-  });
-
-  it("says a group's or channel's size when the hub gives it, nothing for a direct chat", () => {
-    expect(chatHeadline({ id: "c", name: "示例群", kind: "group", members: 1234 })).toBe("群聊 · 1,234 位成员");
-    expect(chatHeadline({ id: "c", name: "示例群", kind: "group" })).toBe("群聊");
-    expect(chatHeadline({ id: "c", name: "示例频道", kind: "channel", members: 12 })).toBe("频道 · 12 位订阅者");
-    expect(chatHeadline({ id: "u", name: "示例用户", kind: "dm", members: 3 })).toBeUndefined();
-    expect(chatHeadline(undefined)).toBeUndefined();
-  });
-
-  it("reads back a few pages at most for a quote's message", async () => {
-    const pages: Record<string, ThreadPage> = { "5": page(["3", "4"], "3"), "3": page(["1", "2"], "1"), "1": page(["0"]) };
-    const older = vi.fn((before: string) => Promise.resolve(pages[before]));
-    const found = await reachMessage(page(["5", "6"], "5"), "1", older);
-    expect(found.found).toBe(true);
-    expect(found.page.messages.map((m) => m.id)).toEqual(["1", "2", "3", "4", "5", "6"]);
-    expect(older).toHaveBeenCalledTimes(2);
-    older.mockClear();
-    expect((await reachMessage(page(["5", "6"], "5"), "x", older, 2)).found).toBe(false);
-    expect(older).toHaveBeenCalledTimes(2); // gives up after its pages
-    expect((await reachMessage(page(["5"]), "x", older)).found).toBe(false); // the thread's start: nothing to read
-  });
-});
-
-describe("信息 (iMessage)", () => {
-  it("says what 交给 Persona does on and off", () => {
-    expect(imessageAIFooter(true)).toContain("关掉立刻停止");
-    expect(imessageAIFooter(false)).toContain("hub 上之前存下的还在");
-  });
-
-  it("puts the switch and deletes the data on the hub's iMessage API", async () => {
-    const calls: [string, string, string | null][] = [];
-    vi.stubGlobal("localStorage", { getItem: () => "jd_test" });
-    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
-      calls.push([String(url), init.method ?? "GET", (init.body as string) ?? null]);
-      const body = init.method === "DELETE" ? { chats: 2, people: 1, inbox: 3 } : { machine: "mac", status: "ok", ai: false };
-      return new Response(JSON.stringify(body), { status: 200 });
-    });
-    expect((await setIMessageAI(false)).ai).toBe(false);
-    expect(await deleteIMessageData()).toEqual({ chats: 2, people: 1, inbox: 3 });
-    expect(calls.map(([u, m, b]) => [u.replace(/^.*\/api\/v1/, ""), m, b])).toEqual([
-      ["/imessage/settings", "PUT", '{"ai":false}'],
-      ["/imessage/data", "DELETE", null],
-    ]);
   });
 });

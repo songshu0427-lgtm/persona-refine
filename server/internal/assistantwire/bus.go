@@ -227,7 +227,6 @@ type HTTPResponse struct {
 // http.request. The assistant registers exactly these (assistant.TestRoutesAreTheWireOnes).
 var Routes = []string{
 	"POST /api/v1/skills/import",
-	"POST /api/v1/assistant/health/workouts",
 	"GET /api/v1/sessions/archived",
 	"POST /api/v1/sessions/{mid}/{sid}/archive",
 	"POST /api/v1/sessions/{mid}/{sid}/unarchive",
@@ -265,8 +264,6 @@ var Routes = []string{
 	"PUT /api/v1/assistant/directions/{id}/name",
 	"PUT /api/v1/assistant/directions/{id}/notes",
 	"GET /api/v1/assistant/conversations/{id}/feed",
-	"POST /api/v1/assistant/feed/{id}/dismiss",
-	"POST /api/v1/assistant/feed/{id}/undo-dismiss",
 	"POST /api/v1/assistant/conversations/{id}/route",
 	"POST /api/v1/assistant/conversations/{id}/today",
 	"GET /api/v1/assistant/tasks",
@@ -382,55 +379,9 @@ var Routes = []string{
 	"GET /api/v1/assistant/feishu/notices",
 	"POST /api/v1/assistant/feishu/notices/action",
 	"POST /api/v1/assistant/feishu/workbench",
-	// The knowledge base (the assistant's kb_routes.go, docs/assistant/knowledge.md "App API").
-	"GET /api/v1/kb/{kind}",
-	"GET /api/v1/kb/{kind}/{id}",
-	"PUT /api/v1/kb/{kind}/{id}",
-	"DELETE /api/v1/kb/projects/{id}",
-	"GET /api/v1/kb-trash",
-	"POST /api/v1/kb-trash/{id}/restore",
-	"GET /api/v1/kb/moments/{id}",
-	"GET /api/v1/kb/chats/{id}/context",
-	"GET /api/v1/kb/chats/{id}/days/{day}",
-	"GET /api/v1/kb-search",
 	// The assistant's chat search (search_routes.go there, docs/protocol/protocol.md "Assistant chat search", #6282).
 	"GET /api/v1/assistant/search",
-	// The selection: what the knowledge base brings in and keeps (kb_selection.go there).
-	"GET /api/v1/kb/selection",
-	"PUT /api/v1/kb/selection",
-	"GET /api/v1/kb/selection/candidates",
-	// The phone's recordings (kb_recordings.go there, docs/protocol/protocol.md "Recording sync").
-	"PUT /api/v1/recordings/{id}",
-	"DELETE /api/v1/recordings/{id}",
-	"GET /api/v1/recordings",
-	"POST /api/v1/recordings/{id}/minutes",
-	"POST /api/v1/recordings/{id}/minutes/todos",
-	// The owner's name from the web (#8877).
-	"PUT /api/v1/recordings/{id}/title",
-	// All-day recordings' appends (kb_day.go there, #4741).
-	"POST /api/v1/recordings/{id}/segments",
-	// Attending a meeting (meeting_live.go there, docs/assistant/meeting-minutes.md "Attending a meeting").
-	"POST /api/v1/recordings/{id}/live",
-	"GET /api/v1/recordings/{id}/live",
-	"POST /api/v1/recordings/{id}/ask",
-	// The meeting conversation (meeting_room.go there, docs/assistant/meeting-minutes.md "Meeting conversation (#3862)").
-	"PUT /api/v1/recordings/{id}/private",
-	"POST /api/v1/recordings/{id}/just-me",
-	"POST /api/v1/recordings/{id}/followup",
-	// A meeting handed to an Agent after it (meeting_handoff.go there, #8852).
-	"POST /api/v1/recordings/{id}/handoff",
-	// Its photos (meeting_photos.go there, "Phase 3: photos").
-	"POST /api/v1/recordings/{id}/photos",
-	"GET /api/v1/recordings/{id}/photos",
-	"GET /api/v1/recordings/{id}/photos/{n}",
-	"DELETE /api/v1/recordings/{id}/photos/{n}",
-	// Hub transcription's gap uploads (meeting_transcribe.go there, "Phase 5: hub transcription"); its audio socket is
-	// one of SocketRoutes.
-	"PUT /api/v1/recordings/{id}/audio",
 }
 
-// SocketRoutes are the assistant's routes that upgrade to a WebSocket. The hub relays them over a relay stream
-// (extwire.MethodAccept) to the default manager, as it relays the extensions' routes, never as http.request; the
-// manager's extensions layer hands them to the assistant (extmgr.Options.AssistantSocket). The assistant serves exactly
-// these on its socket handler (assistant.Service.ServeSocket).
-var SocketRoutes = []string{"GET /api/v1/recordings/{id}/audio"}
+// SocketRoutes are the assistant's routes that upgrade to a WebSocket.
+var SocketRoutes = []string{}

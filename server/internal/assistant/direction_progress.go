@@ -208,12 +208,6 @@ func (s *Service) directionOf(id string) *direction {
 // project fallbacks once the knowledge base is available; explicit names are immediate.
 func (s *Service) directionSessionNames(ctx context.Context, cfg Settings, titles map[string]shownTitle) map[string]string {
 	projects, available := map[string]string{}, false
-	if opened := s.kb.cur.Load(); opened != nil && s.kbOn(ctx) {
-		available = true
-		for _, project := range opened.eng.Store.Projects() {
-			projects[project.Slug] = project.Name
-		}
-	}
 	b := &s.directions
 	b.mu.Lock()
 	defer b.mu.Unlock()

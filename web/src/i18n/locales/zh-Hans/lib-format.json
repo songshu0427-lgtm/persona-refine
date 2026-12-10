@@ -14,5 +14,14 @@
   "minutes": "{m} 分钟",
   "hours_minutes": "{h} 小时 {m} 分",
   "hours": "{h} 小时",
-  "date_time": "{date} {time}"
+  "date_time": "{date} {time}",
+  "ix_persona_asks": "Persona 在问你",
+  "ix_named_asks": "{name} 在问你",
+  "ix_named_permission": "{name} 在等你批准",
+  "ix_claude_asks": "Claude 在问你",
+  "ix_plan": "计划等你审批",
+  "ix_permission": "在等你批准",
+  "ix_screen": "终端等你处理",
+  "ix_elicitation_form": "MCP 表单等你填写",
+  "ix_elicitation_url": "MCP 链接等你确认"
 }

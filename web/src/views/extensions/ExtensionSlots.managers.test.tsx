@@ -28,7 +28,6 @@ vi.mock("../../lib/store", async (original) => {
 import { useExtensionSlot } from "../../lib/extension-slots";
 import { resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
 import { getWorkspaceBoardSetting } from "../../lib/workspace-board-setting";
-import { InboxExtensionBody } from "../inbox/InboxExtensionBody";
 import { MachineExtensionSections } from "./ExtensionSlots";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -102,16 +101,6 @@ describe("the extensions' places of each manager", () => {
     await flush();
     expect(host.textContent).toBe("work-ext/item:0");
     expect(calls.filter((c) => c.url.includes("/-/ui")).some((c) => c.header === "m-1")).toBe(true);
-  });
-
-  it("draws another manager's inbox item with its manager's name", async () => {
-    resetManagerChoice();
-    setRosterDefault("assistant");
-    const item = { id: "github:1", manager: "m-1", source: "github", kind: "dm", account: "", account_name: "", title: "x", preview: "", count: 1, updated_at: "2026-11-01T00:00:00Z", tier: "action" };
-    act(() => root.render(<InboxExtensionBody item={item} place={place("work-ext", "item", "inbox_item")} own={() => null} />));
-    await flush();
-    const drawn = calls.find((c) => c.url.includes("/work-ext/-/ui/item"))!;
-    expect(drawn.header).toBe("m-1");
   });
 
   it("gives a computer of another manager its manager's sections, drawn with its name", async () => {

@@ -243,17 +243,6 @@ func (s *Service) afterTurnCompletion(delay time.Duration, run func()) {
 
 // notifyFinishedNow is notifyFinished once its delay is over, with the timings it was read with.
 func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings) {
-	if s.justMeNow(machine, id) {
-		// A Just me turn: never on a screen but the meeting page (meeting_justme.go). Over all the same unless its
-		// background work goes on (the turn that work's report wakes keeps the mark): its start and its hold are not
-		// the next turn's (#4133).
-		if sess, ok := s.decoratedSession(machine, id); !ok || sess.Status != proto.StatusWorking && !backgroundRunning(sess) {
-			if start, dropped := s.turnsBook().drop(machine+"/"+id, gen); dropped {
-				s.reportTurn(id, start)
-			}
-		}
-		return
-	}
 	sess, ok := s.decoratedSession(machine, id)
 	if ok && s.completionChildrenRunning(machine, sess) {
 		// Only the completion decision uses this copy; session state and reports stay intact.
@@ -345,7 +334,7 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings)
 	}
 	// A routine with facts says the counts it worked out (briefing.go) when it ended normally and asks nothing: a question
 	// is what the owner acts on, and a health conversation says only that there is news.
-	if !strings.HasPrefix(head, "⚠️") && !strings.HasPrefix(head, "⏳") && !sess.AwaitsReply && spaceOf(sess) != SpaceHealth {
+	if !strings.HasPrefix(head, "⚠️") && !strings.HasPrefix(head, "⏳") && !sess.AwaitsReply {
 		if counts := s.briefPush(id, s.lang(context.Background()), report); counts != "" {
 			text = counts
 		}
@@ -431,9 +420,6 @@ func pushTitle(sess proto.Session) string {
 
 // doneAlert is the title and body of the push for sess's finished turn, in l.
 func doneAlert(l i18n.Lang, sess proto.Session) (head, text string) {
-	if spaceOf(sess) == SpaceHealth { // the lock screen hears there is news, not what it is, nor the conversation's title
-		return i18n.T(l, "push.health_title"), i18n.T(l, "push.health_body")
-	}
 	title := pushTitle(sess)
 	head, text = title, sess.LastText // no mark: a finished turn is the usual news
 	if ask := replyAsk(sess); sess.AwaitsReply && ask != "" {
@@ -467,14 +453,8 @@ func doneAlert(l i18n.Lang, sess proto.Session) (head, text string) {
 	return head, text
 }
 
-// kbAgentDone tells the knowledge base an agent finished a turn (its projects' timelines get what it came to).
-func (s *Service) kbAgentDone(machine string, sess proto.Session) {
-	if strings.TrimSpace(sess.LastText) == "" {
-		return
-	}
-	s.kbAgentTurn(context.Background(), assistantwire.KBAgentTurn{MachineID: machine, SessionID: sess.SessionID, Cwd: sess.Cwd,
-		Title: sess.Title, Line: workLogLine(sess)})
-}
+// kbAgentDone: knowledge base is disabled in this slim build.
+func (s *Service) kbAgentDone(string, proto.Session) {}
 
 // linkRangWait is how long a card's push waits, all told, for Persona Link to confirm it (liveLoop looks within 100 ms,
 // a summary goes out and its notification is handed over in milliseconds): past it the phone is pushed as ever.

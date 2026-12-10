@@ -33,7 +33,6 @@ func (s *Service) renderQueuedDigest(ctx context.Context, to string, list []prom
 		Decisions: slices.ContainsFunc(list, func(e prompts.SuperviseEntry) bool {
 			return e.Kind == sigRecheck || e.Kind == sigUndecidable || e.Kind == sigOwnerCannot
 		}),
-		Inbox: slices.ContainsFunc(list, func(e prompts.SuperviseEntry) bool { return e.Kind == sigInbox }),
 		Asked: askedIn(list), AskMinutes: int(askHoldFor.Minutes()), LowDistraction: askedIn(list) && s.quietModeOn(ctx)})
 }
 

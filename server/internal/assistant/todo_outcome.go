@@ -2,7 +2,6 @@ package assistant
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -10,7 +9,6 @@ import (
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
@@ -303,122 +301,16 @@ func (s *Service) outcomeDecisions(ctx context.Context, t Todo, key string, by o
 	return true
 }
 
-// outcomeLog appends "Outcome: …" (in Chinese) to the timeline of the project t was put in (todo_project.go), or, when it has
-// none (or it is gone), of each project an agent of t worked in (kb.ProjectsForWork), once a project: «to-do · <title>», not
-// bounded like an agent's turns (kb_bus.go).
-func (s *Service) outcomeLog(ctx context.Context, t Todo, agents []outcomeAgent, o taskOutcome) {
-	if !s.kbWritable(ctx) {
-		return
-	}
-	e, err := s.kbGet(ctx)
-	if errors.Is(err, errKBNotOpen) {
-		select { // it opens once the hub's hello came and the archive's zone is read: one more try
-		case <-time.After(30 * time.Second):
-		case <-ctx.Done():
-		}
-		e, err = s.kbGet(ctx)
-	}
-	if err != nil || e == nil {
-		return
-	}
-	line := outcomeLogLine(o)
-	source := kb.TodoLogSource + kb.TodoLogTitle(t.Title)
-	for _, p := range outcomeProjects(e, t, agents) {
-		if _, err := e.Apply(kb.KindProject, p.Slug, kb.Update{Log: line, Source: source}); err != nil {
-			s.logf("task %s: outcome log %s: %v", t.ID, p.Slug, err)
-		}
-	}
-}
+// outcomeLog: knowledge base is disabled in this slim build.
+func (s *Service) outcomeLog(context.Context, Todo, []outcomeAgent, taskOutcome) {}
 
-// outcomeProjects are the projects whose timelines get t's outcome: the one it was put in, else those its agents worked
-// in, each once.
-func outcomeProjects(e *kb.Engine, t Todo, agents []outcomeAgent) []*kb.Project {
-	if p := ownProject(e, t); p != nil {
-		return []*kb.Project{p}
-	}
-	var out []*kb.Project
-	done := map[string]bool{}
-	for _, a := range agents {
-		for _, p := range e.ProjectsForWork(a.MachineID, a.Cwd) {
-			if !done[p.Slug] {
-				done[p.Slug] = true
-				out = append(out, p)
-			}
-		}
-	}
-	return out
-}
-
-// outcomeLogLine is "Outcome: <outcome> <links>" (in Chinese) within a timeline line: the links whole (those that fit), the outcome
-// clipped to the room they leave, so kb's cut at outcomeLogMax never breaks a link.
-func outcomeLogLine(o taskOutcome) string {
-	const prefix = kb.TodoOutcomePrefix
-	var links []string
-	room := outcomeLogMax - len([]rune(prefix)) - 20 // at least 20 runes of the outcome
-	for _, l := range o.Links[:min(len(o.Links), outcomeLogLinks)] {
-		if n := len([]rune(l)) + 1; n <= room {
-			links, room = append(links, l), room-n
-		}
-	}
-	text := o.Outcome
-	if max := room + 20 - 1; len([]rune(text)) > max {
-		text = clip(text, max-1) // clip adds "…"
-	}
-	if len(links) == 0 {
-		return prefix + text
-	}
-	return prefix + text + " " + strings.Join(links, " ")
-}
-
-// projectOutcomesMost is how many finished todos' outcomes a new agent for a project is handed; projectContextMost
-// how many projects' backgrounds.
-const (
-	projectOutcomesMost = 5
-	projectContextMost  = 2
-)
-
-// projectContext is the <persona-context> a new agent working in dir on machine gets before its first prompt: each of
-// its projects' one line and latest todo outcomes (todo/project); empty when the directory is no project's or the
-// knowledge base is not open (the agent starts without it).
 func (s *Service) projectContext(ctx context.Context, machine, dir string) string {
 	c, _ := s.projectContextSlugs(ctx, machine, dir)
 	return c
 }
 
-// projectContextSlugs is projectContext and the slugs of the projects dir belongs to.
-func (s *Service) projectContextSlugs(ctx context.Context, machine, dir string) (string, []string) {
-	if strings.TrimSpace(dir) == "" || s.isWorkMachine(machine) {
-		return "", nil
-	}
-	e, err := s.kbGet(ctx)
-	if err != nil || e == nil {
-		return "", nil
-	}
-	projects := e.ProjectsForWork(machine, dir)
-	if len(projects) == 0 {
-		return "", nil
-	}
-	// What extensions wrote for these projects (extension_context.go): asked once for all of them.
-	var slugs []string
-	for _, p := range projects {
-		slugs = append(slugs, p.Slug)
-	}
-	fromExtensions := s.projectExtensionContext(ctx, slugs)
-	language := answerLanguage(s.hello(ctx).Locale)
-	var blocks []string
-	for _, p := range projects {
-		d := prompts.TodoProject{Language: language, Name: contextText(oneLine(p.Name)), OneLine: contextText(oneLine(p.OneLine)), Extensions: fromExtensions[p.Slug]}
-		for _, o := range e.Store.TodoOutcomes(p.Slug, projectOutcomesMost) {
-			d.Outcomes = append(d.Outcomes, prompts.TodoProjectOutcome{When: o.When, Title: contextText(o.Title), Text: contextText(o.Text)})
-		}
-		if b := prompts.RenderTodoProject(d); b != "" {
-			blocks = append(blocks, b)
-		}
-		if len(blocks) == projectContextMost { // a directory in more projects than that: the first two (slug order) are enough
-			break
-		}
-	}
-	return strings.Join(blocks, "\n\n"), slugs
+func (s *Service) projectContextSlugs(context.Context, string, string) (string, []string) {
+	return "", nil
 }
 
 // withProjectContext puts the project background of dir on machine before a new agent's first prompt, and the notes

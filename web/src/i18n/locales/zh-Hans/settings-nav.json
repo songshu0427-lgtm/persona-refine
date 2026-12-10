@@ -28,8 +28,6 @@
   "tab_managers": "助手",
   "hint_managers": "各个助手跑在哪、在不在线",
   "group_assistant": "{name} 的设置",
-  "tab_knowledge": "知识库选择",
-  "hint_knowledge": "Persona 读取和保存哪些聊天与文档",
   "tab_profile": "助手资料",
   "hint_avatar": "Persona 的名字和头像，各台设备同步",
   "group_device": "这台设备",
@@ -38,8 +36,6 @@
   "switch_label": "切换助手",
   "assistant_footer": "只显示「{name}」自己的内容。要改别的助手，先切换过去。",
   "hub_footer": "这两组和当前是哪个助手无关。",
-  "tab_sources": "收件箱来源",
-  "hint_sources": "哪些来源会往收件箱里放新东西",
   "tab_prompts": "常用提示词",
   "hint_prompts": "在任何对话里用 / 调出的提示词"
 }

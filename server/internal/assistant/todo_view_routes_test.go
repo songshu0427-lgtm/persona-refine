@@ -12,7 +12,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -121,10 +120,7 @@ func TestTodosListCarriesTheView(t *testing.T) {
 // the list's counts; and "places" is not taken for a to-do's id.
 func TestTodoPlacesRoute(t *testing.T) {
 	f := newFakeHub().withMachine()
-	s := newKBService(t, f)
-	if _, err := kbEng(t, s).Apply(kb.KindProject, "Garden", kb.Update{Name: "Garden", Kind: "long"}); err != nil {
-		t.Fatal(err)
-	}
+	s := newTestService(t, f)
 	e := &todoEnv{t: t, s: s, f: f}
 	todoViewRows(t, e)
 	var created struct{ Todo Todo }

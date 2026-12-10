@@ -208,9 +208,8 @@ func receiptID(todo string, e taskTurn) string {
 // taskTurnsDoc is the ledger as it is kept: the turns by todo, and since when it is kept (a turn that ended before
 // was handled, or not, by a manager that kept none: it is not taken up again).
 type taskTurnsDoc struct {
-	Since       time.Time                 `json:"since"`
-	Turns       map[string]taskTurn       `json:"turns"`
-	InboxEvents map[string]taskInboxEvent `json:"inbox_events,omitempty"`
+	Since time.Time           `json:"since"`
+	Turns map[string]taskTurn `json:"turns"`
 }
 
 // turnLook is the row of a task's last agent as the sweep last looked at it: it looks again when the row moved. A row
@@ -352,16 +351,13 @@ func (s *Service) pruneTurns(ctx context.Context) {
 	}
 	b := &s.tasks.turns
 	b.mu.Lock()
-	if !s.turnsLocked(ctx) || len(b.doc.Turns)+len(b.doc.InboxEvents) == 0 {
+	if !s.turnsLocked(ctx) || len(b.doc.Turns) == 0 {
 		b.mu.Unlock()
 		return
 	}
 	ids := make([]string, 0, len(b.doc.Turns))
 	for id := range b.doc.Turns {
 		ids = append(ids, id)
-	}
-	for _, e := range b.doc.InboxEvents {
-		ids = append(ids, e.Todo)
 	}
 	b.mu.Unlock()
 	var gone []string
@@ -394,11 +390,6 @@ func (s *Service) pruneTurns(ctx context.Context) {
 			if key.Todo == id {
 				delete(b.closed, SessionRef{MachineID: key.Machine, SessionID: key.Session})
 				delete(b.retry, key)
-			}
-		}
-		for key, e := range b.doc.InboxEvents {
-			if e.Todo == id {
-				delete(b.doc.InboxEvents, key)
 			}
 		}
 	}
@@ -720,30 +711,11 @@ func (s *Service) watchTurn(ctx context.Context, t Todo, agents []proto.Session)
 		b.mu.Unlock()
 		return
 	}
-	var candidates []proto.Session
-	for i, c := range agents {
-		ref := SessionRef{MachineID: c.MachineID, SessionID: c.SessionID}
-		key := turnRecoveryKey{Todo: t.ID, Machine: c.MachineID, Session: c.SessionID}
-		retry, retrying := b.retry[key]
-		// A closed row can still need its settlement read retried.
-		if b.closed[ref] == lookOf(c) && (!retrying || retry.look != lookOf(c)) ||
-			!taskAgentSettled(probe[i]) || limitTakenUp(c, now) {
-			continue
-		}
-		for _, e := range b.doc.InboxEvents {
-			if e.Todo == t.ID && e.Machine == c.MachineID && e.Session == c.SessionID {
-				candidates = append(candidates, c)
-				break
-			}
-		}
+	if waiting || !taskAgentsSettled(t, probe) {
+		b.mu.Unlock()
+		return // one works, waits, or is not listed: its end comes later
 	}
-	if len(candidates) == 0 {
-		if waiting || !taskAgentsSettled(t, probe) {
-			b.mu.Unlock()
-			return // one works, waits, or is not listed: its end comes later
-		}
-		candidates = append(candidates, last)
-	}
+	candidates := []proto.Session{last}
 	var tell *turnSignal
 	if e, known := b.doc.Turns[t.ID]; known && e.Signal != nil && e.Signal.Told == nil {
 		for _, row := range candidates {
@@ -853,16 +825,7 @@ func (s *Service) recoverTurn(ctx context.Context, t Todo, last proto.Session) (
 	if !ok || current.DoneAt != nil || current.Supervision == nil {
 		return true
 	}
-	if s.taskInboxRecipient(ctx, t.ID, last.MachineID, last.SessionID) {
-		if current.AgentAborted(last.MachineID, last.SessionID) || s.meetingTurnNow(last.MachineID, last.SessionID) {
-			return true
-		}
-		if s.endHeld(ctx, last.MachineID, last.SessionID) {
-			return false
-		}
-	}
 	if known && e.of(last, end) {
-		s.taskInboxTurnEnded(ctx, current, last, items, silentTurn(items))
 		if e.settled() {
 			return true
 		}
@@ -901,8 +864,7 @@ func (s *Service) recoverTurn(ctx context.Context, t Todo, last proto.Session) (
 	}
 	now, ok := s.turnOf(ctx, t.ID)
 	if !ok || !now.of(last, end) {
-		// A recipient may settle its event while a peer still works, without closing the task's stretch.
-		return settled == settleTaken && s.taskInboxTurnEnded(ctx, current, last, items, silentTurn(items))
+		return false
 	}
 	return now.State != turnDone || now.Judged != nil // a judgment that did not land is asked again (resumeTurn)
 }

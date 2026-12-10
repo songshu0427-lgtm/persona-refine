@@ -13,9 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
-	"github.com/nwverse/persona/server/internal/connector/github"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // Connectors: each source of the user's information plugs in as a connector, and the hub's pipes pick up what it
@@ -47,49 +45,16 @@ func (h *Manager) builtinTools() []string {
 	return names
 }
 
-// connectorChanged is a connector's realtime event: collect the inbox or archive soon, and run the subscriptions that
-// read it (#6247), in the background: the event's caller never waits on their store.
-func (h *Manager) connectorChanged(id string, scope connector.Scope) {
-	switch scope {
-	case connector.ScopeInbox:
-		h.kickInbox()
-	case connector.ScopeChats, connector.ScopeItems:
-		h.kbKick(id, scope)
-	}
-	if subs := h.subsLive.Load(); subs != nil {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), subscriptionKickWait)
-			defer cancel()
-			subs.ConnectorChanged(ctx, id)
-		}()
-	}
-}
+func (h *Manager) connectorChanged(string, connector.Scope) {}
 
-// subscriptionKickWait bounds how long a changed event's look at the subscriptions may take.
-const subscriptionKickWait = 10 * time.Second
-
-// callConnector runs a connector's tool for an agent or assistant conversation (by: none when the user acts in a
-// connector's thread); a write the gate leaves to the user is asked on the phone like mail_send, in that conversation.
 func (h *Manager) callConnector(ctx context.Context, by asker, name string, args json.RawMessage) proto.ToolResult {
-	if inHealth(h.askerCwd(by)) { // a health conversation's writes: on the phone each time (assistant.go inHealth)
-		ctx = connector.ConfirmEach(ctx)
-	}
-	// The ledger of what went out (sent_ledger.go) is told of the write with this ctx: who asked, and the card the user answered.
-	trace := &sentTrace{by: by}
-	ctx = context.WithValue(ctx, sentTraceKey{}, trace)
 	return h.connectors.Call(ctx, name, args, func(ctx context.Context, summary string, input json.RawMessage) bool {
-		r, id := h.approveCard(ctx, by, name, summary, input)
-		trace.card, trace.answeredBy = id, r.AnsweredBy
+		r, _ := h.approveCard(ctx, by, name, summary, input)
 		return r.Allow != nil && *r.Allow
 	})
 }
 
 func (h *Manager) connectorRoutes(api *http.ServeMux) {
-	h.githubAuthRoutes(api)
-	h.connectorThreadRoutes(api)
-	h.sentRoutes(api)
-	h.sentRecallRoutes(api)
-	h.chatRuleRoutes(api)
 	api.HandleFunc("GET /api/v1/connectors", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"connectors": h.listedConnectors(r.Context(), r.URL.Query().Get("all") == "1")})
 	})
@@ -228,48 +193,20 @@ func (h *Manager) connectorRoutes(api *http.ServeMux) {
 		h.logf("connector %s: deleted %d chat(s), %d person(s), %d post(s), %d item(s) from the knowledge base", id, res.Chats, res.People, res.Posts, res.Items)
 		writeJSON(w, res)
 	})
-	h.imessageRoutes(api)
 }
 
-// sourceForgotten is what deleting a source's data removed (DELETE /api/v1/connectors/{id}/data,
-// DELETE /api/v1/imessage/data).
+// sourceForgotten is what deleting a source's data removed.
 type sourceForgotten struct {
 	assistantwire.KBForgotten
 	Inbox int `json:"inbox"`
 }
 
-// forgetSource removes what the hub kept of a source (a connector's id): its knowledge-base content (and
-// its index rows, project associations and cursors), and has the manager remove the inbox's items. The caller
-// stops the source first. The inbox's items go whatever the knowledge base answers, and either part fails while the
-// assistant (the manager) is away: asked again, the deletion finishes what is left.
-func (h *Manager) forgetSource(ctx context.Context, source string) (sourceForgotten, error) {
-	var out sourceForgotten
-	var kerr, ierr error
-	out.KBForgotten, kerr = h.forgetArchive(ctx, source)
-	out.Inbox, ierr = h.forgetInbox(ctx, source)
-	err := errors.Join(kerr, ierr)
-	h.auditConnector(ctx, source, auditConnectorDataDeleted, forgotten(map[string]any{"chats": out.Chats, "people": out.People, "posts": out.Posts, "items": out.Items, "inbox": out.Inbox}, err))
-	return out, err
+func (h *Manager) forgetSource(context.Context, string) (sourceForgotten, error) {
+	return sourceForgotten{}, nil
 }
 
-// forgetArchive removes a connector's knowledge-base content, including its declared archive sources.
-func (h *Manager) forgetArchive(ctx context.Context, source string) (assistantwire.KBForgotten, error) {
-	if h.kbOff() {
-		return assistantwire.KBForgotten{}, nil
-	}
-	// A big source takes a while (every chat's directory, the projects' timelines): longer than a call's default, and
-	// not cut short when the app gives up waiting.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), kbForgetWait)
-	defer cancel()
-	p := assistantwire.KBForget{Source: source}
-	if c := h.connectorByID(source); c != nil {
-		p.ArchiveSources = h.forgetArchiveSources(c)
-	}
-	var f assistantwire.KBForgotten
-	if err := h.kbAsk(ctx, assistantwire.MethodKBForget, p, &f); err != nil {
-		return assistantwire.KBForgotten{}, err
-	}
-	return f, nil
+func (h *Manager) forgetArchive(context.Context, string) (assistantwire.KBForgotten, error) {
+	return assistantwire.KBForgotten{}, nil
 }
 
 // kbForgetWait is how long deleting a source's data waits for the knowledge base.
@@ -278,15 +215,7 @@ const kbForgetWait = 10 * time.Minute
 // writeForgetErr answers a deletion that failed: 503 assistant_offline while the knowledge base (the assistant's)
 // is not there (its part was not deleted: the user tries again), else 500.
 func writeForgetErr(w http.ResponseWriter, err error) {
-	var re *rpc.Error
-	switch {
-	case errors.As(err, &re) && re.Code == assistantwire.CodeKBUnavailable: // connected, its knowledge base not open yet
-		writeErrCode(w, http.StatusServiceUnavailable, re.Code, errors.New(re.Message))
-	case kbOffline(err):
-		writeErrCode(w, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, errAssistantOffline)
-	default:
-		writeErr(w, http.StatusInternalServerError, err)
-	}
+	writeErr(w, http.StatusInternalServerError, err)
 }
 
 // withQR draws a QR step's code for the app (whatever the connector sent as QR is replaced: the code is always URL's).
@@ -360,12 +289,6 @@ func (cs *connectorSettings) feeds(f connector.Feed) *map[string]bool {
 // collected again under them. GitHub's muted repositories go to the inbox's mutes (the manager's,
 // inbox_github_mutes.go).
 func (h *Manager) setConnectorOptions(ctx context.Context, id string, raw json.RawMessage) error {
-	if id == "github" {
-		var err error
-		if raw, err = h.setGitHubMutes(ctx, raw); err != nil {
-			return err
-		}
-	}
 	return h.applyConnectorOptions(ctx, id, raw)
 }
 
@@ -391,7 +314,6 @@ func (h *Manager) applyConnectorOptions(ctx context.Context, id string, raw json
 			return err
 		}
 	}
-	h.kickInbox()
 	return nil
 }
 
@@ -459,14 +381,6 @@ func (h *Manager) setConnectorFeed(ctx context.Context, id string, f connector.F
 		if err := h.store.PutSetting(ctx, connectorSettingsKey, cs); err != nil {
 			return err
 		}
-	}
-	if on && f == connector.FeedInbox {
-		if c := h.connectors.Get(id); c != nil && c.Manifest().InboxSwitch {
-			h.inbox.owed.Store(true) // mail is read on a full round: the next one is that (inboxLoop)
-		}
-		h.kickInbox()
-	} else if on {
-		h.kbKick(id, connector.ScopeChats)
 	}
 	return nil
 }
@@ -594,86 +508,7 @@ func (s connectorSecrets) Delete(ctx context.Context) error {
 
 // startConnectors registers the connectors, applies the user's switches and runs them.
 func (h *Manager) startConnectors(ctx context.Context) {
-	h.registerConnectors()
-	h.attachExtensions(ctx) // the plugins' connectors, after the hub's own: those ids are taken
-	h.migrateIMessage(ctx)  // manager.json's imessage.machine into Settings › Extensions › Messages, once (imessage_extension.go)
-	h.applyIMessage()       // Messages on the Mac picked there, else manager.json's
+	h.attachExtensions(ctx) // the plugins' connectors
 	h.restoreConnectorSwitches(ctx)
-	h.restoreGitHubSource(ctx)
-	h.connectors.Start(ctx, h.connectorChanged, h.logf) // GitHub's old muted repositories move when the manager connects
-}
-
-// registerConnectors registers the connectors hub.json sets up.
-func (h *Manager) registerConnectors() {
-	if h.mail != nil {
-		if err := h.addConnector(mailConnector{h}); err != nil {
-			h.logf("mail connector: %v", err)
-		}
-	}
-	// GitHub on every hub: hub.json's github.auth.from_machine reads that computer's gh login; without it (or
-	// before it) the user signs in from the app with the device flow (connector/github/login.go).
-	gh := github.Config{}
-	if h.cfg.GitHub != nil {
-		gh = *h.cfg.GitHub
-	}
-	if _, err := gh.HTTPClient(0); err != nil {
-		h.logf("github: %v (every GitHub request fails until it is fixed)", err)
-	}
-	var ghc *github.Connector
-	if gh.Configured() {
-		name := gh.Auth.FromMachine
-		if m := h.localMachine(name); m != nil {
-			name = m.name()
-		}
-		ghc = github.New(gh, name, h.ghToken(gh.Auth.FromMachine))
-	} else {
-		ghc = github.New(gh, "", nil)
-	}
-	ghc.UseSecrets(h.secretsFor("github"))
-	if err := h.addConnector(ghc); err != nil {
-		h.logf("github connector: %v", err)
-	}
-	// lark-cli is a separate source from the optional Lark gateway extension. It
-	// is deliberately absent when lark.cli is unset, preserving existing hubs.
-	if h.cfg.Lark.CLI != nil {
-		if err := h.syncLarkCLIProfile(context.Background()); err != nil {
-			h.logf("larkcli profile sync: %v", err)
-		}
-		lc := h.newLarkCLIConnector(h.effectiveLarkCLIProfile(context.Background()))
-		if err := h.addConnector(lc); err != nil {
-			h.logf("larkcli connector: %v", err)
-		}
-	}
-	// Messages (imessage) is registered once the extensions are there: its Mac is the extension's, else manager.json's
-	// (applyIMessage, startConnectors).
-}
-
-// ghToken reads the token of machine's gh login (credential.gh_token); it never goes to a log.
-func (h *Manager) ghToken(machine string) github.TokenSource {
-	return func(ctx context.Context, host string) (string, error) {
-		m := h.localMachine(machine)
-		if m == nil {
-			return "", github.ErrNoMachine
-		}
-		var out struct {
-			Token string `json:"token"`
-		}
-		err := m.call(ctx, "credential.gh_token", map[string]any{"host": host}, &out)
-		var re *rpc.Error
-		switch {
-		case errors.Is(err, errOffline):
-			return "", github.ErrOffline
-		case errors.As(err, &re) && strings.HasPrefix(re.Message, "unknown method"):
-			return "", github.ErrNodeTooOld
-		case errors.As(err, &re) && re.Code == proto.CodeNoGh:
-			return "", github.ErrNoGh
-		case errors.As(err, &re) && re.Code == proto.CodeNotSignedIn:
-			return "", github.ErrNotSignedIn
-		case err != nil:
-			return "", fmt.Errorf("%s: %s", m.name(), github.Scrub(err.Error()))
-		case out.Token == "":
-			return "", github.ErrNotSignedIn
-		}
-		return out.Token, nil
-	}
+	h.connectors.Start(ctx, h.connectorChanged, h.logf)
 }

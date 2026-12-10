@@ -75,8 +75,5 @@ func writeExtensionResponseErr(w http.ResponseWriter, r *http.Request, status in
 }
 
 func writeExtensionChangeError(w http.ResponseWriter, r *http.Request, status int, code string, err error) {
-	if errors.Is(err, errNeedsTriageModel) {
-		status, code = http.StatusConflict, "needs_triage_model"
-	}
 	writeExtensionResponseError(w, r, status, code, err)
 }

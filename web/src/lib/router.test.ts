@@ -41,8 +41,12 @@ describe("an address that is no page (web usability audit item 42)", () => {
   it("leaves every page's own address alone", () => {
     expect(parse("/")).toEqual({ name: "persona" });
     expect(parse("/overview")).toEqual({ name: "home" });
-    for (const path of ["/inbox", "/inbox/nope", "/kb", "/kb/x/y", "/todos", "/settings", "/machines", "/machines/nope", "/a", "/a/nope", "/agents", "/agents/archived", "/history", "/health", "/routines", "/messages", "/assistant", "/terminal", "/subscriptions", "/workspace-board", "/plugin/x/y", "/persona/new"]) {
+    for (const path of ["/todos", "/settings", "/machines", "/machines/nope", "/a", "/a/nope", "/agents", "/agents/archived", "/history", "/routines", "/assistant", "/terminal", "/workspace-board", "/plugin/x/y", "/persona/new"]) {
       expect(parse(path).name, path).not.toBe("not-found");
+    }
+    // Removed features cleanly fall through to not-found
+    for (const removed of ["/inbox", "/inbox/nope", "/kb", "/kb/x/y", "/health", "/messages", "/subscriptions"]) {
+      expect(parse(removed).name, removed).toBe("not-found");
     }
   });
 });

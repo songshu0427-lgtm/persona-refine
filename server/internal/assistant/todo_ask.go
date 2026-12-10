@@ -142,7 +142,7 @@ func (s *Service) pushDecisionErr(ctx context.Context, id string) (bool, error) 
 		return false, nil
 	}
 	here := s.settings(ctx).MachineID
-	if s.muted(here, t.Origin) || s.inHealth(ctx, t.Origin) {
+	if s.muted(here, t.Origin) {
 		return false, nil
 	}
 	l := s.lang(ctx)

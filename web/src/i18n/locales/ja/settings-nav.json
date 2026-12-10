@@ -28,8 +28,6 @@
   "tab_managers": "アシスタント",
   "hint_managers": "各アシスタントの実行場所とオンライン状態",
   "group_assistant": "{name}の設定",
-  "tab_knowledge": "ナレッジの選択",
-  "hint_knowledge": "Persona が読み取り、保存するチャットと文書",
   "tab_profile": "アシスタントのプロフィール",
   "hint_avatar": "Persona の名前とアバター。すべてのデバイスで同期",
   "group_device": "このデバイス",
@@ -38,8 +36,6 @@
   "switch_label": "アシスタントを切り替え",
   "assistant_footer": "「{name}」の設定だけを表示しています。ほかのアシスタントを変更するには、先に切り替えてください。",
   "hub_footer": "この 2 つのグループは、どのアシスタントを選んでいても同じです。",
-  "tab_sources": "受信箱のソース",
-  "hint_sources": "受信箱に新しいものを入れるソース",
   "tab_prompts": "保存したプロンプト",
   "hint_prompts": "どのチャットでも / で呼び出せるプロンプト"
 }

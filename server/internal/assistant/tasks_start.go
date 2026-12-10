@@ -96,7 +96,7 @@ func (s *Service) startPlan(ctx context.Context, id string, edits []PlanTask, re
 		// Remembered by startTaskAgent once admission fixed the folder that runs: its repository is the kind, never
 		// the one the plan was made from when the workspace is in another (#8259).
 		p.Tasks[i].rememberKind = remember
-		if scheduleGrants(ctx) && ownerStarts(ctx) && p.Tasks[i].Schedule != "" && !p.Tasks[i].Readonly && !s.inHealth(ctx, p.Conversation) {
+		if scheduleGrants(ctx) && ownerStarts(ctx) && p.Tasks[i].Schedule != "" && !p.Tasks[i].Readonly {
 			p.Tasks[i].grantSchedule = p.Tasks[i].Schedule // added once admission fixed the folder (startTaskAgent)
 		}
 	}
@@ -109,10 +109,6 @@ func (s *Service) startPlan(ctx context.Context, id string, edits []PlanTask, re
 	}
 	for i := range p.Tasks {
 		t := &p.Tasks[i]
-		if err := s.checkPlannedInbox(ctx, p.Conversation, *t); err != nil {
-			t.Error = err.Error()
-			continue
-		}
 		var todo Todo
 		if t.ReuseTodo != "" {
 			// The todo is already there with its own title, notes and task card in the conversation's feed (a Lark topic
@@ -147,23 +143,6 @@ func (s *Service) startPlan(ctx context.Context, id string, edits []PlanTask, re
 			if retitle {
 				s.nameTodoLater(ctx, todo.ID, title, t.Prompt)
 			}
-		}
-		if keep, err := s.linkPlannedInbox(ctx, p.Conversation, *t, todo); err != nil {
-			t.Error = err.Error()
-			if keep {
-				t.TodoID = todo.ID
-			}
-			if t.ReuseTodo != "" {
-				s.releaseTakenTodo(t.ReuseTodo)
-			} else {
-				if !keep {
-					if err := s.deleteTodo(ctx, todo.ID); err != nil {
-						s.logf("task %s: undo Inbox admission: %v", todo.ID, err)
-					}
-				}
-				s.releaseTakenTodo(todo.ID)
-			}
-			continue
 		}
 		todo = s.startPieces(ctx, *t, todo) // its place in a request (todo_pieces.go)
 		t.TodoID = todo.ID

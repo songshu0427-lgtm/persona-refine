@@ -241,9 +241,6 @@ func (s *Service) notifyTaskFailed(ctx context.Context, t Todo, machine, reason 
 	}
 	l := s.lang(ctx)
 	title := i18n.T(l, "assistant-tasks.task_failed_title", i18n.Args{"name": t.Title})
-	if s.inHealth(ctx, t.Origin) {
-		title = i18n.T(l, "assistant-tasks.task_failed_title_health")
-	}
 	r := strings.TrimRight(strings.TrimSpace(reason), ".。") // i18n-ignore: trailing full stops trimmed, not text
 	body := i18n.T(l, "assistant-tasks.task_failed_body_no_reason")
 	if r != "" {

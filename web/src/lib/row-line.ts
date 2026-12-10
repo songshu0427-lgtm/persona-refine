@@ -5,7 +5,7 @@ import { t } from "../i18n";
 import { sessionPreview, stateOf } from "./format";
 import { usageLimitLabel } from "./usage-limit";
 import { replyAsk } from "./agent-groups";
-import { interactionAsk } from "./inbox";
+import { interactionAsk } from "./interaction-text";
 import { plainMarkdown } from "./plain-markdown";
 import { waitsForFirstMessage } from "./codex-waiting";
 import type { Interaction, Session } from "./types";

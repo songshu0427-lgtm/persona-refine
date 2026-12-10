@@ -36,8 +36,6 @@ type Hub interface {
 	Broadcast(ctx context.Context, b Broadcast)
 	// Snapshot is manager.snapshot: what the assistant reports for the apps. The hub caches the latest and shows it.
 	Snapshot(ctx context.Context, s Snapshot) (SnapshotResult, error)
-	// InboxChanged is inbox.changed: inbox items changed (inbox.go); the hub tells the extensions and the apps. One way.
-	InboxChanged(ctx context.Context, c assistantwire.InboxChanged)
 	// Tell is one of the manager's one-way events to the hub (fleet.*: what the apps get of the nodes, fleet.go);
 	// an error: not connected.
 	Tell(event string, params any) error

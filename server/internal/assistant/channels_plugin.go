@@ -430,7 +430,7 @@ func (s *Service) channelInteraction(ix proto.Interaction) {
 			continue // a Just me turn's card: never in a channel (meeting_justme.go)
 		}
 		// "All questions" does not take a health conversation's: only one the channel drives itself (health.go).
-		if !s.channelDrives(ctx, v.ID, ix.MachineID, ix.SessionID) && (!featureOn(v, channel.FeatureAllAsks) || s.ixInHealth(ctx, ix)) {
+		if !s.channelDrives(ctx, v.ID, ix.MachineID, ix.SessionID) && !featureOn(v, channel.FeatureAllAsks) {
 			continue
 		}
 		to = append(to, v.ID)
@@ -765,8 +765,8 @@ func (s *Service) extensionMirror(ctx context.Context, machine, session string) 
 	if !main && task == "" {
 		return
 	}
-	if sess, ok := s.session(ctx, machine, session); !ok || sess.WokeByTask && !main || spaceOf(sess) == SpaceHealth {
-		return // a health task's runs stay off the channels (health.go)
+	if sess, ok := s.session(ctx, machine, session); !ok || sess.WokeByTask && !main {
+		return
 	}
 	asked, answer, ok := s.channelLastTurn(ctx, machine, session)
 	if !ok {

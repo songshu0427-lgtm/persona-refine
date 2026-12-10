@@ -32,7 +32,6 @@ import { defaultKnown, defaultManager, otherManager, useKnownDefault, useLinkMan
 import { keepView, NATIVE_UI_VERSION, readKeptView } from "../../lib/extension-view-cache";
 import type { UIRowControl } from "../../lib/extension-ui-v6";
 import { currentLanguage, t } from "../../i18n";
-import { SUBSCRIPTIONS_UI } from "../../lib/subscriptions-ui";
 import { ExtensionOwnerScope } from "../../lib/extension-owner";
 
 const inputClass =
@@ -97,8 +96,6 @@ function useInvalidate(extension: string, ui: string, draw: () => void) {
       if (id && id !== ui) return;
       now();
     });
-    // the subscription pages (#2041): a subscription saved, run or deleted anywhere draws them again
-    const offSubscription = extension === SUBSCRIPTIONS_UI ? onHubEvent("subscription", () => now()) : () => {};
     // a reconnect the hub could not resume: an invalidate missed meanwhile is not replayed (#4954)
     const offHello = onHubEvent("hello", (msg) => !isResumed(msg) && now());
     const shown = () => {
@@ -107,7 +104,6 @@ function useInvalidate(extension: string, ui: string, draw: () => void) {
     document.addEventListener("visibilitychange", shown);
     return () => {
       off();
-      offSubscription();
       offHello();
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", shown);
@@ -168,8 +164,7 @@ export function ExtensionUI({ remember, ...props }: Parameters<typeof LegacyExte
   }, [waitingHello, legacyNegotiation]);
   // System/embedded slots remain full fitted snapshots. Old hubs keep the exact existing component.
   // Another manager's extension draws over HTTP, which names its manager on each request (docs/assistant/managers.md "Clients").
-  // The subscription pages (#2041) are the manager's, drawn over HTTP only.
-  const http = legacyNegotiation || !supported || props.embedded || props.compact || otherManager(props.manager) || props.extension === SUBSCRIPTIONS_UI;
+  const http = legacyNegotiation || !supported || props.embedded || props.compact || otherManager(props.manager);
   // The page's last view, until it is drawn again: one drawn with a UI version it may be drawn with now (before the hello
   // either; over the socket also HTTP's, which a page the socket cannot draw falls back to) by the default's extension
   // (before the roster, the last one drawn).

@@ -66,11 +66,7 @@ func (h *Manager) modelsAppCall(ctx context.Context, p assistantwire.AppCall) (j
 	case assistantwire.PluginsModels: // the extensions with a model purpose of their own (extension_model.go)
 		out = map[string]any{"extensions": h.extensions.modelExtensions()}
 	case assistantwire.PluginsNeedTriage:
-		names := h.extensionsNeedingTriage()
-		if names == nil {
-			names = []string{}
-		}
-		out = map[string]any{"names": names}
+		out = map[string]any{"names": []string{}}
 	default:
 		return nil, false, nil
 	}
