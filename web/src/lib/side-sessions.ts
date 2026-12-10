@@ -5,15 +5,20 @@
 
 import type { Session } from "./types";
 
-/** Sidebar-only nesting: retain the protocol's folding/count rules, but show available children under their listed
- * parent even when a mixed fleet cannot advertise side folding. Filtered-out parents never swallow visible rows. */
+/** Sidebar-only nesting: nest real side/fork conversations under their listed parent while keeping
+ *  internal subagents (`is_subagent`) folded inside the parent chat view rather than cluttering the sidebar.
+ *  Filtered-out parents never swallow visible rows. */
 export function sidebarSessionChildren(listed: Session[], raw: readonly Session[]) {
   const key = (s: Session) => `${s.machine_id}/${s.session_id}`;
   const visible = new Set(listed.map(key));
-  const rows = new Map(raw.filter((s) => !s.archived && !s.assistant).map((s) => [key(s), s]));
+  const isSideChild = (s: Session) => !s.is_subagent && (s.folded_as === "side" || Boolean(s.parent_agent_id));
+  const rows = new Map(
+    raw.filter((s) => !s.archived && !s.assistant && isSideChild(s)).map((s) => [key(s), s]),
+  );
   for (const s of listed) rows.set(key(s), s);
   const tree = nestUnderParents([...rows.values()], key, (s) => {
-    const parent = s.folded_under || s.parent_agent_id || (s.is_subagent ? s.parent_session_id : undefined);
+    if (s.is_subagent) return undefined;
+    const parent = s.folded_as === "side" ? s.folded_under || s.parent_agent_id : s.parent_agent_id;
     return parent ? `${s.machine_id}/${parent}` : undefined;
   });
   const children = new Map<string, Session[]>();

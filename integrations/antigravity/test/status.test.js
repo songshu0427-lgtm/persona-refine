@@ -229,3 +229,46 @@ test('a real workspace sharing the check prefix remains visible', async (t) => {
   })
   assert.equal(node.last('runtime.sessions').sessions.length, 1)
 })
+
+test('assistant routine sessions do not starve regular workspace sessions after restart', { timeout: 15_000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'persona-agy-budget-'))
+  const agyDir = join(home, 'agy')
+  const asstDir = join(home, '.persona', 'assistant')
+  const workDir = join(home, 'projects', 'demo')
+  mkdirSync(agyDir, { recursive: true })
+  mkdirSync(asstDir, { recursive: true })
+  mkdirSync(workDir, { recursive: true })
+  const asst1 = '22222222-2222-3333-4444-555555555551'
+  const asst2 = '22222222-2222-3333-4444-555555555552'
+  const work = '33333333-2222-3333-4444-555555555553'
+  for (const id of [asst1, asst2, work]) {
+    const logs = join(agyDir, 'brain', id, '.system_generated', 'logs')
+    mkdirSync(logs, { recursive: true })
+    writeFileSync(join(logs, 'transcript.jsonl'), JSON.stringify({ ...step('PLANNER_RESPONSE', { content: 'OK' }), step_index: 0 }) + '\n')
+  }
+  const db = new DatabaseSync(join(agyDir, 'conversation_summaries.db'))
+  db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle NUMERIC, killed NUMERIC, step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
+  const nowIso = new Date().toISOString()
+  const stmt = db.prepare('INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, 0, 0, 1, ?, ?, ?)')
+  stmt.run(asst1, 'CASCADE_RUN_STATUS_IDLE', 'Routine 1', JSON.stringify([`file://${asstDir}`]), nowIso)
+  stmt.run(asst2, 'CASCADE_RUN_STATUS_IDLE', 'Routine 2', JSON.stringify([`file://${asstDir}`]), nowIso)
+  stmt.run(work, 'CASCADE_RUN_STATUS_IDLE', 'Demo Project', JSON.stringify([`file://${workDir}`]), nowIso)
+  db.close()
+
+  const binary = join(home, 'fake-agy.mjs')
+  writeFileSync(binary, `#!/usr/bin/env node
+if (process.argv.includes('models')) { console.log('test-model\\tTest Model'); process.exit(0) }
+process.exit(0)
+`, { mode: 0o700 })
+  const node = await startFakeNode(t)
+  const runtime = createAgyRuntime({ home, agyDir, agyBin: binary, socketPath: node.path, listDays: 14, maxSessions: 1, log: () => {} })
+  t.after(async () => {
+    await runtime.stop()
+    rmSync(home, { recursive: true, force: true })
+  })
+  runtime.start()
+  await node.ready
+  await until('regular and assistant sessions listed', () => (node.last('runtime.sessions')?.sessions?.length ?? 0) >= 3)
+  const ids = node.last('runtime.sessions').sessions.map((s) => s.session_id)
+  assert.ok(ids.includes(`agy-${work}`), `regular workspace session must survive assistant routine saturation: ${ids}`)
+})

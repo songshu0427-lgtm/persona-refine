@@ -882,13 +882,29 @@ export function createAgyRuntime(options = {}) {
       candidates.push({ rawId, pid, summary, native, cwd, mtimeMs, running, hasTranscript })
     }
 
-    const chosen = rt.recent(candidates, {
+    // Budget regular workspace sessions separately from assistant/routine sessions so accumulated
+    // scheduled runs under ~/.persona/assistant never starve normal workspace sessions after restart.
+    const regularCandidates = []
+    const assistantCandidates = []
+    for (const c of candidates) {
+      if (assistants.has(c.pid)) assistantCandidates.push(c)
+      else regularCandidates.push(c)
+    }
+    const chosenRegular = rt.recent(regularCandidates, {
+      days: listDays,
+      max: maxSessions,
+      pinned: (c) => c.running,
+      id: (c) => c.pid,
+      updatedAt: (c) => c.mtimeMs,
+    })
+    const chosenAssistant = rt.recent(assistantCandidates, {
       days: listDays,
       max: maxSessions,
       pinned: (c) => c.running || assistants.has(c.pid),
       id: (c) => c.pid,
       updatedAt: (c) => c.mtimeMs,
     })
+    const chosen = [...chosenRegular, ...chosenAssistant].sort((a, b) => b.mtimeMs - a.mtimeMs)
 
     return chosen.map(({ rawId, pid, summary, native, cwd, mtimeMs, running, hasTranscript }) => {
       const transcript = transcriptOf(rawId, native || null)
