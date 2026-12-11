@@ -1,7 +1,7 @@
 import { daemonBinary, mcpServers } from './compat.js'
 import { contextWrapped, wirePackageName } from '../../runtime-sdk/lib/compat.js'
 // Antigravity (agy) runtime for Persona (docs/integrations/runtimes.md).
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -35,6 +35,13 @@ import {
 const UNKNOWN_MODEL = /\bunknown model\b|\bmodel_not_found\b/i
 const SIGNED_OUT = /\b(?:sign(?:ed)?|log(?:ged)?)[ -]?in\b/i
 const LIVE_IMAGE = Symbol('persona.agy.liveImage')
+const EFFORT_SUFFIX_RE = /-(minimal|low|medium|high|xhigh|max)$/
+const MAX_SAVED_PREFS = 500
+
+function effortFromModelId(id) {
+  if (typeof id !== 'string') return undefined
+  return EFFORT_SUFFIX_RE.exec(id.trim())?.[1]
+}
 
 export function createAgyRuntime(options = {}) {
   const home = options.home || homedir()
@@ -65,6 +72,75 @@ export function createAgyRuntime(options = {}) {
   const sessionCwds = new Map() // agyId -> cwd
   const sessionModels = new Map() // agyId -> modelId
   const sessionModes = new Map() // agyId -> { mode, effort }
+  const prefsFile = join(agyDir, 'persona-session-prefs.json')
+  const sessionPrefs = new Map() // agyId -> { model?, mode?, effort?, updatedAt }
+
+  function loadSessionPrefs() {
+    try {
+      if (!existsSync(prefsFile)) return
+      const parsed = JSON.parse(readFileSync(prefsFile, 'utf8'))
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return
+      for (const [id, entry] of Object.entries(parsed)) {
+        if (!id || !entry || typeof entry !== 'object') continue
+        const pref = {
+          ...(typeof entry.model === 'string' && entry.model.trim() ? { model: entry.model.trim() } : {}),
+          ...(typeof entry.mode === 'string' && entry.mode.trim() ? { mode: entry.mode.trim() } : {}),
+          ...(typeof entry.effort === 'string' && entry.effort.trim() ? { effort: entry.effort.trim() } : {}),
+          updatedAt: Number.isFinite(entry.updatedAt) ? entry.updatedAt : Date.now(),
+        }
+        if (!pref.model && !pref.mode && !pref.effort) continue
+        sessionPrefs.set(id, pref)
+        if (pref.model) sessionModels.set(id, pref.model)
+        if (pref.mode || pref.effort) {
+          sessionModes.set(id, { ...(pref.mode ? { mode: pref.mode } : {}), ...(pref.effort ? { effort: pref.effort } : {}) })
+        }
+      }
+    } catch (err) {
+      log(`agy session prefs load error: ${err.message}`)
+    }
+  }
+
+  function flushSessionPrefs() {
+    try {
+      mkdirSync(agyDir, { recursive: true })
+      const entries = [...sessionPrefs.entries()]
+        .sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0))
+        .slice(0, MAX_SAVED_PREFS)
+      if (entries.length < sessionPrefs.size) {
+        sessionPrefs.clear()
+        for (const [k, v] of entries) sessionPrefs.set(k, v)
+      }
+      const obj = Object.fromEntries(entries)
+      const tmp = `${prefsFile}.${process.pid}.${Date.now()}.tmp`
+      writeFileSync(tmp, JSON.stringify(obj, null, 2))
+      renameSync(tmp, prefsFile)
+    } catch (err) {
+      log(`agy session prefs save error: ${err.message}`)
+    }
+  }
+
+  function saveSessionPref(rawId, patch) {
+    if (!rawId || !patch) return
+    const cur = sessionPrefs.get(rawId) || {}
+    const next = { ...cur, updatedAt: Date.now() }
+    let changed = false
+    for (const key of ['model', 'mode', 'effort']) {
+      if (patch[key] === null) {
+        if (key in next) {
+          delete next[key]
+          changed = true
+        }
+      } else if (patch[key] !== undefined && patch[key] !== '' && next[key] !== patch[key]) {
+        next[key] = patch[key]
+        changed = true
+      }
+    }
+    if (!changed && sessionPrefs.has(rawId)) return
+    sessionPrefs.set(rawId, next)
+    flushSessionPrefs()
+  }
+
+  loadSessionPrefs()
   const archived = new Set() // agyId
   const lastPushedSeq = new Map() // personaId -> number
   const lastPushedHistory = new Map()
@@ -232,26 +308,38 @@ export function createAgyRuntime(options = {}) {
     }
   }
 
-  function sessionConfiguration(rawId, result) {
+  function sessionConfiguration(rawId, result, { authoritative = false } = {}) {
     if (!result) return
+    const saved = authoritative ? undefined : sessionPrefs.get(rawId)
     if (result.models?.availableModels) publishSessionModels(result.models.availableModels)
-    if (result.models?.currentModelId) sessionModels.set(rawId, result.models.currentModelId)
+    if (result.models?.currentModelId && !saved?.model) sessionModels.set(rawId, result.models.currentModelId)
     if (result.modes?.currentModeId) {
       const cur = sessionModes.get(rawId) || {}
+      const mapped = agyModeToPersona(result.modes.currentModeId)
+      const keepBypass = cur.mode === 'bypassPermissions' && ['acceptEdits', 'default'].includes(mapped)
       const initialBypass = !cur.mode && configuredMode() === 'bypassPermissions'
-      sessionModes.set(rawId, { ...cur, mode: initialBypass ? 'bypassPermissions' : agyModeToPersona(result.modes.currentModeId) })
+      if (!saved?.mode && !keepBypass) {
+        sessionModes.set(rawId, { ...cur, mode: initialBypass ? 'bypassPermissions' : mapped })
+      }
     }
     const config = result.configOptions
     if (Array.isArray(config)) {
       const model = config.find((option) => option.category === 'model' || option.id === 'model')?.currentValue
       const effort = config.find((option) => option.id === 'thought_level')?.currentValue
       const mode = config.find((option) => option.id === 'mode')?.currentValue
-      const cur = sessionModes.get(rawId) || {}
-      sessionModes.set(rawId, { ...cur, ...(effort ? { effort } : {}), ...(mode && !(cur.mode === 'bypassPermissions' && ['accept-edits', 'default'].includes(mode)) ? { mode: agyModeToPersona(mode) } : {}) })
-      if (model) {
+      if (model && !saved?.model) {
         const variant = catalog.find((entry) => entry.id === `${model}-${effort}`) || catalog.find((entry) => entry.id === model)
         if (variant) sessionModels.set(rawId, variant.id)
       }
+      const curModel = catalog.find((entry) => entry.id === sessionModels.get(rawId))
+      const acceptsEffort = !curModel || curModel.efforts?.length > 0
+      const cur = sessionModes.get(rawId) || {}
+      const keepMode = Boolean(saved?.mode) || (cur.mode === 'bypassPermissions' && ['accept-edits', 'default'].includes(mode))
+      sessionModes.set(rawId, {
+        ...cur,
+        ...(effort && acceptsEffort && !saved?.effort ? { effort } : {}),
+        ...(mode && !keepMode ? { mode: agyModeToPersona(mode) } : {}),
+      })
     }
     rt.sessionsChanged()
   }
@@ -311,8 +399,12 @@ export function createAgyRuntime(options = {}) {
       case 'current_mode_update':
         if (typeof upd.currentModeId === 'string') {
           const cur = sessionModes.get(rawId) || {}
+          const savedMode = sessionPrefs.get(rawId)?.mode
           const mapped = agyModeToPersona(upd.currentModeId)
-          if (cur.mode === 'bypassPermissions' && ['acceptEdits', 'default'].includes(mapped)) {
+          if (savedMode && personaModeToAgy(savedMode) !== upd.currentModeId) {
+            break
+          }
+          if ((savedMode === 'bypassPermissions' || cur.mode === 'bypassPermissions') && ['acceptEdits', 'default'].includes(mapped)) {
             break
           }
           sessionModes.set(rawId, { ...cur, mode: mapped })
@@ -405,6 +497,8 @@ export function createAgyRuntime(options = {}) {
   function effectiveModeOf(rawId) {
     const cur = sessionModes.get(rawId)
     if (cur?.mode) return cur.mode
+    const saved = sessionPrefs.get(rawId)
+    if (saved?.mode) return saved.mode
     return configuredMode()
   }
 
@@ -930,6 +1024,9 @@ export function createAgyRuntime(options = {}) {
         summary?.Title ||
         (cwd ? basename(cwd) : 'Antigravity')
       const modeInfo = sessionModes.get(rawId)
+      const pref = sessionPrefs.get(rawId)
+      const model = sessionModels.get(rawId) || pref?.model || parsed.lastModel || undefined
+      const effort = modeInfo?.effort || pref?.effort || effortFromModelId(model)
       const failure = promptFailures.get(rawId)
       if (failure && failure.input !== inputKey(rawId)) promptFailures.delete(rawId)
       const row = {
@@ -940,7 +1037,7 @@ export function createAgyRuntime(options = {}) {
         updated_at: new Date(mtimeMs).toISOString(),
         rev: Math.max(1, parsed.toSeq),
         last_text: (hasTranscript || steps.length > 0) ? parsed.lastText : snippet(summary?.Preview || ''),
-        model: sessionModels.get(rawId),
+        model,
         launcher: 'agy',
         agent_label: LABEL,
         ...(!running && (parsed.turnError || promptFailures.get(rawId)?.fields)),
@@ -951,7 +1048,7 @@ export function createAgyRuntime(options = {}) {
       }
       const effMode = effectiveModeOf(rawId)
       if (effMode && effMode !== 'default') row.permission_mode = effMode
-      if (modeInfo?.effort) row.effort = modeInfo.effort
+      if (effort) row.effort = effort
       const queued = queuedTurns.get(pid)
       if (queued?.length) row.queued = queued.map((q) => q.displayText)
       return row
@@ -1061,27 +1158,38 @@ export function createAgyRuntime(options = {}) {
     })
   }
 
-  async function applySessionOptions(rawId, { model, permission_mode, effort }) {
+  async function applySessionOptions(rawId, { model, permission_mode, effort }, { persist = true } = {}) {
     try {
       if (model) {
         await setNativeModel(rawId, model)
         sessionModels.set(rawId, model)
         const selected = catalog.find((entry) => entry.id === model)
-        if (selected?.default_effort) {
-          const cur = sessionModes.get(rawId) || {}
-          sessionModes.set(rawId, { ...cur, effort: selected.default_effort })
+        const derivedEffort = selected?.default_effort || effortFromModelId(model)
+        const cur = sessionModes.get(rawId) || {}
+        if (derivedEffort) {
+          sessionModes.set(rawId, { ...cur, effort: derivedEffort })
+        } else if (cur.effort) {
+          const { effort: _drop, ...rest } = cur
+          sessionModes.set(rawId, rest)
         }
+        if (persist) saveSessionPref(rawId, { model, effort: derivedEffort || null })
       }
       if (permission_mode) {
         await acp.setMode(rawId, personaModeToAgy(permission_mode))
         const cur = sessionModes.get(rawId) || {}
         sessionModes.set(rawId, { ...cur, mode: permission_mode })
+        if (persist) saveSessionPref(rawId, { mode: permission_mode })
       }
       if (effort) {
         const res = await acp.setConfigOption(rawId, 'thought_level', effort)
         const cur = sessionModes.get(rawId) || {}
         sessionModes.set(rawId, { ...cur, effort })
-        sessionConfiguration(rawId, res)
+        sessionConfiguration(rawId, res, { authoritative: true })
+        if (persist) {
+          const updatedModel = sessionModels.get(rawId)
+          const updatedEffort = sessionModes.get(rawId)?.effort || effort
+          saveSessionPref(rawId, { effort: updatedEffort, ...(updatedModel ? { model: updatedModel } : {}) })
+        }
       }
     } finally {
       // A multi-field change may partially succeed. Publish each acknowledged field even when a later one fails.
@@ -1111,8 +1219,31 @@ export function createAgyRuntime(options = {}) {
     return { hasPolicy: true, policy: params.supervision_instructions }
   }
 
-  async function loadSession(rawId, cwd, servers, additionalDirectories = []) {
-    sessionConfiguration(rawId, await acp.ensureSessionLoaded(rawId, cwd, servers, additionalDirectories))
+  async function loadSession(rawId, cwd, servers, additionalDirectories = [], incoming = {}) {
+    const res = await acp.ensureSessionLoaded(rawId, cwd, servers, additionalDirectories)
+    if (!res) return
+    const resumedModel = res.models?.currentModelId
+    const resumedMode = res.modes?.currentModeId
+    const resumedEffort = Array.isArray(res.configOptions)
+      ? res.configOptions.find((option) => option.id === 'thought_level')?.currentValue
+      : undefined
+    sessionConfiguration(rawId, res)
+    // Re-apply persisted user model/mode/effort whenever agy acp freshly resumes the session (after restart/recycle).
+    const saved = sessionPrefs.get(rawId)
+    if (!saved) return
+    const restoreModel = !incoming.model && saved.model && saved.model !== resumedModel ? saved.model : undefined
+    const restoreMode = !incoming.permission_mode && saved.mode && personaModeToAgy(saved.mode) !== resumedMode ? saved.mode : undefined
+    const restoreEffort = !incoming.effort && saved.effort && saved.effort !== resumedEffort && (!restoreModel || effortFromModelId(restoreModel) !== saved.effort) ? saved.effort : undefined
+    if (!restoreModel && !restoreMode && !restoreEffort) return
+    try {
+      await applySessionOptions(
+        rawId,
+        { model: restoreModel, permission_mode: restoreMode, effort: restoreEffort },
+        { persist: false },
+      )
+    } catch (err) {
+      log(`agy restore session prefs (${rawId}): ${err.message}`)
+    }
   }
 
   /** Create a native session with the requested or configured options; a session that refuses them is closed. */
@@ -1145,6 +1276,7 @@ export function createAgyRuntime(options = {}) {
       })
     } catch (err) {
       removePolicy(policyRoot, rawId)
+      if (sessionPrefs.delete(rawId)) flushSessionPrefs()
       archived.add(rawId)
       await acp.closeSession(rawId)
       rt.sessionsChanged()
@@ -1482,7 +1614,11 @@ export function createAgyRuntime(options = {}) {
               const dir = syncPolicy(policyRoot, rawId, nextPolicy)
               if (dir) extraDirs = [dir]
             }
-            await loadSession(rawId, cwd, mcpServersFor(pid, isAsst), extraDirs)
+            await loadSession(rawId, cwd, mcpServersFor(pid, isAsst), extraDirs, {
+              model: params.model,
+              permission_mode: params.mode,
+              effort: params.effort,
+            })
             await applySessionOptions(rawId, {
               model: params.model,
               permission_mode: params.mode,
@@ -1680,7 +1816,11 @@ export function createAgyRuntime(options = {}) {
       }
       const cwd = sessionCwds.get(rawId) || home
       await retryStaleModels(async () => {
-        await loadSession(rawId, cwd, mcpServersFor(toPersonaId(rawId), assistants.has(toPersonaId(rawId))), extraDirsFor(rawId))
+        await loadSession(rawId, cwd, mcpServersFor(toPersonaId(rawId), assistants.has(toPersonaId(rawId))), extraDirsFor(rawId), {
+          model: params.model,
+          permission_mode: params.permission_mode,
+          effort: params.effort,
+        })
         await applySessionOptions(rawId, {
           model: params.model,
           permission_mode: params.permission_mode,

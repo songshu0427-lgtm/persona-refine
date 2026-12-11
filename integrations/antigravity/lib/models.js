@@ -3,6 +3,9 @@ import { promisify } from 'node:util'
 
 const run = promisify(execFile)
 
+const EFFORT_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+const EFFORT_SUFFIX_RE = /-(minimal|low|medium|high|xhigh|max)$/
+
 // The CLI prints tab-separated IDs and names, with optional progress lines before the list. ACP offers the same
 // catalog as modelId/name objects. Neither source requires a prompt or a billable request.
 export function mapModels(entries, configured = '') {
@@ -14,9 +17,9 @@ export function mapModels(entries, configured = '') {
     return [{ id, name: entry.name || id }]
   })
   return models.map((model) => {
-    const effort = model.id.match(/-(low|medium|high)$/)?.[1]
+    const effort = model.id.match(EFFORT_SUFFIX_RE)?.[1]
     const base = effort ? model.id.slice(0, -effort.length - 1) : model.id
-    const efforts = ['low', 'medium', 'high'].filter((level) => seen.has(`${base}-${level}`))
+    const efforts = EFFORT_LEVELS.filter((level) => seen.has(`${base}-${level}`))
     return {
       ...model,
       default: model.id === configured || model.name === configured,

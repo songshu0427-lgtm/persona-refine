@@ -139,3 +139,83 @@ test('resuming a session does not replace its native model with the configured d
   await n.peer.call('session.modes', { session_id: 'agy-11111111-2222-3333-4444-555555555555', permission_mode: 'default' })
   assert.equal(calls().filter((call) => call.method === 'session/set_model').length, 0)
 })
+
+test('native catalog recognizes minimal, xhigh and max thinking levels', () => {
+  const neon = ['low', 'medium', 'high', 'xhigh', 'max'].map((level) => ({
+    modelId: `gemini-4-neon-${level}`,
+    name: `Gemini 4 Neon (${level})`,
+  }))
+  const models = mapModels(neon, 'gemini-4-neon-xhigh')
+  const xhigh = models.find((m) => m.id === 'gemini-4-neon-xhigh')
+  assert.equal(xhigh?.default, true)
+  assert.equal(xhigh?.default_effort, 'xhigh')
+  assert.deepEqual(xhigh?.efforts, ['low', 'medium', 'high', 'xhigh', 'max'])
+})
+
+test('persisted session model, effort and permission mode survive restart and re-apply on resume', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-prefs-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const agyDir = join(home, 'settings')
+  mkdirSync(agyDir, { recursive: true })
+  const catalogEntries = [...entries, { modelId: 'single', name: 'Single' }]
+  writeFileSync(join(home, 'catalog.json'), JSON.stringify({ models: catalogEntries }))
+  const bin = join(home, 'agy')
+  const fake = fileURLToPath(new URL('./fake-acp-models.mjs', import.meta.url))
+  writeFileSync(bin, `#!/bin/sh\nexec '${process.execPath}' '${fake}' '${home}' "$@"\n`)
+  chmodSync(bin, 0o755)
+
+  const rawId = '11111111-2222-3333-4444-555555555555'
+  const sessionId = `agy-${rawId}`
+  const logsDir = join(agyDir, 'brain', rawId, '.system_generated', 'logs')
+  mkdirSync(logsDir, { recursive: true })
+  writeFileSync(
+    join(logsDir, 'transcript.jsonl'),
+    `${JSON.stringify({ step_index: 0, type: 'USER_INPUT', status: 'DONE', content: 'hi' })}\n` +
+      `${JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', content: 'hello', model: 'gemini-4-neon-xhigh' })}\n`,
+  )
+
+  // First runtime: before any saved pref, transcript model & xhigh effort are inferred automatically.
+  const n1 = await startFakeNode(t)
+  const rt1 = createAgyRuntime({ home, agyDir, agyBin: bin, personadBin: '/missing', socketPath: n1.path, log: () => {} })
+  rt1.start()
+  await n1.ready
+  const row1 = () => n1.last('runtime.sessions')?.sessions.find((entry) => entry.session_id === sessionId)
+  await until('transcript model fallback', () => row1()?.model === 'gemini-4-neon-xhigh' && row1()?.effort === 'xhigh')
+
+  // User switches model + permission mode; both persist to disk.
+  await n1.peer.call('session.modes', { session_id: sessionId, model: entries[2].modelId, permission_mode: 'bypassPermissions' })
+  await until('saved mode and model', () => row1()?.model === entries[2].modelId && row1()?.effort === 'low' && row1()?.permission_mode === 'bypassPermissions')
+  await rt1.stop()
+
+  // Second runtime (simulating companion/service restart): prefs hydrate immediately before any ACP call.
+  writeFileSync(join(home, 'calls.jsonl'), '')
+  const n2 = await startFakeNode(t)
+  const rt2 = createAgyRuntime({ home, agyDir, agyBin: bin, personadBin: '/missing', socketPath: n2.path, log: () => {} })
+  t.after(() => rt2.stop())
+  rt2.start()
+  await n2.ready
+  const row2 = () => n2.last('runtime.sessions')?.sessions.find((entry) => entry.session_id === sessionId)
+  await until('hydrated prefs after restart', () => row2()?.model === entries[2].modelId && row2()?.effort === 'low' && row2()?.permission_mode === 'bypassPermissions')
+
+  // Sending a message with no explicit model/mode resumes the session and re-applies persisted options to ACP.
+  await n2.peer.call('session.send', { session_id: sessionId, text: 'continue' })
+  await until('send turn settles', () => {
+    const raw = readFileSync(join(home, 'calls.jsonl'), 'utf8')
+    return raw.includes('"session/prompt"') && row2()?.status !== 'working'
+  })
+  const callsAfterSend = readFileSync(join(home, 'calls.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
+  assert.equal(callsAfterSend.some((call) => call.method === 'session/resume'), true)
+  assert.equal(callsAfterSend.some((call) => call.method === 'session/set_model' && call.params?.modelId === entries[2].modelId), true)
+  assert.equal(callsAfterSend.some((call) => call.method === 'session/set_mode' && call.params?.modeId === 'accept-edits'), true)
+  assert.equal(row2()?.model, entries[2].modelId)
+  assert.equal(row2()?.effort, 'low')
+  assert.equal(row2()?.permission_mode, 'bypassPermissions')
+
+  // Switching to a model without thinking levels clears stale persisted effort.
+  await n2.peer.call('session.modes', { session_id: sessionId, model: 'single' })
+  await until('non-thinking model clears effort', () => row2()?.model === 'single' && row2()?.effort === undefined && row2()?.permission_mode === 'bypassPermissions')
+  const savedOnDisk = JSON.parse(readFileSync(join(agyDir, 'persona-session-prefs.json'), 'utf8'))
+  assert.equal(savedOnDisk[rawId]?.model, 'single')
+  assert.equal(savedOnDisk[rawId]?.mode, 'bypassPermissions')
+  assert.equal('effort' in (savedOnDisk[rawId] || {}), false)
+})

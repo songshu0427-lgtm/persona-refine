@@ -12,10 +12,11 @@ import (
 // and remote permission bridge (173,207 B on 2026-11-20), plus the Antigravity Desktop bridge, model switching,
 // image support, subagent hierarchy folding, ConversationService lifecycle (#16012), incremental transcript
 // caching (#12250), Desktop quota windows, projectId/cached cwd fallback, runtime supervision_policy
-// (#11220, policy.js), and Antigravity CLI inspectable queue + queue.edit / queue.send_now (~198,409 B).
+// (#11220, policy.js), Antigravity CLI inspectable queue + queue.edit / queue.send_now, post-answer wake notices,
+// and persisted per-session model/effort/mode preferences (~201,400 B).
 // Raise it only for code a runtime needs, never to embed the packages raw again.
 func TestDistBudget(t *testing.T) {
-	const budget = 200_000
+	const budget = 205_000
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

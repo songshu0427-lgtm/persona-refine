@@ -51,7 +51,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   }
   if (method === 'session/set_model') {
     if (!settings().models.some((entry) => entry.modelId === params.modelId)) error = { code: -32602, message: 'Model unavailable' }
-    else { model = params.modelId; effort = model.split('-').at(-1) }
+    else { model = params.modelId; effort = model.match(/-(minimal|low|medium|high|xhigh|max)$/)?.[1] || '' }
   }
   if (method === 'session/set_mode') mode = params.modeId
   if (method === 'session/set_config_option') {

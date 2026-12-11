@@ -257,6 +257,7 @@ export function stepsToItems(steps, opts = {}) {
   const taskInfo = new Map()
   let maxSeq = 0
   let lastText = ''
+  let lastModel = ''
   let turnError
   let afterWork = false
   let turnClosed = false
@@ -301,6 +302,7 @@ export function stepsToItems(steps, opts = {}) {
       }
       case 'PLANNER_RESPONSE': {
         turnError = undefined
+        if (typeof step.model === 'string' && step.model.trim()) lastModel = step.model.trim()
         let sub = 0
         if (typeof step.thinking === 'string' && step.thinking.trim()) {
           const item = { id: `${line}#${sub++}`, seq, role: 'assistant', kind: 'thinking', text: step.thinking.trim(), ts }
@@ -417,7 +419,7 @@ export function stepsToItems(steps, opts = {}) {
     }
   }
 
-  const result = { items, toSeq: maxSeq, lastText, turnError }
+  const result = { items, toSeq: maxSeq, lastText, lastModel, turnError }
   if (canWeakCache) {
     let byOpt = weakItemsCache.get(steps)
     if (!byOpt) {
