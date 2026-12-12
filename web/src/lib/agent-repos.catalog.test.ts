@@ -107,13 +107,35 @@ describe("catalog-backed By repo projection", () => {
     expect(rows([regular], options([native()], { search: "regular" }))[0].sessions).toEqual([regular]);
   });
 
-  it("requires verified checkout metadata and preserves explicit native bindings", () => {
+  it("preserves explicit native bindings and merges same-folder runtime sessions across symlinked homes", () => {
     const catalog = [native()];
-    for (const agent of [runtime("unverified", { worktree: undefined }), runtime("explicit", { workspace_id: "missing" }),
+    for (const agent of [runtime("subfolder", { cwd: "/code/app/sub", workspace_cwd: "/code/app/sub", worktree: undefined }), runtime("explicit", { workspace_id: "missing" }),
       runtime("native-binding", { space_kind: "herdr", space_id: "missing" }), runtime("foreign-manager", { manager: "manager-b" }),
       runtime("clone", { cwd: "/other/app", repo_root: "/other/app", worktree: "/other/app" }), runtime("different-tree", { worktree: "/code/app/.worktrees/other" })]) {
       expect(rows([agent], options(catalog)).find((row) => row.workspace === catalog[0])?.sessions).toEqual([]);
     }
+    // Non-git logical-folder runtime session merges with a herdr workspace at the same directory (including home -> home_real symlink).
+    const devbox: Machine = { id: "arm-devbox", name: "ARM DevBox", online: true, home: "/home/demo", home_real: "/data00/home/demo" };
+    const herdrWs = workspace("wD", { machine_id: "arm-devbox", source: "herdr", cwd: "/data00/home/demo/d13-wp-dashboard", title: "d13-wp-dashboard", project_id: undefined, project_name: undefined });
+    const codex = session("codex-1", "wD", { machine_id: "arm-devbox", space_kind: "herdr", cwd: "/data00/home/demo/d13-wp-dashboard" });
+    const agy = session("agy-1", "/home/demo/d13-wp-dashboard", {
+      machine_id: "arm-devbox", source_kind: "runtime", space_kind: "agy", cwd: "/home/demo/d13-wp-dashboard",
+    });
+    const merged = buildRepoMachineTree([codex, agy], [devbox], options([herdrWs]));
+    expect(merged).toHaveLength(1);
+    expect(merged[0].repos).toHaveLength(1);
+    expect(merged[0].repos[0].name).toBe("d13-wp-dashboard");
+    expect(merged[0].repos[0].count).toBe(2);
+    expect(new Set(merged[0].repos[0].worktrees[0].sessions.map((s) => s.session_id))).toEqual(new Set(["codex-1", "agy-1"]));
+
+    // Without a catalog workspace, symlinked and realpath home directories still fold into one folder.
+    const looseMerged = buildRepoMachineTree([
+      { ...codex, space_kind: undefined, space_id: undefined },
+      agy,
+    ], [devbox], options([]));
+    expect(looseMerged[0].repos).toHaveLength(1);
+    expect(looseMerged[0].repos[0].name).toBe("d13-wp-dashboard");
+    expect(looseMerged[0].repos[0].count).toBe(2);
   });
 
   it("retains ambiguous host identities, including when one source is hidden", () => {

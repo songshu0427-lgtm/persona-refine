@@ -105,14 +105,12 @@ function hostPlaceName(sessions: readonly Session[]): string | undefined {
   return name;
 }
 
-const trimmed = (path: string | undefined) => (path ?? "").replace(/\/+$/, "");
-
 /** Where the node placed a session in git (#1805): its project (repo_root, else the working tree itself) and the
  *  working tree; undefined from an older node, which leaves the path inference above. */
-export function gitPlaceOf(s: Pick<Session, "repo_root" | "worktree">): Repo | undefined {
-  const worktree = trimmed(s.worktree);
+export function gitPlaceOf(s: Pick<Session, "repo_root" | "worktree">, machine?: Pick<Machine, "home" | "home_real">): Repo | undefined {
+  const worktree = canonicalMachinePath(s.worktree, machine);
   if (!worktree) return undefined;
-  const repo = trimmed(s.repo_root) || worktree;
+  const repo = canonicalMachinePath(s.repo_root, machine) || worktree;
   return { repo, name: baseName(repo), worktree, main: worktree === repo };
 }
 
@@ -120,22 +118,22 @@ type Placement = Repo & { path: string; spaceId?: string; git?: boolean };
 type OrcaWorktree = { repoId: string; spaceId: string; path: string };
 
 /** An Orca git worktree id is `<project id>::<absolute path>`; folder workspaces have no `::` and keep path inference. */
-function orcaSpace(s: Session): OrcaWorktree | undefined {
+function orcaSpace(s: Session, machine?: Pick<Machine, "home" | "home_real">): OrcaWorktree | undefined {
   if (s.space_kind !== "orca" || !s.space_id) return undefined;
   const at = s.space_id.indexOf("::");
   if (at <= 0) return undefined;
   const repoId = s.space_id.slice(0, at);
-  const path = s.space_id.slice(at + 2).replace(/\/+$/, "");
+  const path = canonicalMachinePath(s.space_id.slice(at + 2), machine);
   return repoId && path ? { repoId, spaceId: s.space_id, path } : undefined;
 }
 
 /** The deepest known Orca worktree containing this session's cwd. A separate git worktree below a marker is not
  *  part of the containing Orca worktree. workspace_cwd is the node's verified fallback when cwd does not match. */
-function containingOrcaWorktree(s: Session, known: ReadonlyMap<string, OrcaWorktree>): OrcaWorktree | undefined {
+function containingOrcaWorktree(s: Session, known: ReadonlyMap<string, OrcaWorktree>, machine?: Pick<Machine, "home" | "home_real">): OrcaWorktree | undefined {
   const cwds = [s.cwd ?? ""];
   if (s.workspace_cwd && s.workspace_cwd !== s.cwd) cwds.push(s.workspace_cwd);
   for (const value of cwds) {
-    const cwd = value.replace(/\/+$/, "");
+    const cwd = canonicalMachinePath(value, machine);
     if (!cwd) continue;
     let deepest: OrcaWorktree | undefined;
     for (const [path, worktree] of known) {
@@ -152,11 +150,11 @@ function containingOrcaWorktree(s: Session, known: ReadonlyMap<string, OrcaWorkt
 
 /** Desktop project root advertised by Claude Desktop / Codex App (`codex-project:<path>`), when `cwd` sits inside it
  *  without crossing into a separate git worktree marker. */
-function desktopProjectRoot(s: Session): string | undefined {
+function desktopProjectRoot(s: Session, machine?: Pick<Machine, "home" | "home_real">): string | undefined {
   if (!s.space_id?.startsWith("codex-project:")) return undefined;
-  const root = trimmed(s.space_id.slice("codex-project:".length));
+  const root = canonicalMachinePath(s.space_id.slice("codex-project:".length), machine);
   if (!root) return undefined;
-  const cwd = trimmed(s.cwd);
+  const cwd = canonicalMachinePath(s.cwd, machine);
   if (!cwd) return root;
   if (cwd !== root && !cwd.startsWith(`${root}/`)) return undefined;
   const below = cwd === root ? "" : cwd.slice(root.length + 1);
@@ -168,9 +166,9 @@ const isDesktopProjectSession = (s: Session) => s.space_kind === "claude_desktop
 
 /** Orca's exact project id wins for its own sessions and for any source running inside a known Orca worktree.
  *  Other sessions keep the host-supplied root or path inference. */
-function placementOf(s: Session, known: ReadonlyMap<string, OrcaWorktree>): Placement {
-  const git = gitPlaceOf(s);
-  const orca = orcaSpace(s) ?? containingOrcaWorktree(s, known);
+function placementOf(s: Session, known: ReadonlyMap<string, OrcaWorktree>, machine?: Pick<Machine, "home" | "home_real">): Placement {
+  const git = gitPlaceOf(s, machine);
+  const orca = orcaSpace(s, machine) ?? containingOrcaWorktree(s, known, machine);
   if (orca) {
     // The node's git project joins an Orca worktree with every other source in the same repository; Orca's project id
     // is the fallback for older nodes.
@@ -178,12 +176,13 @@ function placementOf(s: Session, known: ReadonlyMap<string, OrcaWorktree>): Plac
     return { repo: `orca:${orca.repoId}`, name: baseName(orca.path), worktree: orca.spaceId, path: orca.path, main: false, spaceId: orca.spaceId };
   }
   if (git) return { ...git, path: git.worktree, git: true };
-  const projectRoot = s.repo_root || desktopProjectRoot(s);
+  const cwd = canonicalMachinePath(s.cwd, machine);
+  const projectRoot = canonicalMachinePath(s.repo_root, machine) || desktopProjectRoot(s, machine);
   if (projectRoot) {
-    const where = repoOf(s.cwd ?? "", projectRoot);
+    const where = repoOf(cwd, projectRoot);
     return { ...where, path: where.worktree };
   }
-  const where = repoOf(s.cwd ?? "", undefined);
+  const where = repoOf(cwd, undefined);
   return { ...where, path: where.worktree };
 }
 
@@ -260,20 +259,20 @@ type RepoBucket = { tree: RepoTree; orca: boolean; git: boolean; bySpace: Map<st
 
 /** Build one computer's repositories. Learn Orca worktrees from live Orca-hosted sessions first, so every agent source
  *  running in one can share its exact identity; without a live Orca-hosted session its path is not known to be Orca's. */
-function buildRepos(sessions: Session[], machineId: string, compareSessions: (a: Session, b: Session) => number = byAttention): RepoTree[] {
+function buildRepos(sessions: Session[], machineId: string, compareSessions: (a: Session, b: Session) => number = byAttention, machine?: Pick<Machine, "home" | "home_real">): RepoTree[] {
   const known = new Map<string, OrcaWorktree>();
   const desktopRoots = new Set<string>();
   const codexProjectCounts = new Map<string, Map<string, number>>();
   for (const s of sessions) {
-    const worktree = orcaSpace(s);
+    const worktree = orcaSpace(s, machine);
     if (worktree && !known.has(worktree.path)) known.set(worktree.path, worktree);
     if (isDesktopProjectSession(s)) {
-      const candidate = desktopProjectRoot(s) || trimmed(s.repo_root) || trimmed(s.cwd);
+      const candidate = desktopProjectRoot(s, machine) || canonicalMachinePath(s.repo_root, machine) || canonicalMachinePath(s.cwd, machine);
       if (candidate && segments(candidate).length >= 3 && !WORKTREE_SEGMENTS.some(([marker]) => candidate.includes(marker))) {
         desktopRoots.add(candidate);
       }
       if (s.space_kind === "codex_app" && (s.space_index ?? 0) > 0 && s.space_name) {
-        const root = desktopProjectRoot(s) || trimmed(s.repo_root);
+        const root = desktopProjectRoot(s, machine) || canonicalMachinePath(s.repo_root, machine);
         if (root) {
           const id = `${s.space_index}\u0000${s.space_name}`;
           let counts = codexProjectCounts.get(id);
@@ -293,7 +292,7 @@ function buildRepos(sessions: Session[], machineId: string, compareSessions: (a:
   const orderedDesktopRoots = [...desktopRoots].sort((a, b) => a.length - b.length);
   const repos = new Map<string, RepoBucket>();
   for (const s of sessions) {
-    let where = placementOf(s, known);
+    let where = placementOf(s, known, machine);
     if (!where.spaceId && isDesktopProjectSession(s) && where.repo) {
       const canon = s.space_kind === "codex_app" && (s.space_index ?? 0) > 0 && s.space_name
         ? canonicalCodexRoot.get(`${s.space_index}\u0000${s.space_name}`)
@@ -305,7 +304,7 @@ function buildRepos(sessions: Session[], machineId: string, compareSessions: (a:
           && !WORKTREE_SEGMENTS.some(([marker]) => where.repo.slice(root.length + 1).startsWith(marker.slice(1))));
         if (enclosing) {
           where = { repo: enclosing, name: baseName(enclosing), worktree: enclosing, path: enclosing, main: true, git: where.git };
-        } else if (s.space_name && where.repo === (desktopProjectRoot(s) || trimmed(s.repo_root))) {
+        } else if (s.space_name && where.repo === (desktopProjectRoot(s, machine) || canonicalMachinePath(s.repo_root, machine))) {
           where = { ...where, name: s.space_name };
         }
       }
@@ -414,7 +413,7 @@ export function isNonRepoSession(s: Session, machine?: Pick<Machine, "home" | "h
 /** Exact runtime placement always wins. Directory inference is allowed only for an unbound Agent and a unique
  *  deepest containing directory. Host-owned bindings never fall through to a different runtime at the same path,
  *  and an ancestor/home workspace never swallows a deeper project root. */
-export function sessionWorkspace(s: Session, catalog: readonly HostWorkspace[], manager?: string): HostWorkspace | undefined {
+export function sessionWorkspace(s: Session, catalog: readonly HostWorkspace[], manager?: string, machine?: Pick<Machine, "home" | "home_real">): HostWorkspace | undefined {
   if (manager && s.manager && s.manager !== manager) return undefined;
   const local = catalog.filter((w) => w.machine_id === s.machine_id);
   const host = s.space_kind || s.host || sessionHost(s);
@@ -423,15 +422,15 @@ export function sessionWorkspace(s: Session, catalog: readonly HostWorkspace[], 
     const exact = local.filter((w) => w.source_id === bound && (!host || w.source === host));
     if (exact.length === 1) return exact[0];
     // Desktop project ids describe an editor project, not a terminal workspace binding.
-    if (exact.length > 1 || s.workspace_id || host !== "codex_app") return undefined;
+    if (exact.length > 1 || s.workspace_id || (host !== "codex_app" && host !== "claude_desktop")) return undefined;
   }
   if (["herdr", "herdr-core", "botmux", "orca", "paseo"].includes(host)) return undefined;
-  const ownProject = catalogPath(desktopProjectRoot(s) || s.repo_root);
+  const ownProject = canonicalMachinePath(desktopProjectRoot(s, machine) || s.repo_root, machine);
   for (const raw of [s.cwd, s.workspace_cwd]) {
-    const cwd = catalogPath(raw);
+    const cwd = canonicalMachinePath(raw, machine);
     if (!cwd) continue;
     const candidates = local.filter((w) => {
-      const path = catalogPath(w.cwd);
+      const path = canonicalMachinePath(w.cwd, machine);
       if (!path) return false;
       if (HOME_DIR_RE.test(path)) return cwd === path && (!ownProject || ownProject === path);
       if (cwd !== path && !(path === "/" ? cwd.startsWith("/") : cwd.startsWith(`${path}/`))) return false;
@@ -439,8 +438,8 @@ export function sessionWorkspace(s: Session, catalog: readonly HostWorkspace[], 
       const below = cwd === path ? "" : cwd.slice(path === "/" ? 1 : path.length + 1);
       return !WORKTREE_SEGMENTS.some(([marker]) => below.startsWith(marker.slice(1)));
     });
-    const length = Math.max(0, ...candidates.map((w) => catalogPath(w.cwd).length));
-    const deepest = candidates.filter((w) => catalogPath(w.cwd).length === length);
+    const length = Math.max(0, ...candidates.map((w) => canonicalMachinePath(w.cwd, machine).length));
+    const deepest = candidates.filter((w) => canonicalMachinePath(w.cwd, machine).length === length);
     if (deepest.length === 1) return deepest[0];
     if (deepest.length > 1) return undefined;
   }
@@ -458,20 +457,37 @@ const catalogPath = (value?: string) => {
   return /^[a-z]:/i.test(clean) ? clean[0].toLowerCase() + clean.slice(1) : clean;
 };
 
-/** Runtime logical spaces share a repository display row at a verified checkout. Action attribution continues
- *  to use sessionWorkspace and its native binding rules. */
-function repositoryWorkspace(s: Session, catalog: readonly HostWorkspace[], manager: string): HostWorkspace | undefined {
-  const bound = sessionWorkspace(s, catalog, manager);
+/** Fold a machine's symlinked home spelling (`home` -> `home_real`, e.g. /home/u -> /data00/home/u) so sessions and
+ *  workspaces in the same directory share one canonical path regardless of which spelling their host reported. */
+function canonicalMachinePath(value: string | undefined, machine?: Pick<Machine, "home" | "home_real">): string {
+  const clean = catalogPath(value);
+  if (!clean || !machine?.home || !machine?.home_real) return clean;
+  const home = catalogPath(machine.home);
+  const real = catalogPath(machine.home_real);
+  if (!home || !real || home === real) return clean;
+  if (clean === home) return real;
+  if (clean.startsWith(`${home}/`)) return `${real}${clean.slice(home.length)}`;
+  return clean;
+}
+
+/** Runtime logical spaces share a repository display row at the same folder (preferring verified git checkout when
+ *  present, else the normalized folder path). Action attribution continues to use sessionWorkspace and its native
+ *  binding rules. */
+function repositoryWorkspace(s: Session, catalog: readonly HostWorkspace[], manager: string, machine?: Pick<Machine, "home" | "home_real">): HostWorkspace | undefined {
+  const bound = sessionWorkspace(s, catalog, manager, machine);
   if (bound || s.workspace_id || s.source_kind !== "runtime") return bound;
-  const checkout = catalogPath(s.worktree);
-  if (!checkout) return undefined;
-  const candidate = sessionWorkspace({ ...s, space_id: undefined, cwd: checkout }, catalog, manager);
-  return candidate && catalogPath(candidate.cwd) === checkout ? candidate : undefined;
+  const host = s.space_kind || s.host || sessionHost(s);
+  if (["herdr", "herdr-core", "botmux", "orca", "paseo"].includes(host)) return undefined;
+  const folder = canonicalMachinePath(s.worktree || s.workspace_cwd || s.cwd, machine);
+  if (!folder) return undefined;
+  const candidate = sessionWorkspace({ ...s, space_id: undefined, cwd: folder, workspace_cwd: folder }, catalog, manager, machine);
+  return candidate && canonicalMachinePath(candidate.cwd, machine) === folder ? candidate : undefined;
 }
 
 /** Older hubs still get title navigation for pinned Agents, without rendering or counting them twice. */
-function legacyNavigationRepos(sessions: Session[], machineId: string, options: RepoCatalogOptions): RepoTree[] {
-  if (!options.navigationSessions) return buildRepos(sessions, machineId, options.compareSessions);
+function legacyNavigationRepos(sessions: Session[], machine: Machine, options: RepoCatalogOptions): RepoTree[] {
+  const machineId = machine.id;
+  if (!options.navigationSessions) return buildRepos(sessions, machineId, options.compareSessions, machine);
   const navigation = options.navigationSessions.filter((s) => !s.assistant && s.machine_id === machineId);
   const drawn = new Set(sessions);
   const fill = (w: RepoWorktree): Session[] => {
@@ -488,7 +504,7 @@ function legacyNavigationRepos(sessions: Session[], machineId: string, options: 
     }
     return w.tree;
   };
-  return buildRepos(navigation, machineId, options.compareSessions).map((repo) => ({ ...repo, count: repo.worktrees.flatMap(fill).length }));
+  return buildRepos(navigation, machineId, options.compareSessions, machine).map((repo) => ({ ...repo, count: repo.worktrees.flatMap(fill).length }));
 }
 
 function catalogRepos(sessions: Session[], machine: Machine, options: RepoCatalogOptions): RepoTree[] {
@@ -497,7 +513,7 @@ function catalogRepos(sessions: Session[], machine: Machine, options: RepoCatalo
   const inventory = options.workspaces.filter((w) => w.machine_id === machineId && w.source !== "session-directory"
     && !(isNonRepoSessionDirectory(w.cwd, machine) && (!w.project_path || isNonRepoSessionDirectory(w.project_path, machine))));
   const catalog = inventory.filter((w) => !options.hiddenSources?.includes(w.source));
-  if (!catalog.length) return legacyNavigationRepos(sessions, machineId, options);
+  if (!catalog.length) return legacyNavigationRepos(sessions, machine, options);
   const keyOf = (w: HostWorkspace) => workspaceKey(w, options.owner, options.manager);
   const nodes = new Map<string, RepoWorktree>();
   for (const w of catalog) {
@@ -511,13 +527,13 @@ function catalogRepos(sessions: Session[], machine: Machine, options: RepoCatalo
   }
   const loose: Session[] = [];
   for (const s of sessions) {
-    const w = repositoryWorkspace(s, inventory, options.manager);
+    const w = repositoryWorkspace(s, inventory, options.manager, machine);
     const node = w && nodes.get(keyOf(w));
     if (node) node.sessions.push(s); else loose.push(s);
   }
   for (const s of options.navigationSessions ?? sessions) {
     if (s.assistant || s.machine_id !== machineId) continue;
-    const w = repositoryWorkspace(s, inventory, options.manager);
+    const w = repositoryWorkspace(s, inventory, options.manager, machine);
     if (w) nodes.get(keyOf(w))?.directSessions!.push(s);
   }
   const parentOf = (node: RepoWorktree) => {
@@ -581,7 +597,7 @@ function catalogRepos(sessions: Session[], machine: Machine, options: RepoCatalo
   const groupedNavigation = new Set([...nodes.values()].flatMap((node) => node.directSessions!));
   const navigation = options.navigationSessions?.filter((s) => !groupedNavigation.has(s)
     && (!query || `${s.title} ${s.cwd}`.toLocaleLowerCase().includes(query)));
-  return [...repos.values(), ...legacyNavigationRepos(unmatched, machineId, { ...options, navigationSessions: navigation })]
+  return [...repos.values(), ...legacyNavigationRepos(unmatched, machine, { ...options, navigationSessions: navigation })]
     .sort((a, b) => byWorkspacePin(a, b) || Number(!a.name) - Number(!b.name) || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
 }
 
@@ -611,7 +627,7 @@ export function buildRepoMachineTree(all: Session[], machines: Machine[], option
       && !(isNonRepoSessionDirectory(w.cwd, m) && (!w.project_path || isNonRepoSessionDirectory(w.project_path, m))));
     const navigation = m.online && filteredOptions?.navigationSessions?.some((s) => !s.assistant && s.machine_id === m.id);
     if ((!sessions || sessions.length === 0) && !workspaces && !navigation) continue;
-    const repos = filteredOptions ? catalogRepos(sessions ?? [], m, filteredOptions) : buildRepos(sessions!, m.id);
+    const repos = filteredOptions ? catalogRepos(sessions ?? [], m, filteredOptions) : buildRepos(sessions!, m.id, undefined, m);
     if (!repos.length) continue;
     out.push({
       key: `repo-machine:${m.id}`,
