@@ -478,25 +478,52 @@ function RepoWorktreeRows({ w, repo, topRepo = false, onAdd, row, activeKey, hol
   const title = [w.workspace?.project_name, w.name, w.branch, w.path, w.workspace?.source].filter(Boolean).join(" · ");
   const label = <><span className="min-w-0 truncate">{w.name}</span>{w.workspace?.project_name && w.workspace.project_name !== repo && <span className="min-w-0 max-w-24 truncate text-ink-3">{w.workspace.project_name}</span>}</>;
   const subHint = w.name !== repo ? `${repo} › ${w.name}` : undefined;
+  const chevron = (
+    <button
+      type="button"
+      aria-label={t("workspace-tree.disclosure", { name: w.name })}
+      aria-expanded={!folded}
+      onClick={toggle}
+      className={cx("touch-hit relative flex items-center [@media(pointer:coarse)]:min-h-11", topRepo ? "min-w-3 flex-1 justify-start text-ink-3 hover:text-ink-2" : "min-h-7 shrink-0")}
+    >
+      <Icon name="chevron" size={topRepo ? 10 : 9} stroke={2.4} className={cx("shrink-0 transition-transform", topRepo ? "opacity-70" : "opacity-60")} style={{ ...sidebarFoldMotion(!folded), transform: folded ? "rotate(-90deg)" : "none" }} />
+    </button>
+  );
+  const hasMenu = Boolean(w.target && actions.onWorkspaceMenu);
   return (
-    <div ref={selectedRow} className={topRepo ? "mt-2" : "mt-px"} data-sidebar-group={topRepo ? "" : undefined} data-workspace-key={w.workspace ? w.key : undefined}>
-      <div data-sidebar-group-heading={topRepo ? "" : undefined} className={cx("group/sec relative z-10 flex w-full min-w-0 items-center gap-1.5 whitespace-nowrap rounded-control py-1 text-left hover:bg-hover", topRepo ? "pl-2 pr-2 text-[11px] font-semibold text-ink-3" : "pl-3 pr-2 text-[11.5px] text-ink-2", selected === w.key && "bg-hover")} {...(w.target && actions.onWorkspaceMenu ? contextMenuProps((at, anchor) => actions.onWorkspaceMenu!(w.target!, anchor, at)) : {})}>
-        <button type="button" aria-label={t("workspace-tree.disclosure", { name: w.name })} aria-expanded={!folded} onClick={toggle} className="touch-hit relative flex min-h-7 shrink-0 items-center [@media(pointer:coarse)]:min-h-11">
-          <Icon name="chevron" size={topRepo ? 10 : 9} stroke={2.4} className="shrink-0 opacity-60 transition-transform" style={{ ...sidebarFoldMotion(!folded), transform: folded ? "rotate(-90deg)" : "none" }} />
-        </button>
+    <div ref={selectedRow} className={topRepo ? "mt-2.5" : "mt-px"} data-sidebar-group={topRepo ? "" : undefined} data-workspace-key={w.workspace ? w.key : undefined}>
+      <div data-sidebar-group-heading={topRepo ? "" : undefined} className={cx("group/sec relative z-10 flex w-full min-w-0 select-none items-center whitespace-nowrap rounded-control py-1 text-left hover:bg-hover", topRepo ? "gap-1.5 px-2 text-[11.5px] font-semibold text-ink-3" : "gap-1.5 pl-3 pr-2 text-[11.5px] text-ink-2", selected === w.key && "bg-hover")} {...(hasMenu ? contextMenuProps((at, anchor) => actions.onWorkspaceMenu!(w.target!, anchor, at)) : {})}>
+        {!topRepo && chevron}
         {topRepo ? <Icon name="folder" size={12} stroke={2} className="shrink-0 text-ink-3" /> : w.main && <Icon name="home" size={11} stroke={2} className="shrink-0 text-ink-3" />}
         <SpaceMarks pinned={workspacePinTime(w.workspace) !== undefined} muted={false} />
-        <button type="button" title={title} aria-pressed={selected === w.key} aria-expanded={!folded} onClick={() => { if (w.target) actions.onSelectWorkspace?.(w.target); toggle(); }} className="flex min-h-7 min-w-0 flex-1 items-center gap-1.5 text-left hover:text-ink [@media(pointer:coarse)]:min-h-11">{label}</button>
+        <button type="button" title={title} aria-pressed={selected === w.key} aria-expanded={!folded} onClick={() => { if (w.target) actions.onSelectWorkspace?.(w.target); toggle(); }} className={cx("flex min-w-0 items-center gap-1.5 text-left [@media(pointer:coarse)]:min-h-11", topRepo ? "hover:text-ink-2" : "min-h-7 flex-1 hover:text-ink")}>{label}</button>
+        {topRepo && chevron}
         {w.workspace?.available === false && <Icon name="warning" size={11} className="shrink-0 text-ink-3" aria-label={t("workspace-tree.unavailable")} />}
-        <span className="ml-auto shrink-0 text-[10.5px] font-normal text-ink-3 tabular-nums">
+        <span className={cx("shrink-0 text-[10.5px] text-ink-3 tabular-nums", topRepo ? hasMenu && MENU_HIDES : "ml-auto font-normal")}>
           {topRepo ? w.sessions.length : running > 0 ? t("sidebar.worktree_agents", { count: w.sessions.length }) : t("sidebar.idle")}
         </span>
         {onAdd && (
-          <span className="pointer-events-none opacity-0 transition-opacity group-hover/sec:pointer-events-auto group-hover/sec:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
+          <span className={cx("pointer-events-none opacity-0 transition-opacity group-hover/sec:pointer-events-auto group-hover/sec:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100", topRepo && "-ml-0.5", topRepo && hasMenu && MENU_STEP_ASIDE)}>
             <SectionAdd label={`${t("sidebar.new_agent")} · ${w.name}`} onClick={(e) => { e.stopPropagation(); onAdd(); }} />
           </span>
         )}
-        {w.target && actions.onWorkspaceMenu && <button type="button" data-row-menu aria-label={t("workspace-tree.actions", { name: w.name })} aria-haspopup="menu" onClick={(e) => actions.onWorkspaceMenu!(w.target!, e.currentTarget)} className="touch-hit relative flex size-5 shrink-0 items-center justify-center rounded-control text-ink-3 hover:bg-hover-2 focus-visible:text-ink [@media(hover:none)]:size-8"><Icon name="more" size={12} /></button>}
+        {hasMenu && (
+          <button
+            type="button"
+            data-row-menu
+            aria-label={t("workspace-tree.actions", { name: w.name })}
+            aria-haspopup="menu"
+            onClick={(e) => actions.onWorkspaceMenu!(w.target!, e.currentTarget)}
+            className={cx(
+              "touch-hit flex size-5 shrink-0 items-center justify-center rounded-control text-ink-3 hover:bg-hover-2 focus-visible:text-ink [@media(hover:none)]:size-8",
+              topRepo
+                ? "pointer-events-none absolute top-1/2 right-2 z-10 -translate-y-1/2 opacity-0 transition-opacity group-hover/sec:pointer-events-auto group-hover/sec:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100"
+                : "relative",
+            )}
+          >
+            <Icon name="more" size={12} />
+          </button>
+        )}
       </div>
       {!folded && (
         <div>
