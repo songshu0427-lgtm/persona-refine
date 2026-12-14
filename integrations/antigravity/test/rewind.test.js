@@ -172,11 +172,25 @@ test('a companion restart verifies a native cut whose timestamp precedes the aba
 })
 
 test('a companion restart preserves an empty native trajectory with no steps field', async (t) => {
-  const { node, rewind, db, restart } = await fixture(t)
+  const { node, rewind, db, restart, calls } = await fixture(t)
   await rewind({ occurrence: 2, prompts_after: 1 })
   db.prepare('UPDATE conversation_summaries SET last_modified_time = ?').run('2025-01-01T00:00:00Z')
   await restart()
   const page = await node.peer.call('session.items', { session_id: SESSION })
   assert.deepEqual(page.items, [])
   assert.ok(page.history.endsWith(':cut:0'))
+  assert.equal(calls().filter((c) => c.method === 'GetCascadeTrajectory').length, 2, 'restart verification uses bounded step probe instead of full GetCascadeTrajectory')
+})
+
+test('lagging conversation_summaries step_count verifies once via bounded step probe and never calls GetCascadeTrajectory', async (t) => {
+  const { node, db, calls } = await fixture(t)
+  // Simulate SQLite summary lagging behind an already-exported 4-step transcript (not a rewind).
+  db.prepare('UPDATE conversation_summaries SET step_count = 2, last_modified_time = ?').run('2025-01-01T00:00:00Z')
+  const first = await node.peer.call('session.items', { session_id: SESSION })
+  assert.equal(first.items.length, 4)
+  assert.ok(!first.history.includes(':cut:'))
+  const second = await node.peer.call('session.items', { session_id: SESSION })
+  assert.equal(second.items.length, 4)
+  assert.equal(calls().filter((c) => c.method === 'GetCascadeTrajectory').length, 0)
+  assert.equal(calls().filter((c) => c.method === 'GetCascadeTrajectorySteps').length, 1, 'negative cut check is cached until transcript or summary changes')
 })

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { chatLines } from "./turns";
 import type { Item } from "./types";
-import { containsInput, indexedNavTicks, userInputRevision, validUserInputIndex, windowUserInputs, type UserInputIndex } from "./user-input-index";
+import { baseHistoryOf, containsInput, indexedNavTicks, isLiveHistoryTransition, userInputRevision, validUserInputIndex, windowUserInputs, type UserInputIndex } from "./user-input-index";
 import { navRailMark } from "./nav-rail";
 
 const index: UserInputIndex = { total: 36, history: "fixture", inputs: Array.from({ length: 36 }, (_, i) => ({ id: `input-${i}#0`, seq: i * 2 + 1 })) };
@@ -74,5 +74,15 @@ describe("progressive user-input positions", () => {
     expect(validUserInputIndex({ ...index, inputs: [...index.inputs].reverse() })).toBe(false);
     expect(validUserInputIndex({ total: 1, inputs: [null], history: "bad" })).toBe(false);
     expect(validUserInputIndex({ total: 0, inputs: [], history: "empty" })).toBe(true);
+  });
+
+  it("treats :live, :settled, and :revision suffixes as live transitions while preserving :branch and :cut rewrites", () => {
+    const base = "agy:123:full:wake-v1";
+    expect(baseHistoryOf(`${base}:revision:abc123`)).toBe(base);
+    expect(baseHistoryOf(`${base}:revision:abc123:live:2:5`)).toBe(base);
+    expect(isLiveHistoryTransition(base, `${base}:revision:abc123`)).toBe(true);
+    expect(isLiveHistoryTransition(`${base}:revision:aaa`, `${base}:revision:bbb`)).toBe(true);
+    expect(isLiveHistoryTransition(base, `${base}:branch:newbranch`)).toBe(false);
+    expect(isLiveHistoryTransition(base, `${base}:cut:2`)).toBe(false);
   });
 });

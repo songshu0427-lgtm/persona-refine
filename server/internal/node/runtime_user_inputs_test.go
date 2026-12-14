@@ -102,3 +102,31 @@ func TestRuntimeUserInputsRetriesTransientHistoryChange(t *testing.T) {
 		t.Fatalf("got index %+v calls %d", index, calls)
 	}
 }
+
+func TestRuntimeUserInputsToleratesLiveAndRevisionSuffixes(t *testing.T) {
+	n := &Node{}
+	calls := 0
+	index, err := n.runtimeUserInputs(context.Background(), "synthetic", func(params any) (json.RawMessage, error) {
+		calls++
+		p := params.(map[string]any)
+		before, _ := p["before_seq"].(int)
+		if before == 0 {
+			return json.Marshal(map[string]any{
+				"items":    []proto.Item{{ID: "u2#0", Seq: 20, Role: "user", Kind: proto.KindText, Text: "Second"}},
+				"has_more": true,
+				"history":  "agy:123:full:live:4:12",
+			})
+		}
+		return json.Marshal(map[string]any{
+			"items":    []proto.Item{{ID: "u1#0", Seq: 5, Role: "user", Kind: proto.KindText, Text: "First"}},
+			"has_more": false,
+			"history":  "agy:123:full:revision:abc123:live:4:15",
+		})
+	})
+	if err != nil {
+		t.Fatalf("unexpected error across live/revision suffix bumps: %v", err)
+	}
+	if index.Total != 2 || calls != 2 {
+		t.Fatalf("got index %+v calls %d", index, calls)
+	}
+}

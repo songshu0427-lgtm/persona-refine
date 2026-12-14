@@ -59,6 +59,8 @@ export interface WorkProps {
   /** The step that draws the exchange's plan card (work-groups.ts planCardStep; "" for none): its other plan updates are
    *  rows. Unset: every plan update draws a card. */
   plan?: string;
+  /** The user clicked Stop and the turn is still unwinding. */
+  stopping?: boolean;
 }
 
 /** A Workflow call that draws its run's card (the hub lists the run); one that does not is the row it always was. */
@@ -158,7 +160,7 @@ export const WorkGroup = memo(function WorkGroup({ g, p, limit }: { g: WorkGroup
         className={cx("flex w-full min-w-0 items-center gap-1.5 py-[2px] text-left select-none [@media(pointer:coarse)]:-my-[7.5px] [@media(pointer:coarse)]:min-h-10", opens ? "cursor-pointer transition-opacity hover:opacity-80" : "cursor-default")}
       >
         <span className="inline-flex h-[1lh] shrink-0 items-center text-tool-ink">{g.live ? <Spinner size={14} /> : <Icon name="layers" size={14} />}</span>
-        <span className="min-w-0 translate-y-[1px] truncate text-[length:var(--chat-secondary)] text-tool-ink">{groupTitle(g)}</span>
+        <span className="min-w-0 translate-y-[1px] truncate text-[length:var(--chat-secondary)] text-tool-ink">{g.live && p.stopping ? t("chat-composer.stopping") : groupTitle(g)}</span>
         <span className="flex-1" />
         {loading && <Spinner size={11} />}
         {g.live && g.startedAt !== undefined && <Elapsed since={g.startedAt} />}

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { constants, existsSync, readFileSync, watch } from 'node:fs'
+import { constants, existsSync, readFileSync, statSync, watch } from 'node:fs'
 import { open, readdir } from 'node:fs/promises'
 import { request } from 'node:http'
 import { homedir } from 'node:os'
@@ -149,14 +149,17 @@ function buildStartPrompt({ cwd, context, text, home }) {
   return parts.join('\n\n')
 }
 
-function deriveStatus(convState, trajStatus, steps) {
+function isStepDone(steps) {
+  const last = steps.findLast(s => ['USER_INPUT', 'PLANNER_RESPONSE', 'GENERIC', 'ERROR_MESSAGE'].includes(s?.type))
+  return Boolean(last?.type === 'PLANNER_RESPONSE' && last.status === 'DONE' && trim(last.content) && !last.tool_calls?.length)
+}
+
+function deriveStatus(convState, trajStatus, stepsOrDone) {
   if (convState === 'RUN_STATE_RUNNING' || convState === 'RUN_STATE_CANCELLING' || trajStatus === 'CASCADE_RUN_STATUS_RUNNING') {
     return 'working'
   }
-  const last = steps.findLast(s => ['USER_INPUT', 'PLANNER_RESPONSE', 'GENERIC', 'ERROR_MESSAGE'].includes(s?.type))
-  return last?.type === 'PLANNER_RESPONSE' && last.status === 'DONE' && trim(last.content) && !last.tool_calls?.length
-    ? 'done'
-    : 'idle'
+  const done = typeof stepsOrDone === 'boolean' ? stepsOrDone : isStepDone(stepsOrDone)
+  return done ? 'done' : 'idle'
 }
 
 const parseIsoMs = v => {
@@ -216,6 +219,7 @@ export function createDesktopRuntime({
   const recentlyCreated = new Map()
   const archivedIds = new Set()
   const sentMsgIds = new Map()
+  const listSummaryCache = new Map()
   const subagentCaches = createSubagentCaches()
   let sentMsgVersion = 0
   let cachedHub
@@ -277,7 +281,38 @@ export function createDesktopRuntime({
       userImage: media => userImage(media, brainDir),
       userImageKey: 'desktop-v1',
     })
-    return { ...mapped, steps, history: [id, 'user-media-v1:wake-v1', branch, revision].join(':') }
+    const branchSuffix = branch ? `:branch:${branch}` : ''
+    const revisionSuffix = revision ? `:revision:${revision}` : ''
+    return { ...mapped, steps, history: `${id}:user-media-v1:wake-v1${branchSuffix}${revisionSuffix}` }
+  }
+
+  function listSummary(id) {
+    const rawId = raw(id)
+    const logs = join(dir, 'brain', rawId, '.system_generated', 'logs')
+    const fullPath = join(logs, 'transcript_full.jsonl')
+    const compactPath = join(logs, 'transcript.jsonl')
+    const target = existsSync(fullPath) ? fullPath : existsSync(compactPath) ? compactPath : null
+    if (!target) {
+      listSummaryCache.delete(rawId)
+      return { toSeq: 0, lastText: '', turnError: undefined, stepDone: false }
+    }
+    let fileMeta = ''
+    let settled = false
+    let size = 0
+    try {
+      const info = statSync(target, { bigint: true })
+      size = Number(info.size)
+      fileMeta = [target, info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':')
+      settled = Math.max(Number(info.mtimeMs), Number(info.ctimeMs)) <= Date.now() - 1000
+    } catch {}
+    const cached = listSummaryCache.get(rawId)
+    if (cached && fileMeta && cached.fileMeta === fileMeta && (settled || size > 65536)) {
+      return cached
+    }
+    const t = transcript(id, false)
+    const entry = { fileMeta, toSeq: t.toSeq, lastText: t.lastText, turnError: t.turnError, stepDone: isStepDone(t.steps) }
+    setBounded(listSummaryCache, rawId, entry, 512)
+    return entry
   }
 
   async function getHub(force = false) {
@@ -635,10 +670,10 @@ export function createDesktopRuntime({
         const traj = trajs[key]
         const meta = sessionMeta.get(key) || {}
         const session_id = prefix + key
-        const t = transcript(session_id, false)
+        const t = listSummary(session_id)
         const updated_at = conv?.state?.updateTime || traj?.lastModifiedTime || traj?.createdTime || conv?.metadata?.createTime || (meta.createdAt ? new Date(meta.createdAt).toISOString() : undefined)
         const viewTime = latestIsoTime(conv?.annotations?.lastUserViewTime, traj?.annotations?.lastUserViewTime)
-        let status = deriveStatus(conv?.state?.runState, traj?.status, t.steps)
+        let status = deriveStatus(conv?.state?.runState, traj?.status, t.stepDone)
         if (status === 'done' && isViewedOnDesktop(viewTime, updated_at)) {
           status = 'idle'
         }

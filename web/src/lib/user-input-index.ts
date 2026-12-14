@@ -6,8 +6,8 @@ import type { Item } from "./types";
 export interface UserInputPosition { id: string; seq: number }
 export interface UserInputIndex { total: number; inputs: UserInputPosition[]; history: string }
 
-const LIVE_HISTORY_SUFFIX = /:(?:live|settled)(?::.*)?$/;
-/** Underlying exported history id without synthetic live/settled turn suffixes. */
+const LIVE_HISTORY_SUFFIX = /:(?:live|settled|revision)(?::.*)?$/;
+/** Underlying exported history id without synthetic live/settled/in-place-revision suffixes. */
 export function baseHistoryOf(h: string | undefined): string {
   return h ? h.replace(LIVE_HISTORY_SUFFIX, "") : "";
 }

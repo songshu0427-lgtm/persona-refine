@@ -557,7 +557,7 @@ export function readTranscript(brainDir, full = false) {
       transcriptCache.set(target, entry)
       return entry.transcript.compact === compact ? entry.transcript : { ...entry.transcript, compact }
     }
-    if (cached && settled && cached.fileMeta === fileMeta) return returnCached(cached)
+    if (cached && (settled || size > 65536) && cached.fileMeta === fileMeta) return returnCached(cached)
     if (cached && cached.dev === info.dev && cached.ino === info.ino && cached.byteLength === size) {
       let fd
       try {

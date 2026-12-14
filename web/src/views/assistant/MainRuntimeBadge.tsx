@@ -26,7 +26,7 @@ function useMainExecution(main: string | undefined, machine: string | undefined)
           setData(report.session_id === main && report.state ? { manager, report } : undefined);
         }
       } catch {
-        if (!controller.signal.aborted) setData(undefined);
+        // Keep the last known status across transient poll blips instead of flashing the header bar away.
       } finally {
         pending = false;
         if (!controller.signal.aborted) timer = setTimeout(load, 15_000);

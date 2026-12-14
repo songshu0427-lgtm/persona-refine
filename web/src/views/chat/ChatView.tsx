@@ -145,6 +145,7 @@ import { CardConversation } from "../../ui/AssistantCard";
 import { SessionMark, sessionMarkName } from "../../ui/AgentMark";
 import { sessionAgentName } from "../../lib/agent-kind";
 import { AssistantActionBar, DayLine, FeedLineView, QuickResultCard, RouteChip, TaskQuestions } from "../assistant/Tasks";
+import { useStableOnline } from "../../lib/online-grace";
 import { t } from "../../i18n";
 import { lazyDialog, lazyOverlay } from "../LazyOverlay";
 
@@ -246,7 +247,7 @@ interface Pending {
 /** How many times a message held back for an ultracode change goes again before it is taken as not sent. */
 const ULTRACODE_SEND_TRIES = 4;
 /** How long after the hub took a stop the button stays blocked if the agent keeps working: it may have ignored it. */
-const STOP_SETTLE_MS = 15_000;
+const STOP_SETTLE_MS = 45_000;
 
 /** "Start a new session" (#2137, #5314): the node copies the conversation up to this reply's turn into a new one, which opens here. */
 async function forkAt(mid: string, sid: string, itemId: string, assistant: boolean, manager?: string) {
@@ -358,7 +359,9 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
   const machineName = useStore((s) => machineWithHub(mid, s.machines));
   // An Agent's computer away, on a hub that holds what is sent meanwhile (#10661): the box stays open and says the
   // messages go once it is back, in words from the held bubbles' chunk, off the first screen (UndeliveredBubbles).
-  const computerAway = useStore((s) => !assistant && hubHas(s.features, AGENT_MESSAGE_HOLD_FEATURE) && s.machines.find((m) => m.id === mid)?.online === false);
+  const machineOnlineRaw = useStore((s) => s.machines.find((m) => m.id === mid)?.online !== false);
+  const machineOnline = useStableOnline(machineOnlineRaw);
+  const computerAway = useStore((s) => !assistant && hubHas(s.features, AGENT_MESSAGE_HOLD_FEATURE)) && !machineOnline;
   const [awayLine, setAwayLine] = useState("");
   useEffect(() => {
     if (computerAway) void import("./UndeliveredBubbles").then((m) => setAwayLine(m.heldPlaceholder(machineName)), () => {});
@@ -2125,7 +2128,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
   // A Persona chat on either route — the Persona tab's prop, or on the generic /s route the session's own assistant
   // flag — so the dock never repeats its foreground turn (#6230). Background work keeps the bar either way.
   const dockBarShown = !(assistant || session?.assistant) || backgroundOnly;
-  const running = session && dockBarShown ? <RunningStatusBar mid={mid} sid={sid} working={state === "working" || awaiting} done={done} startedAt={runStart} clock={barClock.current} plain={assistant} step={step} background={!backgroundState || backgroundState.kind === "workflow" ? background : null} wait={wait} subtasks={subtasks} command={command} /> : null;
+  const running = session && dockBarShown ? <RunningStatusBar mid={mid} sid={sid} working={state === "working" || awaiting} stopping={stopping} done={done} startedAt={runStart} clock={barClock.current} plain={assistant} step={step} background={!backgroundState || backgroundState.kind === "workflow" ? background : null} wait={wait} subtasks={subtasks} command={command} /> : null;
   // at the top of the composer's card, as cindy's pending queue (#5327); a phone on its side keeps it to one line beside
   // the run's status. The same element while nothing in it changes: the composer is memoized.
   const hasQueue = queued.length > 0;
@@ -2334,6 +2337,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
                         assistant={assistant}
                         offscreen={offscreen(d.line)}
                         busy={d.line.id === busySegment || undefined}
+                        stopping={(d.line.kind === "segment" && d.line.live && stopping) || undefined}
                       />
                     ),
                   ])
@@ -2357,6 +2361,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
                   assistant={assistant}
                   offscreen={offscreen(row.line)}
                   busy={row.line.id === busySegment || undefined}
+                  stopping={(row.line.kind === "segment" && row.line.live && stopping) || undefined}
                 />
               )])}
               </CardConversation.Provider>
@@ -3103,7 +3108,8 @@ export const Header = memo(function Header({
  *  Agent always runs on one of your computers, never in this page), "Agent runs on {computer}" on hover. While that
  *  computer is offline the mark dims and the hover says it goes on once the computer is back. */
 export function AgentDeviceMark({ session, machineName }: { session: Session; machineName: string }) {
-  const offline = useStore((s) => s.machines.find((m) => m.id === session.machine_id)?.online === false);
+  const onlineRaw = useStore((s) => s.machines.find((m) => m.id === session.machine_id)?.online !== false);
+  const offline = !useStableOnline(onlineRaw);
   const where = t(offline ? "chat-chatview.agent_device_offline" : "chat-chatview.agent_device", { device: machineName });
   // the hover is cindy's sentence; the spoken name says which Agent too, as the mark alone did
   return (

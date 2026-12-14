@@ -16,6 +16,7 @@ import { terminalTarget } from "../lib/session-view";
 import { useStore } from "../lib/store";
 import { treeStateLabel, type LooseGroup, type TodoTree, type TreeProject, type TreeAgent, type TreeState, type TreeTodo } from "../lib/todo-tree";
 import { findTodoForSpace, openTodoFromTag } from "../lib/todos";
+import { useStableOnline } from "../lib/online-grace";
 import type { AgentState, Machine, Session } from "../lib/types";
 import { Collapse, cx, sidebarFoldMotion } from "../ui/atoms";
 import { StatusMark, StateTally } from "../ui/StatusMark";
@@ -351,7 +352,7 @@ export const SidebarSessionItem = memo(function SidebarSessionItem({ s, sides, h
 
 /** One computer in the repository tree (#2108 / #2126): header folds the whole computer; flat when only one computer has agents. */
 export function RepoMachineSection({ m, flat, machines, sideChildren, reg, hover, activeKey, go, onRowMenu, ...actions }: { m: RepoMachine; flat: boolean; machines: Machine[]; sideChildren?: ReadonlyMap<string, Session[]>; reg: RegFn; hover: (k: string | null) => void; activeKey: string; go: GoFn; onRowMenu: RowMenuFn } & WorkspaceTreeActions) {
-  const online = m.machine.online;
+  const online = useStableOnline(m.machine.online);
   const selected = useWorkspaceSelection();
   const onSelectWorkspace = (target: WorkspaceTarget) => { selectWorkspace(target); actions.onSelectWorkspace?.(target); };
   const holdsSide = (rows: readonly Session[]) => Boolean(sideChildren && rows.some((s) => {

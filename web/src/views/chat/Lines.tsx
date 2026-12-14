@@ -48,6 +48,8 @@ export interface LineProps {
   offscreen?: (section: HTMLElement) => () => void;
   /** The chat's last exchange while the chat is still at work (SegmentView `busy`). */
   busy?: boolean;
+  /** The user clicked Stop while this live turn is still unwinding. */
+  stopping?: boolean;
 }
 
 export const ChatLineView = memo(function ChatLineView(props: LineProps) {
@@ -59,7 +61,7 @@ export const ChatLineView = memo(function ChatLineView(props: LineProps) {
   );
 });
 
-function LineBody({ line, mid, sid, streaming, expandFold, assistant, launcher, fix, limit, exhausted, trace, offscreen, busy }: LineProps) {
+function LineBody({ line, mid, sid, streaming, expandFold, assistant, launcher, fix, limit, exhausted, trace, offscreen, busy, stopping }: LineProps) {
   switch (line.kind) {
     case "supervision":
       return <SupervisionLine line={line} mid={mid} sid={sid} streaming={streaming} expandFold={expandFold} assistant={assistant} />;
@@ -76,6 +78,7 @@ function LineBody({ line, mid, sid, streaming, expandFold, assistant, launcher, 
           expandFold={expandFold}
           offscreen={offscreen}
           busy={busy}
+          stopping={line.live ? stopping : undefined}
         />
       );
     case "notice":

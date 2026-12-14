@@ -4,21 +4,30 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"sort"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
+// Live streaming / in-place revision suffixes change the newest step without rewriting earlier pages.
+var liveHistorySuffixRe = regexp.MustCompile(`:(?:live|settled|revision)(?::.*)?$`)
+
+func baseUserInputHistory(h string) string {
+	return liveHistorySuffixRe.ReplaceAllString(h, "")
+}
+
 // Runtime sessions use their existing item paging, without requiring #2071 or a new runtime SDK method.
 // The server reduces a complete, coherent read to positions; never return a partial list as the total.
-// Live runtimes (e.g. agy) may bump their live history token while streaming between pages; retry briefly
-// before failing so transient mid-turn updates do not surface spurious 502s.
+// Live runtimes (e.g. agy) may bump their live history token while streaming between pages; tolerate
+// live/revision suffix updates on the same base history and retry briefly on real rewrites.
 func (n *Node) runtimeUserInputs(ctx context.Context, sid string, read func(any) (json.RawMessage, error)) (proto.UserInputIndex, error) {
 	var errHistoryChanged = errors.New("user input history changed")
 	attempt := func() (proto.UserInputIndex, error) {
 		var all []proto.Item
 		history := ""
+		baseHistory := ""
 		before := 0
 		for {
 			if err := ctx.Err(); err != nil {
@@ -41,11 +50,17 @@ func (n *Node) runtimeUserInputs(ctx context.Context, sid string, read func(any)
 			if err := json.Unmarshal(raw, &page); err != nil {
 				return proto.UserInputIndex{}, err
 			}
-			if history != "" && page.History != "" && history != page.History {
+			pageBase := baseUserInputHistory(page.History)
+			if baseHistory != "" && pageBase != "" && baseHistory != pageBase {
 				return proto.UserInputIndex{}, errHistoryChanged
 			}
 			if page.History != "" {
-				history = page.History
+				if history == "" {
+					history = page.History
+				}
+				if baseHistory == "" {
+					baseHistory = pageBase
+				}
 			}
 			all = append(all, page.Items...)
 			if !page.HasMore {

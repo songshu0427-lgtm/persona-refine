@@ -148,6 +148,7 @@ export function createAgyRuntime(options = {}) {
   const rewinding = new Set()
   const nativeCuts = new Map()
   const cutChecks = new Map()
+  const cutChecked = new Map()
   const nativeTails = new Map()
   const promptFailures = new Map()
   const assistants = new Set() // personaId
@@ -644,11 +645,21 @@ export function createAgyRuntime(options = {}) {
 
   function exportedTranscriptOf(rawId, native = readConversationStates().get(rawId)) {
     const transcript = readTranscript(brainDirOf(rawId), true)
-    const latestStep = transcript.steps.reduce((latest, step) => Math.max(latest, Date.parse(step.created_at || '') || 0), 0)
-    const summaryCurrent = (Date.parse(native?.last_modified_time || '') || 0) > latestStep
+    const pid = toPersonaId(rawId)
+    const busy = activeTurns.has(pid) || startingTurns.has(pid) || nativeWorking(native)
     const verified = nativeCuts.get(rawId)
-    const limit = cutMatches(verified, transcript) ? verified.limit : summaryCurrent ? native?.step_count : undefined
-    const steps = Number.isInteger(limit) && limit >= 0
+    let limit
+    if (cutMatches(verified, transcript)) {
+      limit = verified.limit
+    } else if (!busy && Number.isInteger(native?.step_count) && native.step_count >= 0) {
+      const latestStep = transcript.steps.reduce((latest, step) => Math.max(latest, Date.parse(step.created_at || '') || 0), 0)
+      if ((Date.parse(native?.last_modified_time || '') || 0) > latestStep) {
+        limit = native.step_count
+      }
+    }
+    const needsCut = Number.isInteger(limit) && limit >= 0 &&
+      transcript.steps.some((step, index) => (step.step_index ?? index) >= limit)
+    const steps = needsCut
       ? transcript.steps.filter((step, index) => (step.step_index ?? index) < limit)
       : transcript.steps
     const compact = transcript.compact ? ':compact' : ''
@@ -835,24 +846,37 @@ export function createAgyRuntime(options = {}) {
     return [transcript.history, input?.step_index, input?.created_at].join('|')
   }
 
-  // Native rewind restores older summary timestamps. Verify a shorter summary against the native trajectory so
-  // restarts keep the cut, while a stale idle summary cannot hide a newer external input.
+  // Native rewind restores older summary timestamps. Verify a shorter summary against the native trajectory via a
+  // single bounded step probe (never downloading the whole multi-MB trajectory), skip active turns, and negative-cache
+  // normal lag where the export is simply ahead of conversation_summaries.db.
   async function reconcileNativeCut(rawId, native = readConversationStates().get(rawId)) {
+    const pid = toPersonaId(rawId)
+    if (activeTurns.has(pid) || startingTurns.has(pid) || nativeWorking(native)) return
     const transcript = readTranscript(brainDirOf(rawId), true)
     const count = native?.step_count
     if (!Number.isInteger(count) || count < 0 || !transcript.steps.some((step) => step.step_index >= count) ||
         cutMatches(nativeCuts.get(rawId), transcript)) return
+    const key = `${count}:${transcript.branch}:${transcript.steps.length}:${transcript.steps.at(-1)?.step_index ?? -1}:${native?.last_modified_time || ''}`
+    const checked = cutChecked.get(rawId)
+    if (checked?.key === key && (!checked.retryAt || Date.now() < checked.retryAt)) return
     if (cutChecks.has(rawId)) return cutChecks.get(rawId)
     const check = withAcp(async () => {
       try {
         await acp.ensureSessionLoaded(rawId, sessionCwds.get(rawId) || home, [], extraDirsFor(rawId))
-        const snapshot = await acp.nativeRequest('GetCascadeTrajectory', { cascadeId: rawId, disableRehydration: true })
-        if (snapshot.trajectory?.cascadeId === rawId && (snapshot.trajectory.steps || []).length === count) {
+        const stepOffset = count > 0 ? count - 1 : 0
+        const result = await acp.nativeRequest('GetCascadeTrajectorySteps', { cascadeId: rawId, stepOffset, disableRehydration: true })
+        const steps = result.steps || []
+        const exact = count === 0 ? steps.length === 0 : steps.length === 1
+        if (exact) {
+          cutChecked.delete(rawId)
           rememberCut(rawId, transcript, count)
           syncTranscriptAppend(rawId)
           rt.sessionsChanged()
+        } else {
+          cutChecked.set(rawId, { key })
         }
       } catch (error) {
+        cutChecked.set(rawId, { key, retryAt: Date.now() + 30_000 })
         log(`agy rewind history: ${error.message}`)
       } finally {
         cutChecks.delete(rawId)
@@ -1487,11 +1511,11 @@ export function createAgyRuntime(options = {}) {
         try {
           clearTimeout(turn.thoughtTimer)
           turn.thoughtTimer = undefined
-          if (!stopped) await readNativeError(rawId)
           // The turn is over: a card still waiting has nothing to answer for any more.
           const wasCancelled = cancelling.has(rawId)
           cancelling.delete(rawId)
           withdrawPermissionAsks(rawId, 'the turn ended')
+          if (!stopped && !wasCancelled) await readNativeError(rawId)
           const expectReply = Boolean(turn.streamingText.trim())
           let awaitExport = false
           if (!stopped && !turn.failed && !wasCancelled && !archived.has(rawId) && turn.exportedBaseMax !== undefined) {
@@ -1790,6 +1814,7 @@ export function createAgyRuntime(options = {}) {
       if (after.trajectory?.cascadeId !== rawId || (after.trajectory.steps || []).length !== target.index) {
         throw new RpcError('The native conversation changed during rewind. Reload its history', 'rewind_failed')
       }
+      cutChecked.delete(rawId)
       rememberCut(rawId, readTranscript(brainDirOf(rawId), true), target.index)
       // Native exports retain the old branch until replacement steps arrive. Its durable summary supplies the cut.
       const deadline = Date.now() + 5000
