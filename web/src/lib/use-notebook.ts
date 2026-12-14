@@ -17,6 +17,17 @@ import {
   type NotebookTimer,
   type ParsedTaskMarkdown,
 } from "./assistant-notebook";
+import {
+  clearSyncedDismissed,
+  flushNotebookSync,
+  getActiveDismissedMap,
+  getConvAgentsMap,
+  NOTEBOOK_STATE_FILENAME,
+  pullNotebookState,
+  recordSyncedConvAgents,
+  setSyncedDismissed,
+  subscribeNotebookSyncedState,
+} from "./notebook-sync";
 import { dropTodo, putTodo, refreshTodos, useStore } from "./store";
 import { updateTodo } from "./todos";
 import type { Item, Session } from "./types";
@@ -51,97 +62,33 @@ interface NotebookSnapshot {
   revision: number;
 }
 
-const DISMISSED_PREFIX = "persona.notebook.dismissed.v1:";
-const LEGACY_DISMISSED_KEY = "persona.notebook.dismissed.v1";
-const CONV_AGENTS_PREFIX = "persona.notebook.conv-agents.v1:";
-const CONV_AGENTS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-
-function dismissedStorageKey(scope: string): string {
-  return scope ? `${DISMISSED_PREFIX}${scope}` : LEGACY_DISMISSED_KEY;
-}
-
-function loadTimestampMap(key: string, ttlMs: number): Map<string, number> {
-  try {
-    if (typeof localStorage === "undefined") return new Map();
-    const raw = localStorage.getItem(key);
-    if (!raw) return new Map();
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object") return new Map();
-    const out = new Map<string, number>();
-    const cutoff = Date.now() - ttlMs;
-    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof v === "number" && v > cutoff) out.set(k, v);
-    }
-    return out;
-  } catch {
-    return new Map();
-  }
-}
-
-function saveTimestampMap(key: string, map: ReadonlyMap<string, number>): void {
-  try {
-    if (typeof localStorage === "undefined") return;
-    if (map.size === 0) localStorage.removeItem(key);
-    else localStorage.setItem(key, JSON.stringify(Object.fromEntries(map)));
-  } catch {
-    // ignore
-  }
-}
-
-function loadDismissed(scope: string): Map<string, number> {
-  const m = loadTimestampMap(dismissedStorageKey(scope), 14 * 24 * 60 * 60 * 1000);
-  if (m.size === 0 && !scope) return loadTimestampMap(LEGACY_DISMISSED_KEY, 14 * 24 * 60 * 60 * 1000);
-  return m;
-}
-
-function saveDismissed(scope: string, map: ReadonlyMap<string, number>): void {
-  saveTimestampMap(dismissedStorageKey(scope), map);
-}
-
 const listeners = new Set<() => void>();
 const fileCache = new Map<string, CachedMd>();
-const dismissedByScope = new Map<string, Map<string, number>>();
-const convAgentsByScope = new Map<string, Map<string, number>>();
 const historyScannedScope = new Set<string>();
+let syncedStateBound = false;
+
+function ensureSyncedStateBound(): void {
+  if (syncedStateBound) return;
+  syncedStateBound = true;
+  subscribeNotebookSyncedState(() => {
+    setSnapshot({});
+  });
+}
 
 function getDismissedAgents(scope = ""): Map<string, number> {
-  let m = dismissedByScope.get(scope);
-  if (!m) {
-    m = loadDismissed(scope);
-    dismissedByScope.set(scope, m);
-  }
-  return m;
+  ensureSyncedStateBound();
+  return getActiveDismissedMap(scope);
 }
 
 function getConvAgents(scope: string): Map<string, number> {
-  if (!scope) return new Map();
-  let m = convAgentsByScope.get(scope);
-  if (!m) {
-    m = loadTimestampMap(`${CONV_AGENTS_PREFIX}${scope}`, CONV_AGENTS_TTL_MS);
-    convAgentsByScope.set(scope, m);
-  }
-  return m;
+  ensureSyncedStateBound();
+  return getConvAgentsMap(scope);
 }
 
-/** Remembers agent session IDs dispatched or referenced in Persona conversation `scope` across reloads. */
+/** Remembers agent session IDs dispatched or referenced in Persona conversation `scope` across reloads and devices. */
 export function noteConversationAgents(scope: string, agentIds: readonly string[]): boolean {
-  if (!scope || !agentIds.length) return false;
-  const cur = getConvAgents(scope);
-  let changed = false;
-  const now = Date.now();
-  const next = new Map(cur);
-  for (const id of agentIds) {
-    if (!id) continue;
-    const prev = next.get(id) ?? 0;
-    if (!prev || now - prev > 60_000) {
-      next.set(id, now);
-      if (!prev) changed = true;
-    }
-  }
-  convAgentsByScope.set(scope, next);
-  saveTimestampMap(`${CONV_AGENTS_PREFIX}${scope}`, next);
-  if (changed) setSnapshot({});
-  return changed;
+  ensureSyncedStateBound();
+  return recordSyncedConvAgents(scope, agentIds);
 }
 
 let snapshot: NotebookSnapshot = {
@@ -259,13 +206,23 @@ export async function refreshNotebook(mid: string, assistantCwd: string, force =
         api<{ tasks?: RemoteTaskRow[] }>("/assistant/tasks").catch(() => null),
       ]);
 
+      ensureSyncedStateBound();
+      const stateEntry = fsRes
+        ? (fsRes.entries ?? []).find((e) => !e.dir && e.name === NOTEBOOK_STATE_FILENAME) ?? null
+        : undefined;
+      const syncPromise = pullNotebookState(mid, tasksDir, {
+        entry: stateEntry === undefined ? undefined : stateEntry ? { mtime: stateEntry.mtime, size: stateEntry.size } : null,
+        force,
+      }).catch(() => {});
+
       let nextMd = snapshot.mdTasks;
       if (fsRes) {
         const mdFiles = (fsRes.entries ?? []).filter((e) => !e.dir && e.name.toLowerCase().endsWith(".md") && !e.name.startsWith("."));
         const livePaths = new Set<string>();
         const parsedList: ParsedTaskMarkdown[] = [];
-        await Promise.all(
-          mdFiles.slice(0, 40).map(async (entry) => {
+        await Promise.all([
+          syncPromise,
+          ...mdFiles.slice(0, 40).map(async (entry) => {
             const fullPath = joinPath(tasksDir, entry.name);
             livePaths.add(fullPath);
             const mtime = entry.mtime ?? "";
@@ -285,12 +242,14 @@ export async function refreshNotebook(mid: string, assistantCwd: string, force =
               if (cached) parsedList.push(cached.parsed);
             }
           }),
-        );
+        ]);
         for (const k of [...fileCache.keys()]) {
           if (!livePaths.has(k)) fileCache.delete(k);
         }
         parsedList.sort((a, b) => b.mtimeMs - a.mtimeMs || a.title.localeCompare(b.title));
         nextMd = parsedList;
+      } else {
+        await syncPromise;
       }
 
       const nextArchived: ArchivedTaskFile[] = archiveRes
@@ -445,31 +404,21 @@ export async function removeNotebookTodo(todoId: string): Promise<void> {
 /** Hides an unbound Agent row from the Notebook without touching or stopping the live Agent session. */
 export function dismissNotebookAgent(machineId: string, sessionId: string, scope = ""): void {
   if (!machineId || !sessionId) return;
-  const next = new Map(getDismissedAgents(scope));
-  next.set(`${machineId}/${sessionId}`, Date.now());
-  dismissedByScope.set(scope, next);
-  saveDismissed(scope, next);
-  setSnapshot({});
+  ensureSyncedStateBound();
+  setSyncedDismissed(scope, `${machineId}/${sessionId}`, true);
 }
 
 /** Restores a single previously hidden unbound Agent row back into the Notebook. */
 export function undismissNotebookAgent(machineId: string, sessionId: string, scope = ""): void {
-  const key = `${machineId}/${sessionId}`;
-  const cur = getDismissedAgents(scope);
-  if (!cur.has(key)) return;
-  const next = new Map(cur);
-  next.delete(key);
-  dismissedByScope.set(scope, next);
-  saveDismissed(scope, next);
-  setSnapshot({});
+  if (!machineId || !sessionId) return;
+  ensureSyncedStateBound();
+  setSyncedDismissed(scope, `${machineId}/${sessionId}`, false);
 }
 
 /** Restores all previously hidden unbound Agent rows back into the Notebook. */
 export function restoreDismissedNotebookAgents(scope = ""): void {
-  const empty = new Map<string, number>();
-  dismissedByScope.set(scope, empty);
-  saveDismissed(scope, empty);
-  setSnapshot({});
+  ensureSyncedStateBound();
+  clearSyncedDismissed(scope);
 }
 
 /** Deletes or removes any NotebookTask and returns an optional undo handler. */
@@ -536,10 +485,16 @@ export function useNotebookData(opts: { mid?: string; assistantCwd?: string; mai
     if (!active || !mid || !cwd) return;
     void refreshNotebook(mid, cwd, false);
     const onFocus = () => void refreshNotebook(mid, cwd, false);
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") void flushNotebookSync();
+      else void refreshNotebook(mid, cwd, false);
+    };
     window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
     const id = window.setInterval(() => void refreshNotebook(mid, cwd, false), 30_000);
     return () => {
       window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
       window.clearInterval(id);
     };
   }, [active, mid, cwd]);
@@ -588,7 +543,7 @@ export function useNotebookData(opts: { mid?: string; assistantCwd?: string; mai
     };
   }, [active, mid, scope, allSessions.length]);
 
-  const dismissed = getDismissedAgents(scope);
+  const dismissed = useMemo(() => getDismissedAgents(scope), [scope, snap.revision]);
   const convAgentIds = useMemo(() => new Set<string>(getConvAgents(scope).keys()), [scope, snap.revision]);
 
   const tasks = useMemo(
