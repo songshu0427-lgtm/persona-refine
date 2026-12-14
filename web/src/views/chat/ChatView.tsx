@@ -616,7 +616,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
   const editLastMessage = useCallback(() => {
     const cur = getSession(mid, sid);
     const blockedNow = rewindLive.get();
-    const canInterruptNow = rewindDeclared && !rewindBlock(cur, false, true) && stateOf(cur) === "working";
+    const canInterruptNow = Boolean(cur && rewindDeclared && !rewindBlock(cur, false, true) && stateOf(cur) === "working");
     if (editLastBusy.current || !canRewind || (blockedNow && !canInterruptNow) || noRow || tr.loading || tr.error) return;
     const all = promptsOf(items.current);
     const last = lastEditablePrompt(items.current);
@@ -669,7 +669,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
     }
     let block = rewindLive.get();
     const curNow = getSession(mid, sid);
-    const needsInterrupt = Boolean(block && rewindDeclared && !rewindBlock(curNow, false, true) && stateOf(curNow) === "working");
+    const needsInterrupt = Boolean(block && curNow && rewindDeclared && !rewindBlock(curNow, false, true) && stateOf(curNow) === "working");
     if (block && !needsInterrupt) {
       toast(t("rewind.edit_wait", { reason: block }), "error");
       return false;
@@ -680,7 +680,9 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
       if (needsInterrupt) {
         await apiOp(`${sessionPath(mid, sid)}/interrupt`, { method: "POST", timeout: pastHub(90_000) });
         const deadline = Date.now() + 20_000;
-        while (Date.now() < deadline && stateOf(getSession(mid, sid)) === "working") {
+        while (Date.now() < deadline) {
+          const latestSession = getSession(mid, sid);
+          if (!latestSession || stateOf(latestSession) !== "working") break;
           await new Promise((r) => setTimeout(r, 100));
         }
         block = rewindBlock(getSession(mid, sid), false);
@@ -723,7 +725,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
   const editProp = useMemo(() => (editing ? { commit: commitEdit, cancel: () => setEditTarget(null) } : undefined), [editing, commitEdit]);
   const editableLast = useMemo(() => lastEditablePrompt(tr.items), [tr.items]);
   const onEditLastMessage = canRewind && !rewindOff && !noRow && !tr.loading && !tr.error && !editingLast && editableLast ? editLastMessage : undefined;
-  const canEditLastBubble = canRewind && (!rewindOff || (rewindDeclared && !rewindBaseOff && (working || state === "working"))) && !noRow && !tr.loading && !tr.error && !editingLast && Boolean(editableLast);
+  const canEditLastBubble = canRewind && (!rewindOff || (rewindDeclared && !rewindBaseOff && working)) && !noRow && !tr.loading && !tr.error && !editingLast && Boolean(editableLast);
   // the chat a forward comes from, read when Forward is picked (lib/forward.ts): a push does not draw every message again
   const forwardChat = useRef<{ session?: Session; title: string }>({ title });
   forwardChat.current = { session: session ?? archivedHere ?? undefined, title };
