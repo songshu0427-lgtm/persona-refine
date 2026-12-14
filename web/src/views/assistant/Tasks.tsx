@@ -1107,7 +1107,7 @@ function OwnAskRow({ ix, onOpen }: { ix: Interaction; onOpen: () => void }) {
   );
 }
 
-export const AssistantActionBar = memo(function AssistantActionBar({ conversation, ownAsks = NO_ASKS }: { conversation: string; ownAsks?: Interaction[] }) {
+export const AssistantActionBar = memo(function AssistantActionBar({ conversation, ownAsks = NO_ASKS, hideEmpty = false, hideRunning = false }: { conversation: string; ownAsks?: Interaction[]; hideEmpty?: boolean; hideRunning?: boolean }) {
   const [tray, setTrayNow] = useState<AssistantTray | null>(null);
   // the open tray filling the chat column (#4656), for going through many cards; closing or switching trays undoes it
   const [expanded, setExpanded] = useState(false);
@@ -1217,7 +1217,16 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
   }, [conversation]);
   const labels: Record<AssistantTray, string> = { needs: t("assistant-tasks.tray_needs_you"), running: t("assistant-tasks.tray_running"), parked: t("todos.section_parked"), review: t("assistant-tasks.tray_review") };
   // Parked is a peer, not folded inside In progress; keep an emptied tray reachable until it closes.
-  const entryKeys: AssistantTray[] = ["needs", "running", ...(entries.parked.length > 0 || tray === "parked" ? ["parked" as const] : []), ...(entries.review.length > 0 || tray === "review" ? ["review" as const] : [])];
+  // When hideEmpty is set (main conversation with the Notebook card), omit zero-signal empty pills so
+  // an idle "要你处理" capsule does not sit permanently above the composer.
+  const showNeeds = !hideEmpty || counts.needs > 0 || tray === "needs";
+  const showRunning = !hideRunning && (!hideEmpty || counts.running > 0 || entries.shelved.length > 0 || entries.justFinished.length > 0 || tray === "running");
+  const entryKeys: AssistantTray[] = [
+    ...(showNeeds ? ["needs" as const] : []),
+    ...(showRunning ? ["running" as const] : []),
+    ...(entries.parked.length > 0 || tray === "parked" ? ["parked" as const] : []),
+    ...(entries.review.length > 0 || tray === "review" ? ["review" as const] : []),
+  ];
   const entryButtons = useRef<Partial<Record<AssistantTray, HTMLButtonElement | null>>>({});
   // Esc closes the open tray from its entry, its header and its rows, and hands the focus back to the entry; it stops
   // there, never on to the window, where the chat's Esc would stop a working turn. Not while a menu or dialog is open
@@ -1289,7 +1298,7 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
       {/* The entries are the dock's old "All" / task capsules (DOCK_CAPSULE), content-wide at the leading edge; the
           open tray is the selected capsule. The scroller pads by the focus ring's width and takes it back, as the
           dock's did, so a large font scrolls sideways instead of clipping the ring. */}
-      <div className="scrollbar-none -my-1 flex min-w-0 shrink-0 items-center gap-2 overflow-x-auto py-1">
+      <div className="scrollbar-none -my-1 flex min-w-0 shrink-0 items-center gap-2 overflow-x-auto py-1 empty:hidden">
         {ownAsks.length > 0 && (
           <button type="button" data-next-own-ask onClick={openNextOwn} className={cx(DOCK_CAPSULE, "gap-2 bg-field font-medium text-ink hover:bg-hover")}>
             <span className="whitespace-nowrap">{t("assistant-tasks.next_unanswered")}</span>

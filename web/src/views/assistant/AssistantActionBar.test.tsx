@@ -857,6 +857,23 @@ describe("Assistant Needs you / In progress trays", () => {
     expect(entry("running").querySelector("[aria-hidden]")?.classList).toContain("bg-accent");
   });
 
+  it("hides empty Needs you and Running pills when hideEmpty is set", () => {
+    const cleanHost = document.createElement("div");
+    document.body.append(cleanHost);
+    const cleanRoot = createRoot(cleanHost);
+    act(() => cleanRoot.render(<AssistantActionBar conversation="nothing-here" hideEmpty />));
+    expect(cleanHost.querySelector('[data-tray-entry="needs"]')).toBeNull();
+    expect(cleanHost.querySelector('[data-tray-entry="running"]')).toBeNull();
+    // With running work, shows Running only while Needs you stays hidden; hideRunning hides Running too
+    act(() => cleanRoot.render(<AssistantActionBar conversation={conversation} hideEmpty />));
+    expect(cleanHost.querySelector('[data-tray-entry="needs"]')).toBeNull();
+    expect(cleanHost.querySelector('[data-tray-entry="running"]')).not.toBeNull();
+    act(() => cleanRoot.render(<AssistantActionBar conversation={conversation} hideEmpty hideRunning />));
+    expect(cleanHost.querySelector('[data-tray-entry="running"]')).toBeNull();
+    act(() => cleanRoot.unmount());
+    cleanHost.remove();
+  });
+
   it("closes an open tray on Esc, from its entry or from inside it, with the focus back on the entry and the chat's Esc untouched", () => {
     const windowEsc = vi.fn();
     window.addEventListener("keydown", windowEsc);

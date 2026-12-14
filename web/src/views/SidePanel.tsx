@@ -24,6 +24,7 @@ const ReviewPanel = lazy(() => import("./session/ReviewPanel").then((m) => ({ de
 const ChangesPanel = lazy(() => import("./session/ChangesPanel").then((m) => ({ default: m.ChangesPanel })));
 const LinkPanel = lazy(() => import("./link/LinkPanel").then((m) => ({ default: m.LinkPanel })));
 const ConversationTasksPanel = lazy(() => import("./chat/ConversationTasksPanel").then((m) => ({ default: m.ConversationTasksPanel })));
+const NotebookFocusPanel = lazy(() => import("./assistant/NotebookFocusPanel").then((m) => ({ default: m.NotebookFocusPanel })));
 const TaskPanel = lazy(() => import("./assistant/TaskPanel").then((m) => ({ default: m.TaskPanel })));
 const AgentPanel = lazy(() => import("./assistant/TaskPanel").then((m) => ({ default: m.AgentPanel })));
 // a lead's Team (#5180): only on a lead's page, outside the first screen
@@ -143,6 +144,7 @@ export function SidePanel() {
 
 function panelLabel(p: Panel) {
   if (p.kind === "conversation-tasks") return t("sidepanel.conversation_tasks");
+  if (p.kind === "notebook-focus") return "任务聚焦";
   return p.kind === "files" ? t("sidepanel.files") : p.kind === "git" ? "Git" : p.kind === "review" ? t("sidepanel.review") : p.kind === "changes" ? t("sidepanel.changes") : p.kind === "file" ? t("sidepanel.files") : p.kind === "preview" ? t("sidepanel.preview") : p.kind === "team" ? t("sidepanel.team") : p.kind === "sides" ? t("sidepanel.sides") : p.kind === "background" ? t("sidepanel.background") : p.kind === "task" ? t("sidepanel.task") : p.kind === "agent" ? t("sidepanel.agent") : t("sidepanel.link");
 }
 
@@ -162,6 +164,8 @@ function body(p: Panel) {
       return <LinkPanel key={`${p.manager ?? ""} ${p.url}`} url={p.url} title={p.title} manager={p.manager} onClose={closePanel} />;
     case "conversation-tasks":
       return <ConversationTasksPanel key={JSON.stringify([p.manager, p.mid, p.sid])} sid={p.sid} manager={p.manager} onClose={closePanel} />;
+    case "notebook-focus":
+      return <NotebookFocusPanel key={`${p.sid}:${p.taskId}`} taskId={p.taskId} sid={p.sid} mid={p.mid} onClose={closePanel} />;
     case "task":
       return <TaskPanel key={p.todo} todoId={p.todo} onClose={closePanel} />;
     case "agent":

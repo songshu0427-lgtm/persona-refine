@@ -13,7 +13,7 @@
 // While the chat picks messages to forward at once (#3838, Forward to's Select messages…), a message with a Forward has a
 // checkbox over it (Picking.tsx PickRow, which comes with Forward to): a click anywhere on it picks it or unpicks it, the
 // tick before it; its menus and bars are off. Not picking, the row is drawn as it always was.
-import { lazy, Suspense, useRef, useState } from "react";
+import { lazy, Suspense, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
 import { clock } from "../../lib/format";
 import { sendDraft, type QuotedTask } from "../../lib/drafts";
@@ -49,9 +49,19 @@ export interface Action extends Pick<MenuItem, "hint" | "disabled" | "danger" | 
   onSelect: () => void | Promise<unknown>;
 }
 
-function messageActions(chat: ChatActions | null, text: string, isUser: boolean, ts: string | undefined, task: QuotedTask | undefined, forward?: ForwardPick, editText?: string, messageId?: string): Action[] {
+const NO_BOOKMARK_SUB = () => () => {};
+
+function messageActions(chat: ChatActions | null, text: string, isUser: boolean, ts: string | undefined, task: QuotedTask | undefined, forward?: ForwardPick, editText?: string, messageId?: string, bookmark?: { id: string; pinned: boolean }): Action[] {
   if (!text.trim()) return [];
   const out: Action[] = [{ key: "copy", label: t("chat-messageactions.copy"), icon: "copy", onSelect: () => void copyText(text) }];
+  if (bookmark && chat?.bookmark) {
+    out.push({
+      key: "bookmark",
+      label: bookmark.pinned ? "取消书签" : "收藏到小本本",
+      icon: bookmark.pinned ? "bookmarkFilled" : "bookmark",
+      onSelect: () => chat.bookmark!.toggle({ id: bookmark.id, text, isUser, ts }),
+    });
+  }
   if (chat?.canCompose) {
     out.push({ key: "quote", label: t("chat-messageactions.quote"), icon: "quote", onSelect: () => void sendDraft(chat.draftKey, { type: "quote", text, from: isUser ? t("chat-messageactions.me") : chat.speaker, ts, task }) });
   }
@@ -145,7 +155,14 @@ export function MessageActions({
   const forwarded = itemId ?? messageId;
   const pick: ForwardPick | undefined = forwarded ? { itemId: forwarded, text, isUser: Boolean(isUser), ts, images, photos } : undefined;
   const chat = useChatActions();
-  const actions = messageActions(chat, text, Boolean(isUser), ts, task, pick, editText, messageId);
+  const bookmarkApi = chat?.bookmark;
+  const bookmarkId = forwarded;
+  const bookmarked = useSyncExternalStore(
+    bookmarkApi && bookmarkId ? bookmarkApi.subscribe : NO_BOOKMARK_SUB,
+    () => (bookmarkApi && bookmarkId ? bookmarkApi.has(bookmarkId) : false),
+    () => false,
+  );
+  const actions = messageActions(chat, text, Boolean(isUser), ts, task, pick, editText, messageId, bookmarkApi && bookmarkId ? { id: bookmarkId, pinned: bookmarked } : undefined);
   // the chat picks messages to forward (#3838): the checkbox over this one, when it is one to forward
   const picker = chat?.forward ? chat.pick : undefined;
   const picking = Boolean(picker);
@@ -269,7 +286,7 @@ export function MessageActions({
               aria-label={a.key === "copy" ? (isUser ? t("chat-messageactions.copy_message") : t("chat-messageactions.copy_reply")) : a.label}
               title={a.label}
               onClick={a.onSelect}
-              className="flex size-6 items-center justify-center rounded-[6px] text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink-2"
+              className={cx("flex size-6 items-center justify-center rounded-[6px] transition-colors hover:bg-hover-2", a.key === "bookmark" && bookmarked ? "text-accent hover:text-accent" : "text-ink-3 hover:text-ink-2")}
             >
               <Icon name={a.icon} size={14} />
             </button>

@@ -32,6 +32,12 @@ export interface ChatActions {
   rewind?: { block: LiveValue<string>; code?: boolean; run: RewindRun };
   /** Edit the latest user message in place (rewinds on send instead of sending a duplicate copy). */
   editLast?: { id: string; run: () => void };
+  /** Main-conversation Notebook bookmark support: pin/unpin a message so it appears in the Notebook Bookmarks tab. */
+  bookmark?: {
+    has: (id: string) => boolean;
+    toggle: (pin: { id: string; text: string; isUser: boolean; ts?: string }) => void;
+    subscribe: (listener: () => void) => () => void;
+  };
 }
 
 export type RewindRun = (messageId: string, text: string, restore: RewindRestore) => Promise<void>;

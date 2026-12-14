@@ -146,6 +146,8 @@ import { CardConversation } from "../../ui/AssistantCard";
 import { SessionMark, sessionMarkName } from "../../ui/AgentMark";
 import { sessionAgentName } from "../../lib/agent-kind";
 import { AssistantActionBar, DayLine, FeedLineView, QuickResultCard, RouteChip, TaskQuestions } from "../assistant/Tasks";
+import { hasPin, subscribePins, togglePin } from "../../lib/notebook-pins";
+import { registerMainNotebookBridge, useNotebookData } from "../../lib/use-notebook";
 import { useStableOnline } from "../../lib/online-grace";
 import { t } from "../../i18n";
 import { lazyDialog, lazyOverlay } from "../LazyOverlay";
@@ -173,6 +175,7 @@ const ShellQuestion = lazy(() => import("../ShellQuestionCard"));
 // only in a conversation that moved between Claude Code and Codex (#5054): its earlier sessions, read above the live one
 const EarlierStretches = lazy(() => import("./EarlierStretches"));
 const NavRail = lazy(() => import("./NavRail").then((m) => ({ default: m.NavRail })));
+const NotebookCard = lazy(() => import("../assistant/NotebookCard").then((m) => ({ default: m.NotebookCard })));
 // Recovery cards are rare: their rendering and words load only when the session actually carries a fallback record.
 const ModelFallbackCard = lazy(() => import("./ModelFallbackCard").then((m) => ({ default: m.ModelFallbackCard })));
 // A message the assistant keeps after it could not go in (#10194) is rare: its status line, Retry and Delete load only in
@@ -738,6 +741,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
   // to); they are dropped on Cancel or once they went (every host keys a ChatView by its chat: a new chat starts afresh)
   const [picker, setPicker] = useState<MessagePick>();
   const endPick = useCallback(() => setPicker(undefined), []);
+  const showNotebookFeature = Boolean(isMain && !embedded && !chrome);
   const actions = useMemo<ChatActions>(
     () => ({
       draftKey,
@@ -752,8 +756,18 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
       assistant: Boolean(assistant),
       rewind: canRewind ? { block: rewindLive, code: rewindCode, run: (messageId, text, restore) => rewindTo(mid, sid, draftKey, items.current, messageId, text, restore, rewindDeclared) } : undefined,
       editLast: canEditLastBubble && editableLast ? { id: editableLast.id, run: editLastMessage } : undefined,
+      bookmark: showNotebookFeature
+        ? {
+            has: (id: string) => hasPin(sid, id),
+            toggle: (pin) => {
+              const added = togglePin(sid, pin);
+              toast(added ? "已收藏到小本本" : "已取消书签", "ok");
+            },
+            subscribe: (l: () => void) => subscribePins(sid, l),
+          }
+        : undefined,
     }),
-    [draftKey, title, canCompose, canFork, canRewind, rewindCode, rewindDeclared, rewindLive, canEditLastBubble, editLastMessage, editableLast, mid, sid, assistant, persona.name, forwardFrom, picker],
+    [draftKey, title, canCompose, canFork, canRewind, rewindCode, rewindDeclared, rewindLive, canEditLastBubble, editLastMessage, editableLast, mid, sid, assistant, showNotebookFeature, persona.name, forwardFrom, picker],
   );
   // the assistant works on any computer, so its @ menu offers workspaces too
   const shownManager = useShownManager();
@@ -2224,15 +2238,129 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
   // the model pill: an Agent's (#5032), a Persona conversation's (#5033, its pick kept for the conversation)
   const trailing = useMemo(() => (session ? assistant ? <AssistantModelPill session={session} /> : <AgentModelPill session={session} /> : null), [session, assistant]);
 
+  // Main-conversation Notebook ("小本本"): floating right card on wide screens (>= 1280px), drawer on narrower screens.
+  const wideNotebook = useMedia("(min-width: 1280px)");
+  const [notebookOpen, setNotebookOpen] = useState(() => {
+    try {
+      const saved = localStorage.getItem("persona.notebook.open");
+      if (saved === "0") return false;
+      if (saved === "1") return true;
+    } catch {
+      // ignore
+    }
+    return typeof window !== "undefined" ? window.innerWidth >= 1280 : false;
+  });
+  const toggleNotebook = useCallback(() => {
+    setNotebookOpen((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("persona.notebook.open", next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+  const notebook = useNotebookData({
+    mid,
+    assistantCwd: session?.cwd,
+    mainSid: sid,
+    active: showNotebookFeature,
+    refreshSignal: `${tr.items.length}:${state}`,
+  });
+  const notebookFloating = Boolean(showNotebookFeature && notebookOpen && wideNotebook && !panel);
+  const notebookDrawer = Boolean(showNotebookFeature && notebookOpen && !wideNotebook && !panel);
+  const notebookActiveCount = useMemo(
+    () => notebook.tasks.filter((task) => task.tone === "attn" || task.tone === "active").length,
+    [notebook.tasks],
+  );
+  const notebookHasAttn = useMemo(() => notebook.tasks.some((task) => task.tone === "attn"), [notebook.tasks]);
+
+  const jumpToBookmark = useCallback(
+    async (itemId: string) => {
+      if (!itemId) return;
+      const findRow = (): HTMLElement | null => {
+        const sc = scroller.current;
+        if (!sc) return null;
+        const direct = sc.querySelector<HTMLElement>(`[data-items~="${CSS.escape(itemId)}"]`);
+        if (direct) return direct;
+        const owner = lineOfItem(linesNow.current, trNow.current.items, itemId);
+        const byLine = owner ? sc.querySelector<HTMLElement>(`[data-line="${CSS.escape(owner)}"]`)?.firstElementChild : null;
+        return byLine instanceof HTMLElement ? byLine : null;
+      };
+      let row = findRow();
+      for (let tries = 0; !row && tries < 8 && trNow.current.hasMore; tries++) {
+        await loadWithScrollAnchor(() => trNow.current.loadEarlier({ waitForRetry: true }));
+        await new Promise<void>((r) => requestAnimationFrame(() => r()));
+        row = findRow();
+      }
+      if (!row) {
+        toast("未在当前已加载历史中找到该消息", "info");
+        return;
+      }
+      landRow(row, -24);
+      row.animate?.([{ backgroundColor: "var(--accent-tint)" }, { backgroundColor: "transparent" }], { duration: 1500, easing: "ease-out" });
+    },
+    [landRow, loadWithScrollAnchor],
+  );
+
+  const sendToMainFromNotebook = useCallback(
+    (text: string) => {
+      void send({ text, images: [] });
+    },
+    [send],
+  );
+
+  useEffect(() => {
+    if (!showNotebookFeature) return;
+    registerMainNotebookBridge({
+      sid,
+      mid,
+      items: tr.items,
+      jumpToItem: (itemId) => void jumpToBookmark(itemId),
+      sendToMain: sendToMainFromNotebook,
+    });
+    return () => registerMainNotebookBridge(null);
+  }, [showNotebookFeature, sid, mid, tr.items, jumpToBookmark, sendToMainFromNotebook]);
+
   // the header's Team button (#5180): on a lead with workers, at every width (a phone has no other way to the panel); its dot
   // says a worker needs you while the panel is shut
-  const showConversationTasks = Boolean((assistant || inPage) && !embedded && !chrome && session?.space !== "health");
+  const showConversationTasks = Boolean((assistant || inPage) && !showNotebookFeature && !embedded && !chrome && session?.space !== "health");
   const conversationTasksOpen = panel?.kind === "conversation-tasks" && panel.mid === mid && panel.sid === sid;
-  const chatHeaderActions = useMemo(() => showConversationTasks ? <>
+  const chatHeaderActions = useMemo(() => showNotebookFeature ? <>
+    <button
+      type="button"
+      data-notebook-toggle
+      aria-pressed={notebookOpen}
+      title={notebookOpen ? "隐藏小本本" : "打开小本本"}
+      onClick={() => {
+        if (panel) {
+          openPanel(null);
+          if (!notebookOpen) toggleNotebook();
+        } else {
+          toggleNotebook();
+        }
+      }}
+      className={cx(
+        "inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium transition-colors",
+        notebookOpen && !panel ? "bg-ink text-surface" : "bg-field text-ink-2 hover:bg-hover hover:text-ink",
+      )}
+    >
+      <Icon name="notebook" size={13} />
+      <span className="hidden sm:inline">小本本</span>
+      {notebookHasAttn && <span aria-hidden className="size-1.5 rounded-full bg-attention" />}
+      {notebookActiveCount > 0 && (
+        <span className={cx("text-[11px] tabular-nums", notebookOpen && !panel ? "text-surface/80" : "text-ink-3")}>
+          {notebookActiveCount}
+        </span>
+      )}
+    </button>
+    {headerActions}
+  </> : showConversationTasks ? <>
     <IconButton icon="todo" label={t("sidepanel.conversation_tasks")} active={conversationTasksOpen}
       onClick={() => togglePanel({ kind: "conversation-tasks", mid, sid, manager: skillManager })} />
     {headerActions}
-  </> : headerActions, [showConversationTasks, conversationTasksOpen, mid, sid, skillManager, headerActions]);
+  </> : headerActions, [showNotebookFeature, notebookOpen, panel, toggleNotebook, notebookHasAttn, notebookActiveCount, showConversationTasks, conversationTasksOpen, mid, sid, skillManager, headerActions]);
   const teamCount = leads ? workerCount(session) : 0;
   const teamNeeds = workers.some((w) => stateOf(w) === "needs_you");
   const toggleTeam = useCallback(() => {
@@ -2307,7 +2435,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
       {/* a known session keeps its chat: a failed background read is retried quietly (runtime-session.ts) */}
       {archivedHere ? <ArchivedNotice session={archivedHere} /> : notFound ? <Suspense fallback={null}><LazyNotFoundNotice assistant={Boolean(assistant)} retry={retryDetail} /></Suspense> : noDetails && <SessionDetailNotice error={detail.error} retry={retryDetail} />}
 
-      <div className="session-workspace flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className={cx("session-workspace flex min-h-0 min-w-0 flex-1", notebookFloating ? "flex-col xl:flex-row" : "flex-col")}>
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       <ViewLayer bare={!switchable} on={view === "chat"} from="start">
       {/* what a stopped agent said of its own work, above the transcript and not part of it (#3612) */}
@@ -2478,7 +2606,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
             {voiceState === "live" && <TaskQuestions conversation={sid} />}
             {/* The conversation's own cards are in the chat under the bar (#4883, as iOS): Needs you counts them and
                 lists a row for each that closes the tray onto its card. */}
-            {voiceState !== "live" && <AssistantActionBar key={sid} conversation={sid} ownAsks={interactions} />}
+            {voiceState !== "live" && <AssistantActionBar key={sid} conversation={sid} ownAsks={interactions} hideEmpty={showNotebookFeature} hideRunning={notebookFloating} />}
             {voiceState !== "live" && <RouteChip conversation={sid} />}
           </>
         )}
@@ -2598,6 +2726,23 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
               children={kids.rows} onJumpToCall={jump} />
           </Suspense>
         </PageBoundary>
+      )}
+      {(notebookFloating || notebookDrawer) && (
+        <Suspense fallback={null}>
+          <NotebookCard
+            mid={mid}
+            sid={sid}
+            draftKey={draftKey}
+            tasks={notebook.tasks}
+            timers={notebook.timers}
+            items={tr.items}
+            loading={notebook.loading}
+            drawer={notebookDrawer}
+            onClose={toggleNotebook}
+            onRefresh={notebook.refresh}
+            onJumpToItem={(id) => void jumpToBookmark(id)}
+          />
+        </Suspense>
       )}
       </div>
 

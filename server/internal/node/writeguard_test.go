@@ -31,7 +31,7 @@ func writeNode(t *testing.T) (*Node, string) {
 func TestWritableDir(t *testing.T) {
 	n, home := writeNode(t)
 	outside := t.TempDir()
-	for _, d := range []string{".persona/data", ".persona/scratch/todo_1", ".persona", "Library/Preferences", ".ssh", "proj/sub"} {
+	for _, d := range []string{".persona/data", ".persona/scratch/todo_1", ".persona/assistant/tasks/archive", ".persona", "Library/Preferences", ".ssh", "proj/sub"} {
 		if err := os.MkdirAll(filepath.Join(home, d), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -45,6 +45,7 @@ func TestWritableDir(t *testing.T) {
 	ok := []struct{ path, cwd string }{
 		{"~", ""}, {"~/proj", ""}, {home + "/proj/sub", ""}, {"sub", home + "/proj"}, {"~/inlink", ""},
 		{"~/proj/sub/..", ""}, {"~/.persona/scratch", ""}, {"~/.persona/scratch/todo_1", ""},
+		{"~/.persona/assistant/tasks", ""}, {"~/.persona/assistant/tasks/archive", ""},
 	}
 	for _, c := range ok {
 		if _, _, err := n.writableDir(c.path, c.cwd); err != nil {
@@ -57,6 +58,7 @@ func TestWritableDir(t *testing.T) {
 		{"~/proj/../..", "", "../ above the home"},
 		{"../../..", home + "/proj", "relative ../ above the home"},
 		{"~/.persona", "", "Persona's folder"},
+		{"~/.persona/assistant", "", "assistant root stays read-only"},
 		{"~/.persona/data", "", "inside Persona's folder"},
 		{"~/.PERSONA", "", "Persona's folder in another case"},
 		{"~/.persona", "", "the old Persona folder"},

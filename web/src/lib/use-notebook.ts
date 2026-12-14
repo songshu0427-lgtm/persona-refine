@@ -1,0 +1,371 @@
+// Shared reactive store for the main-conversation Notebook ("小本本") and Single-Task Focus Drawer:
+// - mtime-cached reading of `<assistantCwd>/tasks/*.md` via existing `/machines/{mid}/fs` & `/file`
+// - upcoming enabled scheduled tasks via `/assistant/tasks`
+// - shared reference to the main conversation's loaded transcript & jump-to-message callback
+// - in-place checkbox toggle, task creation, and archiving
+import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { api, ApiError, enc } from "./api";
+import { joinPath, type FileContent, type FsListing } from "./files";
+import {
+  buildNotebookTasks,
+  createTaskMarkdownTemplate,
+  parseTaskMarkdown,
+  slugifyTaskName,
+  toggleTaskMarkdownPhase,
+  type NotebookTask,
+  type NotebookTimer,
+  type ParsedTaskMarkdown,
+} from "./assistant-notebook";
+import { dropTodo, putTodo, refreshTodos, useStore } from "./store";
+import { updateTodo } from "./todos";
+import type { Item, Session } from "./types";
+
+interface CachedMd {
+  mtime: string;
+  size: number;
+  parsed: ParsedTaskMarkdown;
+}
+
+interface RemoteTaskRow {
+  id?: string;
+  title?: string;
+  enabled?: boolean;
+  next_run?: string;
+  cron_text?: string;
+}
+
+interface NotebookSnapshot {
+  mdTasks: ParsedTaskMarkdown[];
+  timers: NotebookTimer[];
+  loading: boolean;
+  tasksDir: string;
+  machineId: string;
+  revision: number;
+}
+
+const listeners = new Set<() => void>();
+const fileCache = new Map<string, CachedMd>();
+let snapshot: NotebookSnapshot = {
+  mdTasks: [],
+  timers: [],
+  loading: false,
+  tasksDir: "",
+  machineId: "",
+  revision: 0,
+};
+let inFlight: Promise<void> | null = null;
+let lastFetchAt = 0;
+let lastScope = "";
+
+// Active main-conversation transcript bridge so SidePanel's NotebookFocusPanel can filter
+// relevant messages and jump back into ChatView without prop drilling.
+interface TranscriptBridge {
+  sid: string;
+  mid: string;
+  items: readonly Item[];
+  jumpToItem: (itemId: string) => void;
+  sendToMain: (text: string) => void;
+}
+let bridge: TranscriptBridge | null = null;
+const bridgeListeners = new Set<() => void>();
+
+function emit() {
+  listeners.forEach((l) => l());
+}
+
+function emitBridge() {
+  bridgeListeners.forEach((l) => l());
+}
+
+export function registerMainNotebookBridge(next: TranscriptBridge | null): void {
+  if (
+    bridge?.sid === next?.sid &&
+    bridge?.mid === next?.mid &&
+    bridge?.items === next?.items &&
+    bridge?.jumpToItem === next?.jumpToItem &&
+    bridge?.sendToMain === next?.sendToMain
+  ) {
+    return;
+  }
+  bridge = next;
+  emitBridge();
+}
+
+export function useMainNotebookBridge(): TranscriptBridge | null {
+  return useSyncExternalStore(
+    (l) => {
+      bridgeListeners.add(l);
+      return () => bridgeListeners.delete(l);
+    },
+    () => bridge,
+    () => null,
+  );
+}
+
+function setSnapshot(patch: Partial<NotebookSnapshot>) {
+  snapshot = { ...snapshot, ...patch, revision: snapshot.revision + 1 };
+  emit();
+}
+
+function parseTimers(rows: RemoteTaskRow[]): NotebookTimer[] {
+  const out: NotebookTimer[] = [];
+  for (const r of rows) {
+    if (!r.enabled || !r.id || !r.title) continue;
+    const nextRun = r.next_run || "";
+    if (!nextRun || nextRun.startsWith("0001-")) continue;
+    const nextMs = Date.parse(nextRun);
+    if (!Number.isFinite(nextMs) || nextMs <= 0) continue;
+    out.push({
+      id: r.id,
+      title: r.title,
+      nextRun,
+      nextMs,
+      cronText: r.cron_text || undefined,
+      enabled: true,
+    });
+  }
+  out.sort((a, b) => a.nextMs - b.nextMs);
+  return out;
+}
+
+/** Fetches `tasks/*.md` (mtime-cached) and upcoming enabled timers for `(mid, assistantCwd)`. */
+export async function refreshNotebook(mid: string, assistantCwd: string, force = false): Promise<void> {
+  if (!mid || !assistantCwd) return;
+  const tasksDir = joinPath(assistantCwd, "tasks");
+  const scope = `${mid}:${tasksDir}`;
+  if (!force && inFlight && scope === lastScope) return inFlight;
+  if (!force && scope === lastScope && Date.now() - lastFetchAt < 4000) return;
+
+  lastScope = scope;
+  if (snapshot.machineId !== mid || snapshot.tasksDir !== tasksDir) {
+    fileCache.clear();
+    setSnapshot({ machineId: mid, tasksDir, loading: true, mdTasks: [] });
+  } else if (!snapshot.loading && snapshot.revision === 0) {
+    setSnapshot({ loading: true });
+  }
+
+  const run = (async () => {
+    try {
+      const [fsRes, timersRes] = await Promise.all([
+        api<FsListing>(`/machines/${enc(mid)}/fs?path=${enc(tasksDir)}`).catch((err: unknown) => {
+          // Missing `tasks/` folder is normal before the first task card is created.
+          if (err instanceof ApiError && (err.status === 404 || err.code === "not_found")) {
+            return { path: tasksDir, entries: [], truncated: false } as FsListing;
+          }
+          return null;
+        }),
+        api<{ tasks?: RemoteTaskRow[] }>("/assistant/tasks").catch(() => null),
+      ]);
+
+      let nextMd = snapshot.mdTasks;
+      if (fsRes) {
+        const mdFiles = (fsRes.entries ?? []).filter((e) => !e.dir && e.name.toLowerCase().endsWith(".md") && !e.name.startsWith("."));
+        const livePaths = new Set<string>();
+        const parsedList: ParsedTaskMarkdown[] = [];
+        await Promise.all(
+          mdFiles.slice(0, 40).map(async (entry) => {
+            const fullPath = joinPath(tasksDir, entry.name);
+            livePaths.add(fullPath);
+            const mtime = entry.mtime ?? "";
+            const cached = fileCache.get(fullPath);
+            if (!force && cached && cached.mtime === mtime && cached.size === entry.size) {
+              parsedList.push(cached.parsed);
+              return;
+            }
+            try {
+              const content = await api<FileContent>(`/machines/${enc(mid)}/file?path=${enc(fullPath)}&cwd=${enc(tasksDir)}`);
+              if (typeof content.text !== "string") return;
+              const mtimeMs = mtime ? Date.parse(mtime) || 0 : Date.now();
+              const parsed = parseTaskMarkdown(entry.name, fullPath, content.text, { mtimeMs, revision: content.revision });
+              fileCache.set(fullPath, { mtime, size: entry.size, parsed });
+              parsedList.push(parsed);
+            } catch {
+              if (cached) parsedList.push(cached.parsed);
+            }
+          }),
+        );
+        for (const k of [...fileCache.keys()]) {
+          if (!livePaths.has(k)) fileCache.delete(k);
+        }
+        parsedList.sort((a, b) => b.mtimeMs - a.mtimeMs || a.title.localeCompare(b.title));
+        nextMd = parsedList;
+      }
+
+      const nextTimers = timersRes?.tasks ? parseTimers(timersRes.tasks) : snapshot.timers;
+      lastFetchAt = Date.now();
+      setSnapshot({
+        machineId: mid,
+        tasksDir,
+        mdTasks: nextMd,
+        timers: nextTimers,
+        loading: false,
+      });
+    } finally {
+      inFlight = null;
+    }
+  })();
+
+  inFlight = run;
+  return run;
+}
+
+/** Toggles one checkbox line inside a `tasks/*.md` card and persists it to the assistant machine. */
+export async function toggleNotebookPhase(task: NotebookTask, lineIndex: number): Promise<void> {
+  if (task.source !== "markdown" || !task.filePath || !task.rawMarkdown) return;
+  const mid = snapshot.machineId;
+  const tasksDir = snapshot.tasksDir;
+  if (!mid || !tasksDir) return;
+
+  const updatedRaw = toggleTaskMarkdownPhase(task.rawMarkdown, lineIndex);
+  if (updatedRaw === task.rawMarkdown) return;
+
+  // Optimistic update
+  const updatedParsed = parseTaskMarkdown(task.fileName || "task.md", task.filePath, updatedRaw, {
+    mtimeMs: Date.now(),
+    revision: task.revision,
+  });
+  setSnapshot({
+    mdTasks: snapshot.mdTasks.map((m) => (m.filePath === task.filePath ? updatedParsed : m)),
+  });
+
+  const { writeTextFile } = await import("./file-ops");
+  const written = await writeTextFile(mid, task.filePath, tasksDir, updatedRaw, {
+    revision: task.revision,
+    force: true,
+  });
+  const finalParsed = parseTaskMarkdown(task.fileName || "task.md", task.filePath, updatedRaw, {
+    mtimeMs: written.mtime ? Date.parse(written.mtime) || Date.now() : Date.now(),
+    revision: written.revision,
+  });
+  fileCache.set(task.filePath, {
+    mtime: written.mtime ?? new Date().toISOString(),
+    size: written.size,
+    parsed: finalParsed,
+  });
+  setSnapshot({
+    mdTasks: snapshot.mdTasks.map((m) => (m.filePath === task.filePath ? finalParsed : m)),
+  });
+}
+
+/** Creates a new `tasks/<slug>.md` card on the assistant machine and refreshes the notebook. */
+export async function createNotebookTask(title: string, note = "", phases: string[] = []): Promise<string> {
+  const mid = snapshot.machineId;
+  const tasksDir = snapshot.tasksDir;
+  if (!mid || !tasksDir) throw new Error("助手目录尚未就绪");
+
+  const fileName = slugifyTaskName(title);
+  const fullPath = joinPath(tasksDir, fileName);
+  const body = createTaskMarkdownTemplate(title, note, phases);
+  const { writeTextFile } = await import("./file-ops");
+  const written = await writeTextFile(mid, fullPath, tasksDir, body, { create: true });
+  const parsed = parseTaskMarkdown(fileName, fullPath, body, {
+    mtimeMs: written.mtime ? Date.parse(written.mtime) || Date.now() : Date.now(),
+    revision: written.revision,
+  });
+  fileCache.set(fullPath, { mtime: written.mtime ?? "", size: written.size, parsed });
+  setSnapshot({ mdTasks: [parsed, ...snapshot.mdTasks.filter((m) => m.filePath !== fullPath)] });
+  return `md:${parsed.slug}`;
+}
+
+/** Marks a notebook task done/archived (moves `tasks/*.md` into `tasks/archive/`, or completes a Persona todo). */
+export async function archiveNotebookTask(task: NotebookTask): Promise<void> {
+  if (task.source === "todo" && task.todo) {
+    const updated = await updateTodo(task.todo.id, { done: true });
+    putTodo(updated);
+    void refreshTodos();
+    return;
+  }
+  if (task.source === "markdown" && task.filePath) {
+    const mid = snapshot.machineId;
+    const tasksDir = snapshot.tasksDir;
+    if (!mid || !tasksDir) return;
+    const archiveDir = joinPath(tasksDir, "archive");
+    const { makeFolder, moveEntries } = await import("./file-ops");
+    try {
+      await makeFolder(mid, tasksDir, tasksDir, "archive");
+    } catch (err) {
+      // Ignore if archive folder already exists
+      if (!(err instanceof ApiError && err.code === "exists")) throw err;
+    }
+    await moveEntries(mid, [task.filePath], tasksDir, archiveDir, "keep");
+    fileCache.delete(task.filePath);
+    setSnapshot({ mdTasks: snapshot.mdTasks.filter((m) => m.filePath !== task.filePath) });
+  }
+}
+
+/** Deletes a Persona todo directly from the notebook if needed. */
+export async function removeNotebookTodo(todoId: string): Promise<void> {
+  await api(`/todos/${enc(todoId)}`, { method: "DELETE" });
+  dropTodo(todoId);
+}
+
+/** Hook returning the live unified NotebookTask list, timers, and refresh handle. */
+export function useNotebookData(opts: { mid?: string; assistantCwd?: string; mainSid?: string; active?: boolean; refreshSignal?: unknown }) {
+  const snap = useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    () => snapshot,
+    () => snapshot,
+  );
+  const todos = useStore((s) => s.todos);
+  const sessionsMap = useStore((s) => s.sessions);
+  const sessionSummaries = useStore((s) => s.sessionSummaries);
+  const features = useStore((s) => s.features);
+  const interactions = useStore((s) => s.interactions);
+  const machines = useStore((s) => s.machines);
+  const assistant = useStore((s) => s.assistant);
+
+  const mid = opts.mid || assistant?.machine_id || assistant?.main_machine_id || "";
+  const cwd = opts.assistantCwd || assistant?.cwd || "";
+  const mainSid = opts.mainSid || assistant?.main || "";
+  const active = opts.active ?? true;
+
+  useEffect(() => {
+    if (!active || !mid || !cwd) return;
+    void refreshNotebook(mid, cwd, false);
+    const onFocus = () => void refreshNotebook(mid, cwd, false);
+    window.addEventListener("focus", onFocus);
+    const id = window.setInterval(() => void refreshNotebook(mid, cwd, false), 30_000);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.clearInterval(id);
+    };
+  }, [active, mid, cwd]);
+
+  // Refresh when the main chat's turn count or state ticks
+  useEffect(() => {
+    if (!active || !mid || !cwd || opts.refreshSignal === undefined) return;
+    void refreshNotebook(mid, cwd, false);
+  }, [active, mid, cwd, opts.refreshSignal]);
+
+  const allSessions = useMemo<Session[]>(() => {
+    const detailed = Object.values(sessionsMap).flat();
+    if (!features.includes("sessions_list")) return detailed;
+    const seen = new Set(detailed.map((s) => `${s.machine_id}/${s.session_id}`));
+    return [...detailed, ...sessionSummaries.filter((s) => !seen.has(`${s.machine_id}/${s.session_id}`))];
+  }, [sessionsMap, sessionSummaries, features]);
+
+  const tasks = useMemo(
+    () =>
+      buildNotebookTasks({
+        markdownTasks: snap.mdTasks,
+        todos,
+        sessions: allSessions,
+        interactions,
+        machines,
+        mainSid,
+      }),
+    [snap.mdTasks, todos, allSessions, interactions, machines, mainSid],
+  );
+
+  return {
+    tasks,
+    timers: snap.timers,
+    loading: snap.loading,
+    tasksDir: snap.tasksDir || (cwd ? joinPath(cwd, "tasks") : ""),
+    machineId: mid,
+    refresh: () => void refreshNotebook(mid, cwd, true),
+  };
+}

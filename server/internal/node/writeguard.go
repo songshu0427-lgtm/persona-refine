@@ -63,7 +63,7 @@ func (n *Node) writable(real string) error {
 		}
 		return errReadOnly(real)
 	}
-	if isScratchRel(rel) {
+	if isScratchRel(rel) || isAssistantTasksRel(rel) {
 		return nil
 	}
 	for _, d := range noWriteDirs {
@@ -75,7 +75,8 @@ func (n *Node) writable(real string) error {
 	// finds it (#5694). With PERSONA_HOME=~ it is the home itself, which stays writable.
 	for _, dir := range n.dataDirs() {
 		if !isHome(dir, n.home) && (p == dir || strings.HasPrefix(p, dir+"/")) {
-			if p == dir+"/scratch" || strings.HasPrefix(p, dir+"/scratch/") {
+			if p == dir+"/scratch" || strings.HasPrefix(p, dir+"/scratch/") ||
+				p == dir+"/assistant/tasks" || strings.HasPrefix(p, dir+"/assistant/tasks/") {
 				continue
 			}
 			return errReadOnly(real)
@@ -89,6 +90,18 @@ func (n *Node) writable(real string) error {
 func isScratchRel(rel string) bool {
 	for _, state := range []string{".persona", strings.ToLower(compat.StateDir)} {
 		prefix := state + "/scratch"
+		if rel == prefix || strings.HasPrefix(rel, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// isAssistantTasksRel reports whether rel (folded, relative to HOME) is the assistant notebook task cards directory
+// (~/.persona/assistant/tasks or its subfolders). The rest of ~/.persona/assistant stays read-only from clients.
+func isAssistantTasksRel(rel string) bool {
+	for _, state := range []string{".persona", strings.ToLower(compat.StateDir)} {
+		prefix := state + "/assistant/tasks"
 		if rel == prefix || strings.HasPrefix(rel, prefix+"/") {
 			return true
 		}

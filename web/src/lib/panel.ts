@@ -48,6 +48,8 @@ export type Panel =
    *  Agent's chat (docs/assistant/unified-entry.md "Task details"). */
   | { kind: "task"; todo: string }
   | { kind: "conversation-tasks"; mid: string; sid: string; manager: string }
+  /** Single-task focus drawer opened from the main-conversation Notebook ("小本本"). */
+  | { kind: "notebook-focus"; taskId: string; sid: string; mid: string }
   /** An Agent opened from a conversation while Agents open in the side panel (#5424), one no task stands for (#1113)
    *  included: its chat. */
   | { kind: "agent"; mid: string; sid: string }

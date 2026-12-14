@@ -188,7 +188,13 @@ async function copyQuietly(text: string): Promise<boolean> {
 export function ReplyBar({ text, ts, itemId, more: actions, pinned, usage, usageMs, persona, translation }: { text: string; ts?: string; itemId?: string; more: Action[]; pinned?: boolean; usage?: string; usageMs?: number; persona?: boolean; translation?: ReplyTranslation }) {
   const chat = useChatActions();
   const branch = moreActions(itemId, chat?.fork, chat?.assistant)[0];
-  const more = actions.filter((a) => a.key !== "copy" && a.key !== "select");
+  const bookmark = chat?.bookmark;
+  const bookmarked = useSyncExternalStore(
+    bookmark ? bookmark.subscribe : NO_STORE,
+    () => (bookmark && itemId ? bookmark.has(itemId) : false),
+    () => false,
+  );
+  const more = actions.filter((a) => a.key !== "copy" && a.key !== "select" && a.key !== "bookmark");
   const ref = useRef<HTMLDivElement>(null);
   const [hovered, setHovered] = useState(false);
   const [visible, setVisible] = useState(false);
@@ -268,6 +274,18 @@ export function ReplyBar({ text, ts, itemId, more: actions, pinned, usage, usage
         {branch && (
           <button type="button" aria-label={branch.label} title={branch.label} onClick={() => void branch.onSelect()} className={cx(BUTTON, "hover:text-ink")}>
             <Icon name={branch.icon} size={14} />
+          </button>
+        )}
+        {bookmark && itemId && (
+          <button
+            type="button"
+            aria-label={bookmarked ? "取消书签" : "收藏到小本本"}
+            title={bookmarked ? "取消书签" : "收藏到小本本"}
+            aria-pressed={bookmarked}
+            onClick={() => bookmark.toggle({ id: itemId, text, isUser: false, ts })}
+            className={cx(BUTTON, bookmarked ? "text-accent hover:text-accent" : "hover:text-ink")}
+          >
+            <Icon name={bookmarked ? "bookmarkFilled" : "bookmark"} size={14} />
           </button>
         )}
         {translation && <ReplyTranslationButton translation={translation} />}
