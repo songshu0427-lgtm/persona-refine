@@ -2734,6 +2734,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
             sid={sid}
             draftKey={draftKey}
             tasks={notebook.tasks}
+            archivedFiles={notebook.archivedFiles}
             timers={notebook.timers}
             items={tr.items}
             loading={notebook.loading}

@@ -34,8 +34,15 @@ interface RemoteTaskRow {
   cron_text?: string;
 }
 
+export interface ArchivedTaskFile {
+  name: string;
+  path: string;
+  title: string;
+}
+
 interface NotebookSnapshot {
   mdTasks: ParsedTaskMarkdown[];
+  archivedFiles: ArchivedTaskFile[];
   timers: NotebookTimer[];
   loading: boolean;
   tasksDir: string;
@@ -82,6 +89,7 @@ function getDismissedAgents(): Map<string, number> {
 
 let snapshot: NotebookSnapshot = {
   mdTasks: [],
+  archivedFiles: [],
   timers: [],
   loading: false,
   tasksDir: "",
@@ -181,7 +189,8 @@ export async function refreshNotebook(mid: string, assistantCwd: string, force =
 
   const run = (async () => {
     try {
-      const [fsRes, timersRes] = await Promise.all([
+      const archiveDir = joinPath(tasksDir, "archive");
+      const [fsRes, archiveRes, timersRes] = await Promise.all([
         api<FsListing>(`/machines/${enc(mid)}/fs?path=${enc(tasksDir)}`).catch((err: unknown) => {
           // Missing `tasks/` folder is normal before the first task card is created.
           if (err instanceof ApiError && (err.status === 404 || err.code === "not_found")) {
@@ -189,6 +198,7 @@ export async function refreshNotebook(mid: string, assistantCwd: string, force =
           }
           return null;
         }),
+        api<FsListing>(`/machines/${enc(mid)}/fs?path=${enc(archiveDir)}`).catch(() => null),
         api<{ tasks?: RemoteTaskRow[] }>("/assistant/tasks").catch(() => null),
       ]);
 
@@ -226,12 +236,25 @@ export async function refreshNotebook(mid: string, assistantCwd: string, force =
         nextMd = parsedList;
       }
 
+      const nextArchived: ArchivedTaskFile[] = archiveRes
+        ? (archiveRes.entries ?? [])
+            .filter((e) => !e.dir && e.name.toLowerCase().endsWith(".md") && !e.name.startsWith("."))
+            .sort((a, b) => Date.parse(b.mtime || "") - Date.parse(a.mtime || ""))
+            .slice(0, 30)
+            .map((e) => ({
+              name: e.name,
+              path: joinPath(archiveDir, e.name),
+              title: e.name.replace(/\.md$/i, ""),
+            }))
+        : snapshot.archivedFiles;
+
       const nextTimers = timersRes?.tasks ? parseTimers(timersRes.tasks) : snapshot.timers;
       lastFetchAt = Date.now();
       setSnapshot({
         machineId: mid,
         tasksDir,
         mdTasks: nextMd,
+        archivedFiles: nextArchived,
         timers: nextTimers,
         loading: false,
       });
@@ -302,18 +325,35 @@ export async function createNotebookTask(title: string, note = "", phases: strin
   return `md:${parsed.slug}`;
 }
 
-/** Marks a notebook task done/archived (moves `tasks/*.md` into `tasks/archive/`, or completes a Persona todo). */
-export async function archiveNotebookTask(task: NotebookTask): Promise<void> {
+/** Restores an archived `tasks/archive/*.md` file back into `tasks/`. */
+export async function restoreArchivedTaskFile(archivedPath: string): Promise<void> {
+  const mid = snapshot.machineId;
+  const tasksDir = snapshot.tasksDir;
+  if (!mid || !tasksDir || !archivedPath) return;
+  const archiveDir = joinPath(tasksDir, "archive");
+  const { moveEntries } = await import("./file-ops");
+  await moveEntries(mid, [archivedPath], archiveDir, tasksDir, "keep");
+  const assistantCwd = tasksDir.replace(/\/tasks\/?$/, "");
+  await refreshNotebook(mid, assistantCwd, true);
+}
+
+/** Marks a notebook task done/archived and returns an undo handler. */
+export async function archiveNotebookTask(task: NotebookTask): Promise<(() => Promise<void>) | undefined> {
   if (task.source === "todo" && task.todo) {
-    const updated = await updateTodo(task.todo.id, { done: true });
+    const todoId = task.todo.id;
+    const updated = await updateTodo(todoId, { done: true });
     putTodo(updated);
     void refreshTodos();
-    return;
+    return async () => {
+      const reopened = await updateTodo(todoId, { done: false });
+      putTodo(reopened);
+      void refreshTodos();
+    };
   }
   if (task.source === "markdown" && task.filePath) {
     const mid = snapshot.machineId;
     const tasksDir = snapshot.tasksDir;
-    if (!mid || !tasksDir) return;
+    if (!mid || !tasksDir) return undefined;
     const archiveDir = joinPath(tasksDir, "archive");
     const { makeFolder, moveEntries } = await import("./file-ops");
     try {
@@ -322,10 +362,21 @@ export async function archiveNotebookTask(task: NotebookTask): Promise<void> {
       // Ignore if archive folder already exists
       if (!(err instanceof ApiError && err.code === "exists")) throw err;
     }
-    await moveEntries(mid, [task.filePath], tasksDir, archiveDir, "keep");
+    const moved = await moveEntries(mid, [task.filePath], tasksDir, archiveDir, "keep");
+    const archivedPath = moved[0]?.to || joinPath(archiveDir, task.fileName || task.filePath.split("/").pop() || "task.md");
     fileCache.delete(task.filePath);
-    setSnapshot({ mdTasks: snapshot.mdTasks.filter((m) => m.filePath !== task.filePath) });
+    const archivedEntry: ArchivedTaskFile = {
+      name: archivedPath.split("/").pop() || task.fileName || "task.md",
+      path: archivedPath,
+      title: task.title || archivedPath.split("/").pop()?.replace(/\.md$/i, "") || "task",
+    };
+    setSnapshot({
+      mdTasks: snapshot.mdTasks.filter((m) => m.filePath !== task.filePath),
+      archivedFiles: [archivedEntry, ...snapshot.archivedFiles.filter((f) => f.path !== archivedPath)],
+    });
+    return () => restoreArchivedTaskFile(archivedPath);
   }
+  return undefined;
 }
 
 /** Deletes a Persona todo directly from the notebook if needed. */
@@ -344,6 +395,18 @@ export function dismissNotebookAgent(machineId: string, sessionId: string): void
   setSnapshot({});
 }
 
+/** Restores a single previously hidden unbound Agent row back into the Notebook. */
+export function undismissNotebookAgent(machineId: string, sessionId: string): void {
+  const key = `${machineId}/${sessionId}`;
+  const cur = getDismissedAgents();
+  if (!cur.has(key)) return;
+  const next = new Map(cur);
+  next.delete(key);
+  dismissedAgents = next;
+  saveDismissed(next);
+  setSnapshot({});
+}
+
 /** Restores all previously hidden unbound Agent rows back into the Notebook. */
 export function restoreDismissedNotebookAgents(): void {
   dismissedAgents = new Map();
@@ -351,28 +414,41 @@ export function restoreDismissedNotebookAgents(): void {
   setSnapshot({});
 }
 
-/** Deletes or removes any NotebookTask: trashes `tasks/*.md`, deletes a Todo, or hides an unbound Agent. */
-export async function deleteNotebookTask(task: NotebookTask): Promise<"deleted" | "dismissed"> {
+/** Deletes or removes any NotebookTask and returns an optional undo handler. */
+export async function deleteNotebookTask(task: NotebookTask): Promise<{ outcome: "deleted" | "dismissed"; undo?: () => Promise<void> | void }> {
   if (task.source === "todo" && task.todo) {
     await removeNotebookTodo(task.todo.id);
-    return "deleted";
+    return { outcome: "deleted" };
   }
   if (task.source === "markdown" && task.filePath) {
     const mid = snapshot.machineId;
     const tasksDir = snapshot.tasksDir;
     if (!mid || !tasksDir) throw new Error("助手目录尚未就绪");
-    const { trashEntries } = await import("./file-ops");
-    await trashEntries(mid, [task.filePath], tasksDir);
+    const { trashEntries, restoreEntries } = await import("./file-ops");
+    const trashed = await trashEntries(mid, [task.filePath], tasksDir);
     fileCache.delete(task.filePath);
     setSnapshot({ mdTasks: snapshot.mdTasks.filter((m) => m.filePath !== task.filePath) });
-    return "deleted";
+    const trashId = trashed[0]?.trash_id;
+    const assistantCwd = tasksDir.replace(/\/tasks\/?$/, "");
+    return {
+      outcome: "deleted",
+      undo: trashId
+        ? async () => {
+            await restoreEntries(mid, [trashId]);
+            await refreshNotebook(mid, assistantCwd, true);
+          }
+        : undefined,
+    };
   }
   const lead = task.agents[0];
   if (lead?.machineId && lead.sessionId) {
     dismissNotebookAgent(lead.machineId, lead.sessionId);
-    return "dismissed";
+    return {
+      outcome: "dismissed",
+      undo: () => undismissNotebookAgent(lead.machineId, lead.sessionId),
+    };
   }
-  return "dismissed";
+  return { outcome: "dismissed" };
 }
 
 /** Hook returning the live unified NotebookTask list, timers, and refresh handle. */
@@ -440,6 +516,7 @@ export function useNotebookData(opts: { mid?: string; assistantCwd?: string; mai
 
   return {
     tasks,
+    archivedFiles: snap.archivedFiles,
     timers: snap.timers,
     loading: snap.loading,
     tasksDir: snap.tasksDir || (cwd ? joinPath(cwd, "tasks") : ""),

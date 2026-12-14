@@ -16,7 +16,15 @@ import {
 import { pinTimeInfo, removePin, useNotebookPins, type NotebookPin, type PinTimeGroup } from "../../lib/notebook-pins";
 import { openPanel } from "../../lib/panel";
 import { navigate } from "../../lib/router";
-import { archiveNotebookTask, createNotebookTask, deleteNotebookTask, restoreDismissedNotebookAgents, toggleNotebookPhase } from "../../lib/use-notebook";
+import {
+  archiveNotebookTask,
+  createNotebookTask,
+  deleteNotebookTask,
+  restoreArchivedTaskFile,
+  restoreDismissedNotebookAgents,
+  toggleNotebookPhase,
+  type ArchivedTaskFile,
+} from "../../lib/use-notebook";
 import type { Item } from "../../lib/types";
 import { Button, cx, IconButton, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -97,6 +105,7 @@ export interface NotebookCardProps {
   sid: string;
   draftKey: string;
   tasks: NotebookTask[];
+  archivedFiles?: ArchivedTaskFile[];
   timers: NotebookTimer[];
   items: readonly Item[];
   loading: boolean;
@@ -112,6 +121,7 @@ export const NotebookCard = memo(function NotebookCard({
   sid,
   draftKey,
   tasks,
+  archivedFiles = [],
   timers,
   items,
   loading,
@@ -135,7 +145,16 @@ export const NotebookCard = memo(function NotebookCard({
   const [saving, setSaving] = useState(false);
   const [artifactsOpen, setArtifactsOpen] = useState(false);
   const [timersOpen, setTimersOpen] = useState(false);
+  const [archivedOpen, setArchivedOpen] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  // Two-step inline confirmation for Archive / Delete so a single click never unexpectedly whisks a task away.
+  const [pendingConfirm, setPendingConfirm] = useState<{ id: string; kind: "archive" | "delete" } | null>(null);
+
+  useEffect(() => {
+    if (!pendingConfirm) return;
+    const timer = window.setTimeout(() => setPendingConfirm(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [pendingConfirm]);
 
   const pins = useNotebookPins(sid);
   const isExpanded = expanded || drawer;
@@ -199,10 +218,25 @@ export const NotebookCard = memo(function NotebookCard({
 
   const handleArchive = async (task: NotebookTask) => {
     if (busyId) return;
+    setPendingConfirm(null);
     setBusyId(task.id);
     try {
-      await archiveNotebookTask(task);
-      toast(`已归档「${task.title}」`, "ok");
+      const undo = await archiveNotebookTask(task);
+      toast(
+        `已归档「${task.title}」`,
+        "ok",
+        undo
+          ? {
+              label: "撤销",
+              run: () => {
+                void undo().then(
+                  () => toast(`已恢复「${task.title}」`, "ok"),
+                  (e) => toast(e instanceof Error ? e.message : "撤销失败", "error"),
+                );
+              },
+            }
+          : undefined,
+      );
     } catch (e) {
       toast(e instanceof Error ? e.message : "归档失败", "error");
     } finally {
@@ -212,12 +246,40 @@ export const NotebookCard = memo(function NotebookCard({
 
   const handleDelete = async (task: NotebookTask) => {
     if (busyId) return;
+    setPendingConfirm(null);
     setBusyId(task.id);
     try {
-      const outcome = await deleteNotebookTask(task);
-      toast(outcome === "deleted" ? `已删除「${task.title}」` : `已从小本本移除「${task.title}」（原会话不受影响）`, "ok");
+      const { outcome, undo } = await deleteNotebookTask(task);
+      toast(
+        outcome === "deleted" ? `已删除「${task.title}」` : `已从小本本移除「${task.title}」（原会话不受影响）`,
+        "ok",
+        undo
+          ? {
+              label: "撤销",
+              run: () => {
+                void Promise.resolve(undo()).then(
+                  () => toast(`已恢复「${task.title}」`, "ok"),
+                  (e) => toast(e instanceof Error ? e.message : "撤销失败", "error"),
+                );
+              },
+            }
+          : undefined,
+      );
     } catch (e) {
       toast(e instanceof Error ? e.message : "删除失败", "error");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRestoreArchived = async (file: ArchivedTaskFile) => {
+    if (busyId) return;
+    setBusyId(file.path);
+    try {
+      await restoreArchivedTaskFile(file.path);
+      toast(`已恢复「${file.title}」`, "ok");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "恢复失败", "error");
     } finally {
       setBusyId(null);
     }
@@ -456,62 +518,100 @@ export const NotebookCard = memo(function NotebookCard({
                         )}
                       </button>
                       {/* Hover quick actions */}
-                      <div className="absolute top-1 right-1 flex shrink-0 items-center gap-0.5 rounded-[7px] bg-surface/95 px-0.5 py-0.5 opacity-0 shadow-hairline backdrop-blur-xs transition-opacity group-hover/nb:opacity-100 focus-within:opacity-100 [@media(hover:none)]:static [@media(hover:none)]:bg-transparent [@media(hover:none)]:p-0 [@media(hover:none)]:opacity-100 [@media(hover:none)]:shadow-none">
-                        {lead && lead.machineId && (
-                          <button
-                            type="button"
-                            title={`打开 Agent 监工：${lead.title}`}
-                            aria-label={`打开 Agent 监工：${lead.title}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (drawer) onClose();
-                              openAgent(lead.machineId, lead.sessionId);
-                            }}
-                            className="flex size-6 items-center justify-center rounded-[6px] text-ink-3 hover:bg-hover-2 hover:text-ink"
-                          >
-                            <Icon name="agent" size={13} />
-                          </button>
+                      <div
+                        className={cx(
+                          "absolute top-1 right-1 flex shrink-0 items-center gap-0.5 rounded-[7px] bg-surface/95 px-0.5 py-0.5 shadow-hairline backdrop-blur-xs transition-opacity [@media(hover:none)]:static [@media(hover:none)]:bg-transparent [@media(hover:none)]:p-0 [@media(hover:none)]:opacity-100 [@media(hover:none)]:shadow-none",
+                          pendingConfirm?.id === task.id ? "opacity-100" : "opacity-0 group-hover/nb:opacity-100 focus-within:opacity-100",
                         )}
-                        <button
-                          type="button"
-                          title="聚焦到输入框发消息"
-                          aria-label="聚焦到输入框发消息"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleRouteTask(task);
-                          }}
-                          className="flex size-6 items-center justify-center rounded-[6px] text-ink-3 hover:bg-hover-2 hover:text-accent"
-                        >
-                          <Icon name="send" size={12} />
-                        </button>
-                        {canArchive && (
-                          <button
-                            type="button"
-                            disabled={busyId === task.id}
-                            title="完成并归档"
-                            aria-label="完成并归档"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleArchive(task);
-                            }}
-                            className="flex size-6 items-center justify-center rounded-[6px] text-ink-3 hover:bg-hover-2 hover:text-green disabled:opacity-40"
-                          >
-                            <Icon name="check" size={13} />
-                          </button>
+                      >
+                        {pendingConfirm?.id === task.id ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busyId === task.id}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (pendingConfirm.kind === "archive") void handleArchive(task);
+                                else void handleDelete(task);
+                              }}
+                              className={cx(
+                                "rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium text-white disabled:opacity-40",
+                                pendingConfirm.kind === "delete" ? "bg-red hover:opacity-90" : "bg-ink hover:opacity-90",
+                              )}
+                            >
+                              {pendingConfirm.kind === "delete" ? "确认删除" : "确认归档"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPendingConfirm(null);
+                              }}
+                              className="rounded-[5px] px-1 py-0.5 text-[11px] text-ink-2 hover:bg-hover-2"
+                            >
+                              取消
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            {lead && lead.machineId && (
+                              <button
+                                type="button"
+                                title={`打开 Agent 监工：${lead.title}`}
+                                aria-label={`打开 Agent 监工：${lead.title}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (drawer) onClose();
+                                  openAgent(lead.machineId, lead.sessionId);
+                                }}
+                                className="flex size-6 items-center justify-center rounded-[6px] text-ink-3 hover:bg-hover-2 hover:text-ink"
+                              >
+                                <Icon name="agent" size={13} />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              title="聚焦到输入框发消息"
+                              aria-label="聚焦到输入框发消息"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleRouteTask(task);
+                              }}
+                              className="flex size-6 items-center justify-center rounded-[6px] text-ink-3 hover:bg-hover-2 hover:text-accent"
+                            >
+                              <Icon name="send" size={12} />
+                            </button>
+                            {canArchive && (
+                              <button
+                                type="button"
+                                disabled={busyId === task.id}
+                                title="完成并归档（需二次确认，支持撤销）"
+                                aria-label="完成并归档"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setPendingConfirm({ id: task.id, kind: "archive" });
+                                }}
+                                className="flex size-6 items-center justify-center rounded-[6px] text-ink-3 hover:bg-hover-2 hover:text-green disabled:opacity-40"
+                              >
+                                <Icon name="check" size={13} />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={busyId === task.id}
+                              title={task.source === "agent" ? "从小本本移除（不影响原会话）" : "删除（需二次确认）"}
+                              aria-label={task.source === "agent" ? "从小本本移除" : "删除"}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (task.source === "agent") void handleDelete(task);
+                                else setPendingConfirm({ id: task.id, kind: "delete" });
+                              }}
+                              className="flex size-6 items-center justify-center rounded-[6px] text-ink-3 hover:bg-hover-2 hover:text-red disabled:opacity-40"
+                            >
+                              <Icon name={task.source === "agent" ? "x" : "trash"} size={12} />
+                            </button>
+                          </>
                         )}
-                        <button
-                          type="button"
-                          disabled={busyId === task.id}
-                          title={task.source === "agent" ? "从小本本移除（不影响原会话）" : "删除"}
-                          aria-label={task.source === "agent" ? "从小本本移除" : "删除"}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleDelete(task);
-                          }}
-                          className="flex size-6 items-center justify-center rounded-[6px] text-ink-3 hover:bg-hover-2 hover:text-red disabled:opacity-40"
-                        >
-                          <Icon name={task.source === "agent" ? "x" : "trash"} size={12} />
-                        </button>
                       </div>
                     </div>
 
@@ -611,9 +711,40 @@ export const NotebookCard = memo(function NotebookCard({
           </div>
         )}
 
-        {/* Collapsible Reference Footer: Today's Artifacts & Upcoming Timers */}
-        {(artifacts.length > 0 || timers.length > 0) && (
+        {/* Collapsible Reference Footer: Archived Tasks, Today's Artifacts & Upcoming Timers */}
+        {(archivedFiles.length > 0 || artifacts.length > 0 || timers.length > 0) && (
           <div className="border-t border-line/70 px-2 py-1.5">
+            {archivedFiles.length > 0 && (
+              <div className="mb-0.5">
+                <button
+                  type="button"
+                  onClick={() => setArchivedOpen((v) => !v)}
+                  className="flex w-full items-center gap-1.5 rounded-[7px] px-1.5 py-1 text-left text-[11.5px] font-medium text-ink-2 hover:bg-hover"
+                >
+                  <Icon name={archivedOpen ? "chevron" : "chevronRight"} size={12} className="shrink-0 text-ink-3" />
+                  <Icon name="archive" size={12} className="shrink-0 text-ink-3" />
+                  <span className="flex-1">已归档任务卡</span>
+                  <span className="text-[11px] text-ink-3 tabular-nums">{archivedFiles.length}</span>
+                </button>
+                {archivedOpen && (
+                  <ul className="mt-0.5 flex flex-col gap-0.5 pl-2">
+                    {archivedFiles.slice(0, 12).map((f) => (
+                      <li key={f.path} className="flex items-center gap-1 rounded-[7px] px-1.5 py-1 hover:bg-hover">
+                        <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-3" title={f.name}>{f.title}</span>
+                        <button
+                          type="button"
+                          disabled={busyId === f.path}
+                          onClick={() => void handleRestoreArchived(f)}
+                          className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-hover-2 disabled:opacity-40"
+                        >
+                          恢复
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
             {artifacts.length > 0 && (
               <div>
                 <button

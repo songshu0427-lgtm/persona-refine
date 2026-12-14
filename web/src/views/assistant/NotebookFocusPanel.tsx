@@ -38,6 +38,7 @@ export function NotebookFocusPanel({
   const [target, setTarget] = useState<"main" | "agent">("main");
   const [sending, setSending] = useState(false);
   const [archiving, setArchiving] = useState(false);
+  const [confirmKind, setConfirmKind] = useState<"archive" | "delete" | null>(null);
 
   const primaryAgent = useMemo(
     () => task?.agents.find((a) => a.machineId && a.session?.capabilities?.send !== false) ?? task?.agents[0],
@@ -74,10 +75,25 @@ export function NotebookFocusPanel({
 
   const handleArchive = async () => {
     if (archiving) return;
+    setConfirmKind(null);
     setArchiving(true);
     try {
-      await archiveNotebookTask(task);
-      toast(`已归档「${task.title}」`, "ok");
+      const undo = await archiveNotebookTask(task);
+      toast(
+        `已归档「${task.title}」`,
+        "ok",
+        undo
+          ? {
+              label: "撤销",
+              run: () => {
+                void undo().then(
+                  () => toast(`已恢复「${task.title}」`, "ok"),
+                  (e) => toast(e instanceof Error ? e.message : "撤销失败", "error"),
+                );
+              },
+            }
+          : undefined,
+      );
       onClose();
     } catch (e) {
       toast(e instanceof Error ? e.message : "归档失败", "error");
@@ -88,10 +104,25 @@ export function NotebookFocusPanel({
 
   const handleDelete = async () => {
     if (archiving) return;
+    setConfirmKind(null);
     setArchiving(true);
     try {
-      const outcome = await deleteNotebookTask(task);
-      toast(outcome === "deleted" ? `已删除「${task.title}」` : `已从小本本移除「${task.title}」（原会话不受影响）`, "ok");
+      const { outcome, undo } = await deleteNotebookTask(task);
+      toast(
+        outcome === "deleted" ? `已删除「${task.title}」` : `已从小本本移除「${task.title}」（原会话不受影响）`,
+        "ok",
+        undo
+          ? {
+              label: "撤销",
+              run: () => {
+                void Promise.resolve(undo()).then(
+                  () => toast(`已恢复「${task.title}」`, "ok"),
+                  (e) => toast(e instanceof Error ? e.message : "撤销失败", "error"),
+                );
+              },
+            }
+          : undefined,
+      );
       onClose();
     } catch (e) {
       toast(e instanceof Error ? e.message : "删除失败", "error");
@@ -150,17 +181,36 @@ export function NotebookFocusPanel({
                 onClick={() => openPanel({ kind: "file", mid: machineId || mid, path: task.filePath!, cwd: tasksDir, sid })}
               />
             )}
-            {(task.source === "markdown" || task.source === "todo") && (
-              <Button size="sm" tone="secondary" icon="check" disabled={archiving} onClick={() => void handleArchive()}>
-                {archiving ? "处理中…" : "完成归档"}
-              </Button>
+            {confirmKind ? (
+              <>
+                <Button
+                  size="sm"
+                  tone={confirmKind === "delete" ? "danger" : "primary"}
+                  disabled={archiving}
+                  onClick={() => void (confirmKind === "archive" ? handleArchive() : handleDelete())}
+                >
+                  {confirmKind === "delete" ? "确认删除" : "确认归档"}
+                </Button>
+                <Button size="sm" tone="quiet" onClick={() => setConfirmKind(null)}>取消</Button>
+              </>
+            ) : (
+              <>
+                {(task.source === "markdown" || task.source === "todo") && (
+                  <Button size="sm" tone="secondary" icon="check" disabled={archiving} onClick={() => setConfirmKind("archive")}>
+                    完成归档
+                  </Button>
+                )}
+                <IconButton
+                  icon={task.source === "agent" ? "x" : "trash"}
+                  label={task.source === "agent" ? "从小本本移除（不影响原会话）" : "删除"}
+                  disabled={archiving}
+                  onClick={() => {
+                    if (task.source === "agent") void handleDelete();
+                    else setConfirmKind("delete");
+                  }}
+                />
+              </>
             )}
-            <IconButton
-              icon={task.source === "agent" ? "x" : "trash"}
-              label={task.source === "agent" ? "从小本本移除（不影响原会话）" : "删除"}
-              disabled={archiving}
-              onClick={() => void handleDelete()}
-            />
           </div>
         }
         onClose={onClose}
