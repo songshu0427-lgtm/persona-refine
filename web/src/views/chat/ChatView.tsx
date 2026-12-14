@@ -147,6 +147,7 @@ import { SessionMark, sessionMarkName } from "../../ui/AgentMark";
 import { sessionAgentName } from "../../lib/agent-kind";
 import { AssistantActionBar, DayLine, FeedLineView, QuickResultCard, RouteChip, TaskQuestions } from "../assistant/Tasks";
 import { hasPin, subscribePins, togglePin } from "../../lib/notebook-pins";
+import { filterTasksForConversation } from "../../lib/assistant-notebook";
 import { registerMainNotebookBridge, useNotebookData } from "../../lib/use-notebook";
 import { useStableOnline } from "../../lib/online-grace";
 import { t } from "../../i18n";
@@ -741,7 +742,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
   // to); they are dropped on Cancel or once they went (every host keys a ChatView by its chat: a new chat starts afresh)
   const [picker, setPicker] = useState<MessagePick>();
   const endPick = useCallback(() => setPicker(undefined), []);
-  const showNotebookFeature = Boolean(isMain && !embedded && !chrome);
+  const showNotebookFeature = Boolean(assistant && !embedded && !chrome && session?.space !== "health");
   const actions = useMemo<ChatActions>(
     () => ({
       draftKey,
@@ -2270,11 +2271,15 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
   });
   const notebookFloating = Boolean(showNotebookFeature && notebookOpen && wideNotebook && !panel);
   const notebookDrawer = Boolean(showNotebookFeature && notebookOpen && !wideNotebook && !panel);
-  const notebookActiveCount = useMemo(
-    () => notebook.tasks.filter((task) => task.tone === "attn" || task.tone === "active").length,
-    [notebook.tasks],
+  const notebookBadgeTasks = useMemo(
+    () => (isMain ? notebook.tasks : filterTasksForConversation(notebook.tasks, sid, tr.items)),
+    [isMain, notebook.tasks, sid, tr.items],
   );
-  const notebookHasAttn = useMemo(() => notebook.tasks.some((task) => task.tone === "attn"), [notebook.tasks]);
+  const notebookActiveCount = useMemo(
+    () => notebookBadgeTasks.filter((task) => task.tone === "attn" || task.tone === "active").length,
+    [notebookBadgeTasks],
+  );
+  const notebookHasAttn = useMemo(() => notebookBadgeTasks.some((task) => task.tone === "attn"), [notebookBadgeTasks]);
 
   const jumpToBookmark = useCallback(
     async (itemId: string) => {
@@ -2732,6 +2737,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
           <NotebookCard
             mid={mid}
             sid={sid}
+            isMain={isMain}
             draftKey={draftKey}
             tasks={notebook.tasks}
             archivedFiles={notebook.archivedFiles}

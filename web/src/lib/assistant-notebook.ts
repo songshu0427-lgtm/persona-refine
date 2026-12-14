@@ -28,6 +28,8 @@ export interface ParsedTaskMarkdown {
   progressTotal: number;
   /** Bound `<machine_id>/<session_id>` or bare `<session_id>` refs found in the card. */
   agentRefs: { machineId?: string; sessionId: string }[];
+  /** Optional Persona conversation ID (`对话` / `conversation`) that owns this task card. */
+  conversation?: string;
   toneHint?: "attn" | "done";
   completed: boolean;
   raw: string;
@@ -64,6 +66,8 @@ export interface NotebookTask {
   fileName?: string;
   rawMarkdown?: string;
   revision?: string;
+  /** Optional Persona conversation ID that owns this task card or todo. */
+  conversation?: string;
   todo?: Todo;
   updatedAt: number;
   completed: boolean;
@@ -134,6 +138,11 @@ function isAgentKey(key: string): boolean {
   return ["agent", "agents", "worker", "workers", "session", "sessions", "会话"].includes(k);
 }
 
+function isConversationKey(key: string): boolean {
+  const k = key.trim().toLowerCase();
+  return ["conversation", "conv", "对话", "所属对话"].includes(k);
+}
+
 function hasAttnSignal(s: string): boolean {
   const low = s.toLowerCase();
   return ATTN_KEYWORDS.some((kw) => low.includes(kw));
@@ -163,6 +172,7 @@ export function parseTaskMarkdown(
   let fallbackTodo = "";
   let fallbackAny = "";
   let sectionRank = 0;
+  let conversation: string | undefined;
 
   const phases: NotebookPhase[] = [];
   let progressDone = 0;
@@ -270,6 +280,11 @@ export function parseTaskMarkdown(
     if (fm) {
       const key = fm[1];
       const val = fm[2].trim();
+      if (isConversationKey(key)) {
+        const cleanConv = stripInlineMarkdown(val);
+        if (cleanConv && !conversation) conversation = cleanConv;
+        continue;
+      }
       if (isAgentKey(key)) {
         extractRefsFromLine(val, true);
         continue;
@@ -319,6 +334,7 @@ export function parseTaskMarkdown(
     progressInProgress,
     progressTotal,
     agentRefs,
+    conversation,
     toneHint,
     completed,
     raw,
@@ -354,9 +370,12 @@ export function slugifyTaskName(title: string, now = Date.now()): string {
 }
 
 /** Builds a clean default markdown body for a newly created task card. */
-export function createTaskMarkdownTemplate(title: string, note = "", phases: string[] = []): string {
+export function createTaskMarkdownTemplate(title: string, note = "", phases: string[] = [], conversation?: string): string {
   const cleanTitle = title.trim() || "未命名任务";
   const lines = [`# ${cleanTitle}`, "", `- **状态**: ${note.trim() || "进行中"}`];
+  if (conversation?.trim()) {
+    lines.push(`- **对话**: \`${conversation.trim()}\``);
+  }
   if (phases.length > 0) {
     lines.push("");
     for (const step of phases) {
@@ -483,6 +502,7 @@ export function buildNotebookTasks(input: BuildNotebookInput): NotebookTask[] {
       fileName: md.fileName,
       rawMarkdown: md.raw,
       revision: md.revision,
+      conversation: md.conversation,
       updatedAt,
       completed: md.completed,
     });
@@ -520,6 +540,7 @@ export function buildNotebookTasks(input: BuildNotebookInput): NotebookTask[] {
       progressInProgress: 0,
       progressTotal: 0,
       agents,
+      conversation: todo.origin || todo.supervision?.supervisor || undefined,
       todo,
       updatedAt,
       completed: false,
@@ -702,6 +723,34 @@ export function filterMessagesForTask(task: NotebookTask, items: readonly Item[]
     });
   }
   return matched.slice(-max);
+}
+
+/** Filters `tasks` to those owned by or referenced in a specific Persona conversation (`sid`). */
+export function filterTasksForConversation(tasks: readonly NotebookTask[], sid: string, items: readonly Item[]): NotebookTask[] {
+  if (!sid) return [...tasks];
+  // Build a single lowercase haystack of text + tool inputs/outputs in this conversation so
+  // Agents started via `agent_start` (whose session ID appears in tool calls or replies) match automatically.
+  const parts: string[] = [];
+  for (const it of items) {
+    if (it.text) parts.push(it.text);
+    if (it.tool_input) parts.push(JSON.stringify(it.tool_input));
+  }
+  const haystack = parts.join("\n").toLowerCase();
+
+  return tasks.filter((task) => {
+    if (task.conversation === sid) return true;
+    if (task.conversation && task.conversation !== sid) return false;
+    if (task.todo && (task.todo.origin === sid || task.todo.supervision?.supervisor === sid)) return true;
+    if (!haystack) return false;
+    for (const a of task.agents) {
+      if (!a.sessionId) continue;
+      const full = a.sessionId.toLowerCase();
+      if (haystack.includes(full)) return true;
+      const shortId = full.replace(/^agy-/, "").slice(0, 8);
+      if (shortId.length >= 8 && haystack.includes(shortId)) return true;
+    }
+    return false;
+  });
 }
 
 /** Formats a short Chinese countdown for upcoming enabled timers. */

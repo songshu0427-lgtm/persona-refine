@@ -7,6 +7,7 @@ import { openAgent } from "../../lib/handoff";
 import { activeComposer, addContext, newContext } from "../../lib/links";
 import {
   extractTodayArtifacts,
+  filterTasksForConversation,
   formatTimerCountdown,
   taskProgressRatio,
   type NotebookTask,
@@ -103,6 +104,7 @@ const PIN_GROUP_LABELS: Record<PinTimeGroup, string> = {
 export interface NotebookCardProps {
   mid: string;
   sid: string;
+  isMain?: boolean;
   draftKey: string;
   tasks: NotebookTask[];
   archivedFiles?: ArchivedTaskFile[];
@@ -119,6 +121,7 @@ export interface NotebookCardProps {
 export const NotebookCard = memo(function NotebookCard({
   mid,
   sid,
+  isMain = true,
   draftKey,
   tasks,
   archivedFiles = [],
@@ -132,6 +135,10 @@ export const NotebookCard = memo(function NotebookCard({
   onJumpToItem,
 }: NotebookCardProps) {
   const [tab, setTab] = useState<NotebookTab>("tasks");
+  const [scope, setScope] = useState<"here" | "all">(() => (isMain ? "all" : "here"));
+  useEffect(() => {
+    setScope(isMain ? "all" : "here");
+  }, [sid, isMain]);
   const [expanded, setExpanded] = useState(() => {
     try {
       return localStorage.getItem(EXPANDED_STORAGE_KEY) === "1";
@@ -185,8 +192,10 @@ export const NotebookCard = memo(function NotebookCard({
   }, [drawer, onClose]);
 
   const artifacts = useMemo(() => extractTodayArtifacts(items), [items]);
-  const visibleTasks = isExpanded ? tasks : tasks.slice(0, COMPACT_TASKS);
-  const hiddenTasksCount = Math.max(0, tasks.length - visibleTasks.length);
+  const hereTasks = useMemo(() => filterTasksForConversation(tasks, sid, items), [tasks, sid, items]);
+  const scopedTasks = scope === "here" ? hereTasks : tasks;
+  const visibleTasks = isExpanded ? scopedTasks : scopedTasks.slice(0, COMPACT_TASKS);
+  const hiddenTasksCount = Math.max(0, scopedTasks.length - visibleTasks.length);
   const visiblePins = isExpanded ? pins : pins.slice(0, COMPACT_PINS);
   const hiddenPinsCount = Math.max(0, pins.length - visiblePins.length);
 
@@ -204,7 +213,7 @@ export const NotebookCard = memo(function NotebookCard({
     if (!title || saving) return;
     setSaving(true);
     try {
-      await createNotebookTask(title, newNote.trim());
+      await createNotebookTask(title, newNote.trim(), [], sid);
       setNewTitle("");
       setNewNote("");
       setAdding(false);
@@ -249,7 +258,7 @@ export const NotebookCard = memo(function NotebookCard({
     setPendingConfirm(null);
     setBusyId(task.id);
     try {
-      const { outcome, undo } = await deleteNotebookTask(task);
+      const { outcome, undo } = await deleteNotebookTask(task, sid);
       toast(
         outcome === "deleted" ? `已删除「${task.title}」` : `已从小本本移除「${task.title}」（原会话不受影响）`,
         "ok",
@@ -324,8 +333,8 @@ export const NotebookCard = memo(function NotebookCard({
   };
 
   const dateBadge = formatDateBadge();
-  const attnCount = tasks.filter((t) => t.tone === "attn").length;
-  const activeCount = tasks.filter((t) => t.tone === "attn" || t.tone === "active").length;
+  const attnCount = scopedTasks.filter((t) => t.tone === "attn").length;
+  const activeCount = scopedTasks.filter((t) => t.tone === "attn" || t.tone === "active").length;
 
   const card = (
     <section
@@ -373,7 +382,7 @@ export const NotebookCard = memo(function NotebookCard({
         <IconButton icon="x" label="隐藏小本本" size={24} iconSize={13} onClick={onClose} />
       </div>
 
-      {/* Dual tabs: 任务 | 书签 */}
+      {/* Dual tabs: 任务 | 书签 + scope pill (本对话 / 全部) */}
       <div className="flex shrink-0 items-center gap-1 border-b border-line/60 px-2.5 py-1.5">
         <button
           type="button"
@@ -384,9 +393,9 @@ export const NotebookCard = memo(function NotebookCard({
           )}
         >
           <span>任务</span>
-          {tasks.length > 0 && (
+          {scopedTasks.length > 0 && (
             <span className={cx("text-[11px] tabular-nums", tab === "tasks" ? "text-surface/80" : attnCount > 0 ? "text-attention" : "text-ink-3")}>
-              {activeCount > 0 ? `${activeCount}/${tasks.length}` : tasks.length}
+              {activeCount > 0 ? `${activeCount}/${scopedTasks.length}` : scopedTasks.length}
             </span>
           )}
         </button>
@@ -405,6 +414,30 @@ export const NotebookCard = memo(function NotebookCard({
             </span>
           )}
         </button>
+        {tab === "tasks" && (
+          <div className="ml-auto inline-flex items-center rounded-full bg-field p-0.5 text-[10.5px]">
+            <button
+              type="button"
+              onClick={() => setScope("here")}
+              className={cx(
+                "rounded-full px-2 py-0.5 font-medium transition-colors",
+                scope === "here" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink-2",
+              )}
+            >
+              本对话
+            </button>
+            <button
+              type="button"
+              onClick={() => setScope("all")}
+              className={cx(
+                "rounded-full px-2 py-0.5 font-medium transition-colors",
+                scope === "all" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink-2",
+              )}
+            >
+              全部
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Scrollable Body */}
@@ -454,7 +487,11 @@ export const NotebookCard = memo(function NotebookCard({
 
             {visibleTasks.length === 0 ? (
               <div className="px-2 py-4 text-center text-[12px] leading-relaxed text-ink-3">
-                {loading ? "正在加载小本本…" : "暂无活跃任务。点右上角 + 记一条，或主对话派活时自动汇总。"}
+                {loading
+                  ? "正在加载小本本…"
+                  : scope === "here" && tasks.length > 0
+                    ? <>当前对话暂无关联任务，可点 + 新建或切换「全部」查看全部 {tasks.length} 条。</>
+                    : "暂无活跃任务。点右上角 + 记一条，或对话派活时自动汇总。"}
               </div>
             ) : (
               visibleTasks.map((task) => {
@@ -663,7 +700,7 @@ export const NotebookCard = memo(function NotebookCard({
               <button
                 type="button"
                 onClick={() => {
-                  restoreDismissedNotebookAgents();
+                  restoreDismissedNotebookAgents(sid);
                   toast("已恢复小本本中移除的会话", "ok");
                 }}
                 className="mt-0.5 rounded-[8px] px-2 py-1 text-center text-[11px] text-ink-3 hover:bg-hover hover:text-ink-2"

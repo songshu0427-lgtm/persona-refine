@@ -50,11 +50,17 @@ interface NotebookSnapshot {
   revision: number;
 }
 
-const DISMISSED_KEY = "persona.notebook.dismissed.v1";
+const DISMISSED_PREFIX = "persona.notebook.dismissed.v1:";
+const LEGACY_DISMISSED_KEY = "persona.notebook.dismissed.v1";
 
-function loadDismissed(): Map<string, number> {
+function dismissedStorageKey(scope: string): string {
+  return scope ? `${DISMISSED_PREFIX}${scope}` : LEGACY_DISMISSED_KEY;
+}
+
+function loadDismissed(scope: string): Map<string, number> {
   try {
-    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(DISMISSED_KEY) : null;
+    if (typeof localStorage === "undefined") return new Map();
+    const raw = localStorage.getItem(dismissedStorageKey(scope)) ?? (scope ? null : localStorage.getItem(LEGACY_DISMISSED_KEY));
     if (!raw) return new Map();
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return new Map();
@@ -69,11 +75,12 @@ function loadDismissed(): Map<string, number> {
   }
 }
 
-function saveDismissed(map: ReadonlyMap<string, number>): void {
+function saveDismissed(scope: string, map: ReadonlyMap<string, number>): void {
   try {
     if (typeof localStorage === "undefined") return;
-    if (map.size === 0) localStorage.removeItem(DISMISSED_KEY);
-    else localStorage.setItem(DISMISSED_KEY, JSON.stringify(Object.fromEntries(map)));
+    const key = dismissedStorageKey(scope);
+    if (map.size === 0) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify(Object.fromEntries(map)));
   } catch {
     // ignore
   }
@@ -81,10 +88,14 @@ function saveDismissed(map: ReadonlyMap<string, number>): void {
 
 const listeners = new Set<() => void>();
 const fileCache = new Map<string, CachedMd>();
-let dismissedAgents: Map<string, number> | null = null;
-function getDismissedAgents(): Map<string, number> {
-  if (!dismissedAgents) dismissedAgents = loadDismissed();
-  return dismissedAgents;
+const dismissedByScope = new Map<string, Map<string, number>>();
+function getDismissedAgents(scope = ""): Map<string, number> {
+  let m = dismissedByScope.get(scope);
+  if (!m) {
+    m = loadDismissed(scope);
+    dismissedByScope.set(scope, m);
+  }
+  return m;
 }
 
 let snapshot: NotebookSnapshot = {
@@ -306,14 +317,14 @@ export async function toggleNotebookPhase(task: NotebookTask, lineIndex: number)
 }
 
 /** Creates a new `tasks/<slug>.md` card on the assistant machine and refreshes the notebook. */
-export async function createNotebookTask(title: string, note = "", phases: string[] = []): Promise<string> {
+export async function createNotebookTask(title: string, note = "", phases: string[] = [], conversation?: string): Promise<string> {
   const mid = snapshot.machineId;
   const tasksDir = snapshot.tasksDir;
   if (!mid || !tasksDir) throw new Error("助手目录尚未就绪");
 
   const fileName = slugifyTaskName(title);
   const fullPath = joinPath(tasksDir, fileName);
-  const body = createTaskMarkdownTemplate(title, note, phases);
+  const body = createTaskMarkdownTemplate(title, note, phases, conversation);
   const { writeTextFile } = await import("./file-ops");
   const written = await writeTextFile(mid, fullPath, tasksDir, body, { create: true });
   const parsed = parseTaskMarkdown(fileName, fullPath, body, {
@@ -386,36 +397,37 @@ export async function removeNotebookTodo(todoId: string): Promise<void> {
 }
 
 /** Hides an unbound Agent row from the Notebook without touching or stopping the live Agent session. */
-export function dismissNotebookAgent(machineId: string, sessionId: string): void {
+export function dismissNotebookAgent(machineId: string, sessionId: string, scope = ""): void {
   if (!machineId || !sessionId) return;
-  const next = new Map(getDismissedAgents());
+  const next = new Map(getDismissedAgents(scope));
   next.set(`${machineId}/${sessionId}`, Date.now());
-  dismissedAgents = next;
-  saveDismissed(next);
+  dismissedByScope.set(scope, next);
+  saveDismissed(scope, next);
   setSnapshot({});
 }
 
 /** Restores a single previously hidden unbound Agent row back into the Notebook. */
-export function undismissNotebookAgent(machineId: string, sessionId: string): void {
+export function undismissNotebookAgent(machineId: string, sessionId: string, scope = ""): void {
   const key = `${machineId}/${sessionId}`;
-  const cur = getDismissedAgents();
+  const cur = getDismissedAgents(scope);
   if (!cur.has(key)) return;
   const next = new Map(cur);
   next.delete(key);
-  dismissedAgents = next;
-  saveDismissed(next);
+  dismissedByScope.set(scope, next);
+  saveDismissed(scope, next);
   setSnapshot({});
 }
 
 /** Restores all previously hidden unbound Agent rows back into the Notebook. */
-export function restoreDismissedNotebookAgents(): void {
-  dismissedAgents = new Map();
-  saveDismissed(dismissedAgents);
+export function restoreDismissedNotebookAgents(scope = ""): void {
+  const empty = new Map<string, number>();
+  dismissedByScope.set(scope, empty);
+  saveDismissed(scope, empty);
   setSnapshot({});
 }
 
 /** Deletes or removes any NotebookTask and returns an optional undo handler. */
-export async function deleteNotebookTask(task: NotebookTask): Promise<{ outcome: "deleted" | "dismissed"; undo?: () => Promise<void> | void }> {
+export async function deleteNotebookTask(task: NotebookTask, scope = ""): Promise<{ outcome: "deleted" | "dismissed"; undo?: () => Promise<void> | void }> {
   if (task.source === "todo" && task.todo) {
     await removeNotebookTodo(task.todo.id);
     return { outcome: "deleted" };
@@ -442,10 +454,10 @@ export async function deleteNotebookTask(task: NotebookTask): Promise<{ outcome:
   }
   const lead = task.agents[0];
   if (lead?.machineId && lead.sessionId) {
-    dismissNotebookAgent(lead.machineId, lead.sessionId);
+    dismissNotebookAgent(lead.machineId, lead.sessionId, scope);
     return {
       outcome: "dismissed",
-      undo: () => undismissNotebookAgent(lead.machineId, lead.sessionId),
+      undo: () => undismissNotebookAgent(lead.machineId, lead.sessionId, scope),
     };
   }
   return { outcome: "dismissed" };
@@ -499,7 +511,8 @@ export function useNotebookData(opts: { mid?: string; assistantCwd?: string; mai
     return [...detailed, ...sessionSummaries.filter((s) => !seen.has(`${s.machine_id}/${s.session_id}`))];
   }, [sessionsMap, sessionSummaries, features]);
 
-  const dismissed = getDismissedAgents();
+  const scope = opts.mainSid || "";
+  const dismissed = getDismissedAgents(scope);
   const tasks = useMemo(
     () =>
       buildNotebookTasks({

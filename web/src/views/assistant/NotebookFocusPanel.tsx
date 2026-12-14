@@ -107,7 +107,7 @@ export function NotebookFocusPanel({
     setConfirmKind(null);
     setArchiving(true);
     try {
-      const { outcome, undo } = await deleteNotebookTask(task);
+      const { outcome, undo } = await deleteNotebookTask(task, sid);
       toast(
         outcome === "deleted" ? `已删除「${task.title}」` : `已从小本本移除「${task.title}」（原会话不受影响）`,
         "ok",
@@ -154,7 +154,7 @@ export function NotebookFocusPanel({
           method: "POST",
           json: { text: `[聚焦任务：${task.title}]\n${text}`, client_msg_id: uuid() },
         });
-        toast("已发送到主对话", "ok");
+        toast("已发送到当前对话", "ok");
         setReplyText("");
       }
     } catch (e) {
@@ -305,17 +305,17 @@ export function NotebookFocusPanel({
           </section>
         )}
 
-        {/* Filtered Main-Chat Timeline */}
+        {/* Filtered Conversation Timeline */}
         <section>
           <div className="mb-1.5 flex items-center justify-between text-[11.5px] font-semibold text-ink-2">
-            <span>主对话相关脉络</span>
+            <span>当前对话相关脉络</span>
             <span className="text-[11px] font-normal text-ink-3 tabular-nums">
               {matchedMessages.length > 0 ? `${matchedMessages.length} 条相关` : "按已加载消息筛选"}
             </span>
           </div>
           {matchedMessages.length === 0 ? (
             <p className="rounded-control bg-field px-3 py-3 text-[12px] text-ink-3">
-              当前已加载的主对话片段中暂无直接匹配的消息；可在下方直接追问或打开关联 Agent 查看完整进度。
+              当前已加载的对话片段中暂无直接匹配的消息；可在下方直接追问或打开关联 Agent 查看完整进度。
             </p>
           ) : (
             <ul className="flex flex-col gap-1.5">
@@ -355,7 +355,7 @@ export function NotebookFocusPanel({
                 effectiveTarget === "main" ? "bg-ink text-surface" : "bg-field text-ink-2 hover:bg-hover",
               )}
             >
-              主对话总控
+              当前对话
             </button>
             <button
               type="button"
@@ -384,7 +384,7 @@ export function NotebookFocusPanel({
             placeholder={
               effectiveTarget === "agent"
                 ? `直接给 ${primaryAgent?.title} 发指令…`
-                : `围绕「${task.title}」在主对话追问或推进…`
+                : `围绕「${task.title}」在当前对话追问或推进…`
             }
             className="min-h-[40px] flex-1 resize-none rounded-control border border-line bg-field px-3 py-2 text-[13px] leading-snug text-ink outline-none focus:border-accent"
           />

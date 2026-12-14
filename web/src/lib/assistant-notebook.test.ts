@@ -4,6 +4,7 @@ import {
   createTaskMarkdownTemplate,
   extractTodayArtifacts,
   filterMessagesForTask,
+  filterTasksForConversation,
   formatTimerCountdown,
   parseTaskMarkdown,
   slugifyTaskName,
@@ -174,6 +175,30 @@ describe("helpers", () => {
     expect(slugifyTaskName("D13 WebParser Sync")).toBe("d13-webparser-sync.md");
     expect(slugifyTaskName("中文任务", Date.parse("2026-12-14T10:20:30Z"))).toMatch(/^task-\d{4}-\d{6}\.md$/);
     expect(createTaskMarkdownTemplate("测试任务", "刚启动")).toContain("# 测试任务");
+    expect(createTaskMarkdownTemplate("专题任务", "", [], "agy-conv-2")).toContain("- **对话**: `agy-conv-2`");
     expect(formatTimerCountdown(1000 + 15 * 60_000, 1000)).toBe("15 分钟后");
+  });
+
+  it("filters tasks belonging to a specific Persona conversation via tag or mentioned agent id", () => {
+    const md1 = parseTaskMarkdown("t1.md", "/tasks/t1.md", "# 迁移专题\n- **对话**: `conv-mig`\n");
+    const md2 = parseTaskMarkdown("t2.md", "/tasks/t2.md", "# 主线任务\n- **对话**: `conv-main`\n");
+    const tasks = buildNotebookTasks({
+      markdownTasks: [md1, md2],
+      todos: [],
+      sessions: [
+        { machine_id: "arm-devbox", session_id: "agy-79442fbc-21ea-46b0-a533-1467d621e775", title: "ARM 落库", status: "blocked" } as Session,
+        { machine_id: "mac-local", session_id: "agy-99999999-0000-0000-0000-000000000000", title: "其他任务", status: "working" } as Session,
+      ],
+      interactions: [],
+      machines: [],
+    });
+    const items: Item[] = [
+      { id: "1", seq: 1, role: "assistant", kind: "text", text: "已在 ARM 启动 agy-79442fbc 落库" },
+    ];
+    const scoped = filterTasksForConversation(tasks, "conv-mig", items);
+    expect(scoped.map((t) => t.id)).toEqual([
+      "agent:arm-devbox/agy-79442fbc-21ea-46b0-a533-1467d621e775",
+      "md:t1",
+    ]);
   });
 });
