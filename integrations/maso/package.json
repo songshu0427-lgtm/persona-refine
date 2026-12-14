@@ -1,0 +1,13 @@
+{
+  "name": "persona-maso-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "MASO Cowork loopback HTTP/SSE companion runtime for Persona",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
