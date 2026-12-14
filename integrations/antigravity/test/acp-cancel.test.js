@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
@@ -68,7 +69,7 @@ test('cancel with no agy running starts none and resolves', async (t) => {
 })
 
 /** The agy runtime on a fake node, with an executable fake agy; nobody answers a card on the phone. */
-async function agyRuntime(t) {
+async function agyRuntime(t, extraOptions = {}) {
   const { dir, record } = scratch(t)
   const agyBin = join(dir, 'agy')
   writeFileSync(agyBin, `#!/bin/sh\nexec '${process.execPath}' '${FAKE}' --record '${record}' "$@"\n`)
@@ -78,7 +79,7 @@ async function agyRuntime(t) {
   mkdirSync(join(agyDir, 'brain', SESSION), { recursive: true })
   const n = await startFakeNode(t)
   n.resolve = () => new Promise(() => {})
-  const runtime = createAgyRuntime({ agyBin, agyDir, home: dir, socketPath: n.path, log: () => {} })
+  const runtime = createAgyRuntime({ agyBin, agyDir, home: dir, socketPath: n.path, log: () => {}, ...extraOptions })
   t.after(() => runtime.stop())
   runtime.start()
   await n.ready
@@ -88,7 +89,7 @@ async function agyRuntime(t) {
     return session.session_id
   }
   const status = (pid) => n.last('runtime.sessions')?.sessions.find((s) => s.session_id === pid)?.status
-  return { n, record, start, status }
+  return { n, dir, agyDir, record, start, status }
 }
 
 test('interrupt withdraws the permission card, answers agy cancelled and ends the turn', async (t) => {
@@ -175,4 +176,53 @@ test('an answered card still selects the matching agy option', async (t) => {
   assert.equal(n.all('interaction.cancel').length, 0, 'an answered card is not withdrawn')
   await n.peer.call('session.interrupt', { session_id: pid })
   await until('the turn ends', () => status(pid) === 'done', SLOW)
+})
+
+test('interrupt settles promptly when native summary lags behind cancel and supports single-RPC user_inputs', async (t) => {
+  const { n, agyDir, record, start, status } = await agyRuntime(t, {
+    interruptSettleMs: 120,
+    cancelPollMs: 40,
+    cancelSettleTimeoutMs: 5_000,
+  })
+  const dbPath = join(agyDir, 'conversation_summaries.db')
+  const db = new DatabaseSync(dbPath)
+  t.after(() => db.close())
+  db.exec(`
+    CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      status TEXT,
+      not_fully_idle INTEGER,
+      killed INTEGER,
+      step_count INTEGER,
+      title TEXT,
+      workspace_uris TEXT,
+      last_modified_time TEXT
+    )
+  `)
+  const logsDir = join(agyDir, 'brain', SESSION, '.system_generated', 'logs')
+  mkdirSync(logsDir, { recursive: true })
+  writeFileSync(join(logsDir, 'transcript_full.jsonl'), [
+    JSON.stringify({ step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: '2026-12-14T10:00:00Z', content: 'first prompt' }),
+    JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: '2026-12-14T10:00:01Z', content: 'first reply', tool_calls: [{ name: 'run_command', args: { CommandLine: 'ls' } }] }),
+    JSON.stringify({ step_index: 2, type: 'GENERIC', source: 'MODEL', status: 'DONE', created_at: '2026-12-14T10:00:02Z', content: 'file.txt' }),
+    JSON.stringify({ step_index: 3, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: '2026-12-14T10:00:03Z', content: 'second prompt' }),
+  ].join('\n') + '\n')
+  db.prepare(`
+    INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(SESSION, 'CASCADE_RUN_STATUS_RUNNING', 1, 0, 4, 'Main', '[]', '2026-12-14T10:00:03Z')
+
+  const pid = await start('hold')
+  await until('the prompt reaches the agent', () => received(record).some((m) => m.method === 'session/prompt'), SLOW)
+
+  // Interrupt returns before native summary catches up, then background settle poll pushes idle as soon as DB flips.
+  const intr = await n.peer.call('session.interrupt', { session_id: pid })
+  assert.equal(intr.ok, true)
+  assert.notEqual(intr.settled, true)
+  db.prepare(`UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_IDLE', not_fully_idle = 0, last_modified_time = '2026-12-14T10:00:04Z' WHERE conversation_id = ?`).run(SESSION)
+  await until('background cancel poll pushes idle without waiting 30s refresh', () => status(pid) === 'idle', 2_000)
+
+  // Single-RPC user_inputs returns only user inputs with has_more=false.
+  const page = await n.peer.call('session.items', { session_id: pid, limit: 500, lazy_images: true, user_inputs: true })
+  assert.equal(page.has_more, false)
+  assert.deepEqual(page.items.map((it) => it.text), ['first prompt', 'second prompt'])
 })

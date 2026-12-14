@@ -130,3 +130,29 @@ func TestRuntimeUserInputsToleratesLiveAndRevisionSuffixes(t *testing.T) {
 		t.Fatalf("got index %+v calls %d", index, calls)
 	}
 }
+
+func TestRuntimeUserInputsSingleRpcFastPath(t *testing.T) {
+	n := &Node{}
+	calls := 0
+	index, err := n.runtimeUserInputs(context.Background(), "synthetic", func(params any) (json.RawMessage, error) {
+		calls++
+		p := params.(map[string]any)
+		if p["user_inputs"] != true {
+			t.Fatalf("expected user_inputs=true on first page, got %v", p)
+		}
+		return json.Marshal(map[string]any{
+			"items": []proto.Item{
+				{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "First"},
+				{ID: "u2#0", Seq: 50, Role: "user", Kind: proto.KindText, Text: "Second"},
+			},
+			"has_more": false,
+			"history":  "agy:fast",
+		})
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if calls != 1 || index.Total != 2 || index.History != "agy:fast" || index.Inputs[0].Seq != 1 || index.Inputs[1].Seq != 50 {
+		t.Fatalf("got index %+v calls %d", index, calls)
+	}
+}

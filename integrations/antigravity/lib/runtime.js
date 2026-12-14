@@ -55,6 +55,9 @@ export function createAgyRuntime(options = {}) {
   const maxSessions = options.maxSessions ?? 80
   const exportPollMs = options.exportPollMs ?? 400
   const exportSettleTimeoutMs = options.exportSettleTimeoutMs ?? 15_000
+  const interruptSettleMs = options.interruptSettleMs ?? 2_000
+  const cancelPollMs = options.cancelPollMs ?? 150
+  const cancelSettleTimeoutMs = options.cancelSettleTimeoutMs ?? 15_000
 
   const activeTurns = new Map() // personaId -> active turn
   const promptTurns = new Map() // the prompt executing, before any queued successor
@@ -63,6 +66,9 @@ export function createAgyRuntime(options = {}) {
   const sendNowRequested = new Set() // personaId: send_now cancelled the active turn to flush queuedTurns immediately
   const unexportedTurns = new Map() // agyId -> { baseMaxIndex, seq, steps, hasReply, expiresAt } settled turns awaiting native transcript export
   const exportPolls = new Map() // agyId -> interval watching for a settled turn's native transcript flush
+  const cancelSettlePolls = new Map() // agyId -> interval watching for nativeWorking to clear after cancel
+  const listSummaryCache = new Map() // agyId -> lightweight summary for listSessions (avoids 64MB transcript LRU thrashing)
+  let listSeq = 0
   const sentMsgIds = new Map() // `${agyId}:${stepIndex}` -> { text, clientMsgId }
   let sentMsgVersion = 0
   let nextTurnSeq = 1
@@ -718,6 +724,31 @@ export function createAgyRuntime(options = {}) {
     exportPolls.set(rawId, timer)
   }
 
+  function clearCancelSettlePoll(rawId) {
+    clearInterval(cancelSettlePolls.get(rawId))
+    cancelSettlePolls.delete(rawId)
+  }
+
+  function scheduleCancelSettlePoll(rawId) {
+    clearCancelSettlePoll(rawId)
+    const pid = toPersonaId(rawId)
+    const deadline = Date.now() + cancelSettleTimeoutMs
+    const timer = setInterval(() => {
+      if (stopped || archived.has(rawId) || activeTurns.has(pid) || (queuedTurns.get(pid)?.length ?? 0) > 0) {
+        clearCancelSettlePoll(rawId)
+        return
+      }
+      const native = readConversationStates().get(rawId)
+      if (!nativeWorking(native) || Date.now() >= deadline) {
+        clearCancelSettlePoll(rawId)
+        syncTranscriptAppend(rawId)
+        rt.sessionsChanged(0)
+      }
+    }, cancelPollMs)
+    timer.unref?.()
+    cancelSettlePolls.set(rawId, timer)
+  }
+
   function clientMsgIdFor(rawId) {
     return (idx, text) => {
       const sent = sentMsgIds.get(`${rawId}:${idx}`)
@@ -956,7 +987,79 @@ export function createAgyRuntime(options = {}) {
     watchedPolls.set(pid, timer)
   }
 
+  function listSummaryOf(rawId, pid, native, running) {
+    const hasOverlay = promptTurns.has(pid) || unexportedTurns.has(rawId)
+    const bDir = brainDirOf(rawId)
+    const logs = join(bDir, '.system_generated', 'logs')
+    const fullPath = join(logs, 'transcript_full.jsonl')
+    const compactPath = join(logs, 'transcript.jsonl')
+    const target = existsSync(fullPath) ? fullPath : existsSync(compactPath) ? compactPath : null
+    let fileMeta = ''
+    let settled = !target
+    let size = 0
+    if (target) {
+      try {
+        const info = statSync(target, { bigint: true })
+        size = Number(info.size)
+        fileMeta = [target, info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':')
+        settled = Math.max(Number(info.mtimeMs), Number(info.ctimeMs)) <= Date.now() - 1000
+      } catch {
+        fileMeta = ''
+        settled = false
+      }
+    }
+    const busy = activeTurns.has(pid) || startingTurns.has(pid) || nativeWorking(native)
+    const cut = nativeCuts.get(rawId)
+    const tail = nativeTails.get(rawId)
+    const nativeKey = [
+      busy ? '1' : '0',
+      native?.status || '',
+      native?.not_fully_idle ? '1' : '0',
+      native?.killed ? '1' : '0',
+      native?.step_count ?? '',
+      native?.last_modified_time || '',
+      cut ? `${cut.branch}:${cut.limit}` : '',
+      tail?.error ? tail.key : '',
+    ].join('|')
+
+    if (!hasOverlay && (settled || size > 65536)) {
+      const cached = listSummaryCache.get(rawId)
+      if (cached && cached.fileMeta === fileMeta && cached.nativeKey === nativeKey) {
+        listSummaryCache.delete(rawId)
+        listSummaryCache.set(rawId, cached)
+        if (!running && Number.isInteger(native?.step_count) && native.step_count > cached.nextStepIndex && !nativeWorking(native)) {
+          void readNativeError(rawId, native)
+        }
+        return cached
+      }
+    }
+
+    const transcript = transcriptOf(rawId, native || null)
+    if (!running) void readNativeError(rawId, native, transcript)
+    const { steps, history } = transcript
+    const parsed = mapSteps(rawId, steps, false)
+    const entry = {
+      fileMeta,
+      nativeKey,
+      history,
+      toSeq: parsed.toSeq,
+      lastText: parsed.lastText,
+      lastModel: parsed.lastModel,
+      turnError: parsed.turnError,
+      hasSteps: steps.length > 0,
+      status: transcriptStatus(steps, native),
+      nextStepIndex: (steps.at(-1)?.step_index ?? -1) + 1,
+    }
+    if (!hasOverlay && (!target || fileMeta)) {
+      listSummaryCache.delete(rawId)
+      listSummaryCache.set(rawId, entry)
+      while (listSummaryCache.size > 512) listSummaryCache.delete(listSummaryCache.keys().next().value)
+    }
+    return entry
+  }
+
   async function listSessions() {
+    listSeq++
     const { convs, cwdByConv } = readCacheMetadata()
     const states = readConversationStates()
     const brainRoot = join(agyDir, 'brain')
@@ -1031,13 +1134,10 @@ export function createAgyRuntime(options = {}) {
     const chosen = [...chosenRegular, ...chosenAssistant].sort((a, b) => b.mtimeMs - a.mtimeMs)
 
     return chosen.map(({ rawId, pid, summary, native, cwd, mtimeMs, running, hasTranscript }) => {
-      const transcript = transcriptOf(rawId, native || null)
-      if (!running) void readNativeError(rawId, native, transcript)
-      const { steps, history } = transcript
-      const parsed = mapSteps(rawId, steps, false)
+      const parsed = listSummaryOf(rawId, pid, native || null, running)
       if (!lastPushedSeq.has(pid)) lastPushedSeq.set(pid, parsed.toSeq)
-      if (!lastPushedHistory.has(pid)) lastPushedHistory.set(pid, history)
-      let status = running ? 'working' : transcriptStatus(steps, native)
+      if (!lastPushedHistory.has(pid)) lastPushedHistory.set(pid, parsed.history)
+      let status = running ? 'working' : parsed.status
       if (!hasTranscript && !running) {
         if (completedTurns.has(pid)) status = 'done'
         else if (createdAt.has(rawId)) status = 'idle'
@@ -1060,7 +1160,7 @@ export function createAgyRuntime(options = {}) {
         status,
         updated_at: new Date(mtimeMs).toISOString(),
         rev: Math.max(1, parsed.toSeq),
-        last_text: (hasTranscript || steps.length > 0) ? parsed.lastText : snippet(summary?.Preview || ''),
+        last_text: (hasTranscript || parsed.hasSteps) ? parsed.lastText : snippet(summary?.Preview || ''),
         model,
         launcher: 'agy',
         agent_label: LABEL,
@@ -1094,6 +1194,10 @@ export function createAgyRuntime(options = {}) {
     await readNativeError(rawId)
     const { steps, history } = transcriptOf(rawId)
     const { items: allItems, toSeq } = mapSteps(rawId, steps, false)
+    if (params?.user_inputs === true) {
+      const inputs = allItems.filter((it) => it.role === 'user' && (it.kind === 'text' || it.kind === 'image') && !it.tool_use_id)
+      return { items: inputs, has_more: false, from_seq: inputs[0]?.seq ?? 0, to_seq: toSeq, history }
+    }
     return page(allItems, params, { history, toSeq })
   }
 
@@ -1457,6 +1561,7 @@ export function createAgyRuntime(options = {}) {
   }
 
   function launchTurn(rawId, pid, entry, { applyOptions = false } = {}) {
+    clearCancelSettlePoll(rawId)
     const pollTimer = setInterval(() => syncTranscriptAppend(rawId), 400)
     const turnToken = Symbol('turn')
     const turn = {
@@ -1571,6 +1676,9 @@ export function createAgyRuntime(options = {}) {
               completedTurns.add(pid)
               syncTranscriptAppend(rawId)
               rt.sessionsChanged(0)
+              if (wasCancelled && !stopped && !archived.has(rawId) && nativeWorking(readConversationStates().get(rawId))) {
+                scheduleCancelSettlePoll(rawId)
+              }
               if (awaitExport && turn.exportedBaseMax !== undefined) {
                 scheduleExportPoll(rawId, turn.exportedBaseMax, expectReply)
               }
@@ -1729,10 +1837,53 @@ export function createAgyRuntime(options = {}) {
 
   async function interrupt(params) {
     const rawId = ownedId(params.session_id)
+    const pid = toPersonaId(rawId)
     return busyCall(async () => {
-      if (activeTurns.has(toPersonaId(rawId))) cancelling.add(rawId)
+      const turn = activeTurns.get(pid)
+      if (turn) cancelling.add(rawId)
       withdrawPermissionAsks(rawId, 'interrupted')
+      if (promptTurns.has(pid)) rt.streamEnd(pid)
       await acp.cancel(rawId)
+      if (archived.has(rawId)) {
+        if (turn?.promise && interruptSettleMs > 0) {
+          await Promise.race([
+            turn.promise.catch(() => {}),
+            new Promise((r) => setTimeout(r, interruptSettleMs)),
+          ])
+        }
+        return { ok: true }
+      }
+      const deadline = Date.now() + interruptSettleMs
+      if (turn?.promise && interruptSettleMs > 0) {
+        await Promise.race([
+          turn.promise.catch(() => {}),
+          new Promise((r) => setTimeout(r, Math.max(1, deadline - Date.now()))),
+        ])
+      }
+      let settled = false
+      for (;;) {
+        if (stopped || archived.has(rawId) || activeTurns.has(pid) || (queuedTurns.get(pid)?.length ?? 0) > 0) break
+        if (!nativeWorking(readConversationStates().get(rawId))) {
+          settled = true
+          break
+        }
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) break
+        await new Promise((r) => setTimeout(r, Math.min(cancelPollMs, remaining)))
+      }
+      if (settled) {
+        clearCancelSettlePoll(rawId)
+        syncTranscriptAppend(rawId)
+        const beforePush = listSeq
+        await rt.pushNow()
+        if (listSeq === beforePush) await rt.pushNow()
+        return { ok: true, settled: true }
+      }
+      if (!stopped && !archived.has(rawId) && !activeTurns.has(pid) && !(queuedTurns.get(pid)?.length ?? 0)) {
+        scheduleCancelSettlePoll(rawId)
+      }
+      rt.sessionsChanged(0)
+      return { ok: true }
     })
   }
 
@@ -1752,7 +1903,9 @@ export function createAgyRuntime(options = {}) {
       queuedTurns.delete(pid)
       sendNowRequested.delete(pid)
       clearExportPoll(rawId)
+      clearCancelSettlePoll(rawId)
       unexportedTurns.delete(rawId)
+      listSummaryCache.delete(rawId)
       removePolicy(policyRoot, rawId)
       await interrupt(params)
       await acp.closeSession(rawId)
@@ -1910,6 +2063,9 @@ export function createAgyRuntime(options = {}) {
     }
     for (const timer of exportPolls.values()) clearInterval(timer)
     exportPolls.clear()
+    for (const timer of cancelSettlePolls.values()) clearInterval(timer)
+    cancelSettlePolls.clear()
+    listSummaryCache.clear()
     activeTurns.clear()
     promptTurns.clear()
     startingTurns.clear()

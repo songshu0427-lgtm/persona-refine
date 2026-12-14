@@ -735,8 +735,12 @@ export function createDesktopRuntime({
     },
 
     items(params) {
-      const { items, toSeq, history } = transcript(params.session_id)
-      return page(items, params, { toSeq, history })
+      const { items: allItems, toSeq, history } = transcript(params.session_id)
+      if (params?.user_inputs === true) {
+        const inputs = allItems.filter(it => it.role === 'user' && (it.kind === 'text' || it.kind === 'image') && !it.tool_use_id)
+        return { items: inputs, has_more: false, from_seq: inputs[0]?.seq ?? 0, to_seq: toSeq, history }
+      }
+      return page(allItems, params, { toSeq, history })
     },
 
     cursor(sessionId) {

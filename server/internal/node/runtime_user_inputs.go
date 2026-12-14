@@ -34,7 +34,9 @@ func (n *Node) runtimeUserInputs(ctx context.Context, sid string, read func(any)
 				return proto.UserInputIndex{}, err
 			}
 			params := map[string]any{"session_id": sid, "limit": 500, "lazy_images": true}
-			if before > 0 {
+			if before == 0 {
+				params["user_inputs"] = true
+			} else {
 				params["before_seq"] = before
 			}
 			raw, err := read(params)
