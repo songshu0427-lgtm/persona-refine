@@ -161,15 +161,13 @@ func (n *Node) rewind(ctx context.Context, id string, o rewindOpts) (map[string]
 	}
 	// Typing into the pane: one thing at a time (a message sent meanwhile would land in the panel).
 	defer n.typing.lock(id)()
-	if n.isAssistantSession(id) {
-		return nil, rewindError(rewindUnsupported, "助手的对话不能回退。")
-	}
 	if s, h, ok := n.runtimes.rowOf(id); ok {
 		h.mu.Lock()
 		supported := h.hello.Caps.Rewind
 		h.mu.Unlock()
 		// Files only where the row offers them (capabilities.rewind_code, from what the runtime's agent can do).
-		code := s.Capabilities != nil && s.Capabilities.RewindCode != nil && *s.Capabilities.RewindCode
+		// Assistant sessions on native runtimes support conversation-only rewind, never code restoration.
+		code := !n.isAssistantSession(id) && s.Capabilities != nil && s.Capabilities.RewindCode != nil && *s.Capabilities.RewindCode
 		if !supported || s.IsSubagent || strings.Contains(id, subagentSep) || o.Restore != RestoreConversation && !code ||
 			s.Capabilities != nil && s.Capabilities.Rewind != nil && !*s.Capabilities.Rewind {
 			return nil, rewindError(rewindUnsupported, "This session does not support the requested rewind.")
@@ -186,6 +184,9 @@ func (n *Node) rewind(ctx context.Context, id string, o rewindOpts) (map[string]
 		}
 		err := h.peer.Call(cctx, "session.rewind", params, &res)
 		return res, err
+	}
+	if n.isAssistantSession(id) {
+		return nil, rewindError(rewindUnsupported, "助手的对话不能回退。")
 	}
 	if _, known := n.codexSource(id); known {
 		return n.rewindCodex(ctx, id, o)

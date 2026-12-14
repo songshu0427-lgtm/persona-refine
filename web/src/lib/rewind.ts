@@ -32,9 +32,11 @@ export interface RewindResult {
 }
 
 /** One message of yours, as Claude Code lists it in /rewind: the lines of one transcript entry are one message. */
-interface Prompt {
+export interface Prompt {
   id: string; // the first item of the entry: UserMessage.id
   raw: string;
+  /** Attached user image items in this entry, when recalled for edit-last. */
+  images?: Item[];
 }
 
 const entryOf = (it: Pick<Item, "id">) => it.id.split("#")[0];
@@ -57,13 +59,14 @@ export function promptsOf(items: Item[]): Prompt[] {
 }
 
 /** Only the actual last prompt can be recalled. Do not skip image-only, injected or incomplete inputs and rewind
- *  an earlier turn instead. Binary images cannot be restored by the text draft path. */
+ *  an earlier turn instead. Text+image entries carry their image items so the composer can restore them on recall. */
 export function lastEditablePrompt(items: Item[]): Prompt | null {
   const last = promptsOf(items).at(-1);
   if (!last?.raw.trim()) return null;
   const blocks = items.filter((it) => entryOf(it) === entryOf(last));
-  if (blocks.some((it) => it.kind === "image" || it.full_size || it.from || injectedOf(it) || sourceOf(it, null))) return null;
-  return last;
+  if (blocks.some((it) => it.full_size || it.from || injectedOf(it) || sourceOf(it, null))) return null;
+  const images = blocks.filter((it) => it.kind === "image" && !it.tool_use_id);
+  return images.length ? { ...last, images } : last;
 }
 
 const squash = (s: string) => s.replace(/\s+/g, "");
@@ -82,13 +85,14 @@ export function rewindTarget(items: Item[], messageId: string): RewindTarget | n
 }
 
 /** Why "Rewind to here" is off for this session ("" when it is on). Short: it is the hint on the menu row. */
-export function rewindBlock(session: Session | undefined, busy: boolean): string {
+export function rewindBlock(session: Session | undefined, busy: boolean, ignoreWorking = false): string {
+  const nativeRewind = session?.capabilities?.rewind === true;
   const supported = session?.capabilities?.rewind ?? Boolean(session && !session.source_kind && (!session.agent || session.agent === "claude"));
-  if (!session || session.assistant || !supported) return t("rewind.unsupported");
+  if (!session || (session.assistant && !nativeRewind) || !supported) return t("rewind.unsupported");
   const state = stateOf(session);
   if (state === "offline" || session.starting) return stateName("offline");
   if (state === "needs_you" || (session.pending_interactions ?? 0) > 0) return stateName("needs_you");
-  if (busy || state === "working") return stateName("working");
+  if (!ignoreWorking && (busy || state === "working")) return stateName("working");
   return "";
 }
 

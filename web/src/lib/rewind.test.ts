@@ -45,6 +45,7 @@ describe("rewindBlock", () => {
     expect(rewindBlock(session({ agent: "codex" }), false)).toBe("不支持回退");
     expect(rewindBlock(session({ source_kind: "claude_bg" }), false)).toBe("不支持回退");
     expect(rewindBlock(session({ assistant: true }), false)).toBe("不支持回退");
+    expect(rewindBlock(session({ assistant: true, capabilities: { rewind: true } }), false)).toBe("");
     expect(rewindBlock(session({ state: "working" }), false)).toBe("工作中");
     expect(rewindBlock(session(), true)).toBe("工作中");
     expect(rewindBlock(session({ state: "needs_you" }), false)).toBe("需要你");
@@ -71,8 +72,9 @@ describe("the last editable prompt", () => {
     expect(lastEditablePrompt([user("a#0", "Earlier"), user("b#0", "Last", extra)])).toBeNull();
   });
 
-  it("refuses a text entry with a binary image", () => {
-    expect(lastEditablePrompt([user("a#0", "Look at this"), { id: "a#1", seq: 1, role: "user", kind: "image" }])).toBeNull();
+  it("recalls a text entry with attached images so the composer can restore them", () => {
+    const img: Item = { id: "a#1", seq: 1, role: "user", kind: "image" };
+    expect(lastEditablePrompt([user("a#0", "Look at this"), img])).toEqual({ id: "a#0", raw: "Look at this", images: [img] });
   });
 
   it("refuses inbound provenance carried only in durable or legacy context tags", () => {

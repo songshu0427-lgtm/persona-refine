@@ -715,7 +715,7 @@ export const Composer = memo(function Composer({
   // second Stop sits left of voice (cindy's mainSlotIsStop / showSecondaryStop)
   const showStop = working && !typed && onStop;
   const secondStop = Boolean(working && typed && onStop && !blocked);
-  const queues = Boolean(working || needsYou);
+  const queues = Boolean((working || needsYou) && !editingLast);
   // an empty box and an idle agent: voice takes the send button's place (it would be off anyway), as on iOS
   const roundVoice = voice?.mode === "start" && !canSend && !showStop && !blocked && !disabled;
 

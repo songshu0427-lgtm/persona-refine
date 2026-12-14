@@ -57,7 +57,7 @@ function messageActions(chat: ChatActions | null, text: string, isUser: boolean,
   }
   out.push(...messageContextActions(text, chat, forward));
   if (chat?.canCompose && isUser) {
-    const canEditLast = Boolean(messageId && chat.editLast && chat.editLast.id === messageId);
+    const canEditLast = Boolean(messageId && chat.editLast && (chat.editLast.id === messageId || chat.editLast.id.split("#")[0] === messageId.split("#")[0]));
     out.push({
       key: "edit",
       label: t(canEditLast ? "rewind.edit_last" : "chat-messageactions.edit"),

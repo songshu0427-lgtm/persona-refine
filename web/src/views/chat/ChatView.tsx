@@ -4,7 +4,8 @@ import { useAssistantTitle, useManagerOffline } from "../ManagerParts";
 import { LinkManager, useShownManager } from "../../lib/manager-choice";
 import { alsoOpenText } from "../../lib/engines";
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, errorText, fullItem, pastHub, sessionPath } from "../../lib/api";
+import { api, ApiError, errorText, fullItem, imageURL, pastHub, sessionPath } from "../../lib/api";
+import { imagePayload, MAX_IMAGE } from "../../lib/attachments";
 import { attentionReason, externalLink, failureReason, isStoppedAgent, resumeCommand, sessionCan, sessionCanRename, sessionDeletable, sessionMenuActions, sourceSubtitle, sessionTitle, shortPath, stateOf, tabLabel, uuid } from "../../lib/format";
 import { conversationPage } from "../../lib/conversation-page";
 import { navigate, type SessionView } from "../../lib/router";
@@ -595,12 +596,13 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
   // "Rewind to here" (#2436): offered on your messages of a session in a terminal; off with a reason while it cannot. Live
   // (chat-actions.ts): it changes with every turn, and in `actions` it would render every message's actions again.
   const rewindOff = rewindBlock(session, working);
+  const rewindBaseOff = rewindBlock(session, false, true);
   const [rewindLive] = useState(() => liveValue(rewindOff));
   useLayoutEffect(() => rewindLive.set(rewindOff), [rewindLive, rewindOff]);
-  const canRewind = canCompose && !assistant;
-  // Legacy terminals retain both choices. Native rewind needs explicit file-restoration support.
-  const rewindCode = session?.capabilities?.rewind_code ?? !session?.capabilities?.rewind;
   const rewindDeclared = session?.capabilities?.rewind === true;
+  const canRewind = canCompose && (!assistant || rewindDeclared);
+  // Legacy terminals retain both choices. Native rewind needs explicit file-restoration support.
+  const rewindCode = !assistant && (session?.capabilities?.rewind_code ?? !session?.capabilities?.rewind);
   // Edit last message (#2945) and ↑ in an empty box (#4503), Slack's way: ↑, Esc twice or the safeguards card's button put
   // the last prompt in the box with an "Editing" bar, and the conversation-only rewind to before it runs when the edit is
   // sent (commitEdit), so starting or cancelling an edit changes nothing on the computer. One edit, of this conversation:
@@ -612,13 +614,40 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
   const editNow = useRef(editing);
   editNow.current = editing;
   const editLastMessage = useCallback(() => {
-    if (editLastBusy.current || !canRewind || rewindLive.get() || noRow || tr.loading || tr.error) return;
+    const cur = getSession(mid, sid);
+    const blockedNow = rewindLive.get();
+    const canInterruptNow = rewindDeclared && !rewindBlock(cur, false, true) && stateOf(cur) === "working";
+    if (editLastBusy.current || !canRewind || (blockedNow && !canInterruptNow) || noRow || tr.loading || tr.error) return;
     const all = promptsOf(items.current);
     const last = lastEditablePrompt(items.current);
     if (!last) return;
-    setEditTarget({ key: draftKey, id: last.id, raw: last.raw, count: all.length });
+    const nextTarget = { key: draftKey, id: last.id, raw: last.raw, count: all.length };
+    setEditTarget(nextTarget);
     sendDraft(draftKey, { type: "replace", text: last.raw, edit: true });
-  }, [canRewind, rewindLive, noRow, tr.loading, tr.error, draftKey]);
+    if (last.images?.length) {
+      const stillEditing = () => editNow.current?.key === nextTarget.key && editNow.current?.raw === nextTarget.raw;
+      void (async () => {
+        for (let i = 0; i < last.images!.length; i++) {
+          const im = last.images![i];
+          if (!stillEditing()) return;
+          if (im.image?.data && im.image?.mime) {
+            sendDraft(draftKey, { type: "image", image: { name: `image-${i + 1}.${im.image.mime.split("/")[1] || "png"}`, mime: im.image.mime, data: im.image.data } });
+            continue;
+          }
+          try {
+            const r = await fetch(imageURL(mid, sid, im.id));
+            if (!r.ok || !stillEditing()) continue;
+            const blob = await r.blob();
+            if (!blob.type.startsWith("image/") || blob.size > MAX_IMAGE || !stillEditing()) continue;
+            const ext = blob.type.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "png";
+            const name = `image-${i + 1}.${ext}`;
+            const payload = await imagePayload(new File([blob], name, { type: blob.type }));
+            if (stillEditing()) sendDraft(draftKey, { type: "image", image: { name, ...payload } });
+          } catch {}
+        }
+      })();
+    }
+  }, [mid, sid, canRewind, rewindDeclared, rewindLive, noRow, tr.loading, tr.error, draftKey]);
   const commitEdit = useCallback(async (): Promise<boolean | { clearDraft: string }> => {
     const target = editNow.current;
     if (!target) return true;
@@ -632,20 +661,34 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
       toast(t("rewind.edit_ended"), "info");
       return false;
     }
-    const block = rewindLive.get();
-    if (block) {
-      toast(t("rewind.edit_wait", { reason: block }), "error");
-      return false;
-    }
     const at = rewindTarget(items.current, latest.id);
     if (!at) {
       setEditTarget(null);
       toast(t("rewind.no_text"), "error");
       return false;
     }
+    let block = rewindLive.get();
+    const curNow = getSession(mid, sid);
+    const needsInterrupt = Boolean(block && rewindDeclared && !rewindBlock(curNow, false, true) && stateOf(curNow) === "working");
+    if (block && !needsInterrupt) {
+      toast(t("rewind.edit_wait", { reason: block }), "error");
+      return false;
+    }
     editLastBusy.current = true;
     setEditingLast(true);
     try {
+      if (needsInterrupt) {
+        await apiOp(`${sessionPath(mid, sid)}/interrupt`, { method: "POST", timeout: pastHub(90_000) });
+        const deadline = Date.now() + 20_000;
+        while (Date.now() < deadline && stateOf(getSession(mid, sid)) === "working") {
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        block = rewindBlock(getSession(mid, sid), false);
+        if (block) {
+          toast(t("rewind.edit_wait", { reason: block }), "error");
+          return false;
+        }
+      }
       const res = await rewindSession(mid, sid, at, "conversation");
       setEditTarget((cur) => (cur?.key === target.key && (cur.id === target.id || cur.id === latest.id) ? null : cur));
       // Claude puts the old prompt back into its box a moment after the rewind answers, even when the node saw it empty
@@ -680,6 +723,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
   const editProp = useMemo(() => (editing ? { commit: commitEdit, cancel: () => setEditTarget(null) } : undefined), [editing, commitEdit]);
   const editableLast = useMemo(() => lastEditablePrompt(tr.items), [tr.items]);
   const onEditLastMessage = canRewind && !rewindOff && !noRow && !tr.loading && !tr.error && !editingLast && editableLast ? editLastMessage : undefined;
+  const canEditLastBubble = canRewind && (!rewindOff || (rewindDeclared && !rewindBaseOff && (working || state === "working"))) && !noRow && !tr.loading && !tr.error && !editingLast && Boolean(editableLast);
   // the chat a forward comes from, read when Forward is picked (lib/forward.ts): a push does not draw every message again
   const forwardChat = useRef<{ session?: Session; title: string }>({ title });
   forwardChat.current = { session: session ?? archivedHere ?? undefined, title };
@@ -705,9 +749,9 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
       fork: canFork ? (itemId: string) => void forkAt(mid, sid, itemId, Boolean(assistant), session?.manager) : undefined,
       assistant: Boolean(assistant),
       rewind: canRewind ? { block: rewindLive, code: rewindCode, run: (messageId, text, restore) => rewindTo(mid, sid, draftKey, items.current, messageId, text, restore, rewindDeclared) } : undefined,
-      editLast: onEditLastMessage && editableLast ? { id: editableLast.id, run: onEditLastMessage } : undefined,
+      editLast: canEditLastBubble && editableLast ? { id: editableLast.id, run: editLastMessage } : undefined,
     }),
-    [draftKey, title, canCompose, canFork, canRewind, rewindCode, rewindDeclared, rewindLive, onEditLastMessage, editableLast, mid, sid, assistant, persona.name, forwardFrom, picker],
+    [draftKey, title, canCompose, canFork, canRewind, rewindCode, rewindDeclared, rewindLive, canEditLastBubble, editLastMessage, editableLast, mid, sid, assistant, persona.name, forwardFrom, picker],
   );
   // the assistant works on any computer, so its @ menu offers workspaces too
   const shownManager = useShownManager();

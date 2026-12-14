@@ -179,7 +179,27 @@ test('a companion restart preserves an empty native trajectory with no steps fie
   const page = await node.peer.call('session.items', { session_id: SESSION })
   assert.deepEqual(page.items, [])
   assert.ok(page.history.endsWith(':cut:0'))
-  assert.equal(calls().filter((c) => c.method === 'GetCascadeTrajectory').length, 2, 'restart verification uses bounded step probe instead of full GetCascadeTrajectory')
+  assert.equal(calls().filter((c) => c.method === 'GetCascadeTrajectory').length, 1, 'post-rewind and restart verification use bounded step probes instead of full GetCascadeTrajectory')
+})
+
+test('assistant conversations support conversation-only rewind with wrapped persona-context prompts', async (t) => {
+  const { node, db, transcript, nativeFile, rewind } = await fixture(t)
+  const assistantDir = join(tmpdir(), 'agy-rewind-asst', '.persona', 'assistant')
+  const wrapped = '<USER_REQUEST>\n<persona-context>\n实时快照\n</persona-context>\n\nEdit me please\n</USER_REQUEST>'
+  const asstRecords = [
+    ...records.slice(0, 2),
+    { step_index: 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: at, content: wrapped },
+    { step_index: 3, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: at, content: 'Done' },
+  ]
+  writeFileSync(transcript, asstRecords.map((r) => JSON.stringify(r)).join('\n') + '\n')
+  const snap = JSON.parse(readFileSync(nativeFile, 'utf8'))
+  snap.trajectory.steps[2].userInput.items = [{ text: wrapped }]
+  writeFileSync(nativeFile, JSON.stringify(snap))
+  db.prepare('UPDATE conversation_summaries SET workspace_uris = ?').run(JSON.stringify([`file://${assistantDir}`]))
+  const res = await rewind({ prompt: 'Edit me please', occurrence: 1, prompts_after: 0 })
+  assert.equal(res.input_cleared, true)
+  const page = await node.peer.call('session.items', { session_id: SESSION })
+  assert.deepEqual(page.items.map((i) => i.text), ['Repeat', 'First answer'])
 })
 
 test('lagging conversation_summaries step_count verifies once via bounded step probe and never calls GetCascadeTrajectory', async (t) => {

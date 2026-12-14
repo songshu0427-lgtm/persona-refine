@@ -1767,7 +1767,7 @@ export function createAgyRuntime(options = {}) {
   async function rewindConversation(params) {
     const rawId = ownedId(params.session_id)
     const pid = toPersonaId(rawId)
-    if (params.restore !== 'conversation' || assistants.has(pid) || isAssistantDir(sessionCwds.get(rawId) || '')) {
+    if (params.restore !== 'conversation') {
       throw new RpcError('This session supports conversation rewind', 'rewind_unsupported')
     }
     if (typeof params.prompt !== 'string' || !params.prompt.trim() || !Number.isInteger(params.occurrence) || params.occurrence < 1 ||
@@ -1810,8 +1810,11 @@ export function createAgyRuntime(options = {}) {
       lastPushedSeq.set(pid, stepsToItems(before.steps).toSeq)
       await acp.nativeRequest('RevertToCascadeStep', { cascadeId: rawId, stepIndex: target.index - 1,
         conversationOnly: true, suppressErrorStep: true })
-      const after = await acp.nativeRequest('GetCascadeTrajectory', { cascadeId: rawId, disableRehydration: true })
-      if (after.trajectory?.cascadeId !== rawId || (after.trajectory.steps || []).length !== target.index) {
+      const afterOffset = target.index > 0 ? target.index - 1 : 0
+      const after = await acp.nativeRequest('GetCascadeTrajectorySteps', { cascadeId: rawId, stepOffset: afterOffset, disableRehydration: true })
+      const afterSteps = after.steps || []
+      const afterExact = target.index === 0 ? afterSteps.length === 0 : afterSteps.length === 1
+      if (!afterExact) {
         throw new RpcError('The native conversation changed during rewind. Reload its history', 'rewind_failed')
       }
       cutChecked.delete(rawId)

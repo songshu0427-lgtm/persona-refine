@@ -242,6 +242,61 @@ describe("editing the last Claude prompt (#2945, #4503)", () => {
     expect(messages()).toHaveLength(1);
   });
 
+  it("edits the last message with rewind on an assistant session that declares native rewind, even with attached images", async () => {
+    fetcher.mockImplementation(async (url) => (String(url).endsWith("/rewind") ? rewound() : new Response("{}")));
+    const img: Item = { id: "u2#1", seq: 3, role: "user", kind: "image", image: { mime: "image/png", data: "iVBORw0KGgo=" } };
+    transcript.items = [...items().slice(0, 3), img, items()[3]];
+    captured.session = {
+      ...captured.session,
+      assistant: true,
+      capabilities: { read: true, send: true, interrupt: true, rewind: true, rewind_code: false },
+    };
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await flush();
+    const pencils = [...host.querySelectorAll<HTMLButtonElement>(`[data-side-bar] button[aria-label="${t("rewind.edit_last")}"]`)];
+    expect(pencils).toHaveLength(1);
+    act(() => pencils[0].click());
+    await flush();
+    expect(bar()).not.toBeNull();
+    typeInto("Fixed typo on assistant");
+    act(() => sendButton().click());
+    await flush();
+    expect(rewinds()).toHaveLength(1);
+    await flush();
+    expect(messages()).toHaveLength(1);
+  });
+
+  it("auto-interrupts a working native-rewind session when editing the last message via the hover pencil", async () => {
+    fetcher.mockImplementation(async (url) => {
+      if (String(url).endsWith("/interrupt")) {
+        captured.session = { ...captured.session, status: "idle", state: "idle" };
+        return new Response(JSON.stringify({ ok: true }));
+      }
+      return String(url).endsWith("/rewind") ? rewound() : new Response("{}");
+    });
+    transcript.items = items().slice(0, 3);
+    captured.session = {
+      ...captured.session,
+      status: "working",
+      state: "working",
+      capabilities: { read: true, send: true, interrupt: true, rewind: true, rewind_code: false },
+    };
+    act(() => root.render(<ChatView mid="hub" sid="c1" />));
+    await flush();
+    const pencils = [...host.querySelectorAll<HTMLButtonElement>(`[data-side-bar] button[aria-label="${t("rewind.edit_last")}"]`)];
+    expect(pencils).toHaveLength(1);
+    act(() => pencils[0].click());
+    await flush();
+    expect(bar()).not.toBeNull();
+    typeInto("Fixed while working");
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!.click());
+    await act(async () => { await new Promise((r) => setTimeout(r, 150)); });
+    await flush();
+    expect(interrupts()).toHaveLength(1);
+    expect(rewinds()).toHaveLength(1);
+    expect(messages()).toHaveLength(1);
+  });
+
   // A model of the node and Claude seen live (#4605): the rewind answers at once, and Claude puts the old prompt back into
   // its input box a moment later. A message typed before that is glued after the old prompt; one typed after it is
   // refused (input_draft) unless it clears exactly that draft.
