@@ -117,6 +117,20 @@ describe("buildNotebookTasks", () => {
     expect(list[0].tone).toBe("attn");
     expect(list[1].tone).toBe("active");
     expect(list[1].agents[0].machineName).toBe("ARM DevBox");
+
+    // Dismissing an idle or working agent hides it unless it has a pending ask card
+    const dismissed = new Map<string, number>([
+      ["mac-local/s-idle-recent", now],
+      ["mac-local/s-attn", now],
+    ]);
+    const filtered = buildNotebookTasks({
+      markdownTasks: [md], todos, sessions, interactions, machines, mainSid: "main-sid", dismissedAgents: dismissed, now,
+    });
+    expect(filtered.map((t) => t.id)).toEqual([
+      "agent:mac-local/s-attn",
+      "md:webparser",
+      "todo:t-open",
+    ]);
   });
 });
 

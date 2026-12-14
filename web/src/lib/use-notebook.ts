@@ -43,8 +43,43 @@ interface NotebookSnapshot {
   revision: number;
 }
 
+const DISMISSED_KEY = "persona.notebook.dismissed.v1";
+
+function loadDismissed(): Map<string, number> {
+  try {
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(DISMISSED_KEY) : null;
+    if (!raw) return new Map();
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return new Map();
+    const out = new Map<string, number>();
+    const cutoff = Date.now() - 14 * 24 * 60 * 60 * 1000;
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === "number" && v > cutoff) out.set(k, v);
+    }
+    return out;
+  } catch {
+    return new Map();
+  }
+}
+
+function saveDismissed(map: ReadonlyMap<string, number>): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    if (map.size === 0) localStorage.removeItem(DISMISSED_KEY);
+    else localStorage.setItem(DISMISSED_KEY, JSON.stringify(Object.fromEntries(map)));
+  } catch {
+    // ignore
+  }
+}
+
 const listeners = new Set<() => void>();
 const fileCache = new Map<string, CachedMd>();
+let dismissedAgents: Map<string, number> | null = null;
+function getDismissedAgents(): Map<string, number> {
+  if (!dismissedAgents) dismissedAgents = loadDismissed();
+  return dismissedAgents;
+}
+
 let snapshot: NotebookSnapshot = {
   mdTasks: [],
   timers: [],
@@ -299,6 +334,47 @@ export async function removeNotebookTodo(todoId: string): Promise<void> {
   dropTodo(todoId);
 }
 
+/** Hides an unbound Agent row from the Notebook without touching or stopping the live Agent session. */
+export function dismissNotebookAgent(machineId: string, sessionId: string): void {
+  if (!machineId || !sessionId) return;
+  const next = new Map(getDismissedAgents());
+  next.set(`${machineId}/${sessionId}`, Date.now());
+  dismissedAgents = next;
+  saveDismissed(next);
+  setSnapshot({});
+}
+
+/** Restores all previously hidden unbound Agent rows back into the Notebook. */
+export function restoreDismissedNotebookAgents(): void {
+  dismissedAgents = new Map();
+  saveDismissed(dismissedAgents);
+  setSnapshot({});
+}
+
+/** Deletes or removes any NotebookTask: trashes `tasks/*.md`, deletes a Todo, or hides an unbound Agent. */
+export async function deleteNotebookTask(task: NotebookTask): Promise<"deleted" | "dismissed"> {
+  if (task.source === "todo" && task.todo) {
+    await removeNotebookTodo(task.todo.id);
+    return "deleted";
+  }
+  if (task.source === "markdown" && task.filePath) {
+    const mid = snapshot.machineId;
+    const tasksDir = snapshot.tasksDir;
+    if (!mid || !tasksDir) throw new Error("助手目录尚未就绪");
+    const { trashEntries } = await import("./file-ops");
+    await trashEntries(mid, [task.filePath], tasksDir);
+    fileCache.delete(task.filePath);
+    setSnapshot({ mdTasks: snapshot.mdTasks.filter((m) => m.filePath !== task.filePath) });
+    return "deleted";
+  }
+  const lead = task.agents[0];
+  if (lead?.machineId && lead.sessionId) {
+    dismissNotebookAgent(lead.machineId, lead.sessionId);
+    return "dismissed";
+  }
+  return "dismissed";
+}
+
 /** Hook returning the live unified NotebookTask list, timers, and refresh handle. */
 export function useNotebookData(opts: { mid?: string; assistantCwd?: string; mainSid?: string; active?: boolean; refreshSignal?: unknown }) {
   const snap = useSyncExternalStore(
@@ -347,6 +423,7 @@ export function useNotebookData(opts: { mid?: string; assistantCwd?: string; mai
     return [...detailed, ...sessionSummaries.filter((s) => !seen.has(`${s.machine_id}/${s.session_id}`))];
   }, [sessionsMap, sessionSummaries, features]);
 
+  const dismissed = getDismissedAgents();
   const tasks = useMemo(
     () =>
       buildNotebookTasks({
@@ -356,8 +433,9 @@ export function useNotebookData(opts: { mid?: string; assistantCwd?: string; mai
         interactions,
         machines,
         mainSid,
+        dismissedAgents: dismissed,
       }),
-    [snap.mdTasks, todos, allSessions, interactions, machines, mainSid],
+    [snap.mdTasks, snap.revision, todos, allSessions, interactions, machines, mainSid, dismissed],
   );
 
   return {
@@ -366,6 +444,7 @@ export function useNotebookData(opts: { mid?: string; assistantCwd?: string; mai
     loading: snap.loading,
     tasksDir: snap.tasksDir || (cwd ? joinPath(cwd, "tasks") : ""),
     machineId: mid,
+    dismissedCount: dismissed.size,
     refresh: () => void refreshNotebook(mid, cwd, true),
   };
 }

@@ -16,7 +16,7 @@ import {
 import { pinTimeInfo, removePin, useNotebookPins, type NotebookPin, type PinTimeGroup } from "../../lib/notebook-pins";
 import { openPanel } from "../../lib/panel";
 import { navigate } from "../../lib/router";
-import { archiveNotebookTask, createNotebookTask, toggleNotebookPhase } from "../../lib/use-notebook";
+import { archiveNotebookTask, createNotebookTask, deleteNotebookTask, restoreDismissedNotebookAgents, toggleNotebookPhase } from "../../lib/use-notebook";
 import type { Item } from "../../lib/types";
 import { Button, cx, IconButton, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -100,6 +100,7 @@ export interface NotebookCardProps {
   timers: NotebookTimer[];
   items: readonly Item[];
   loading: boolean;
+  dismissedCount?: number;
   drawer?: boolean;
   onClose: () => void;
   onRefresh: () => void;
@@ -114,6 +115,7 @@ export const NotebookCard = memo(function NotebookCard({
   timers,
   items,
   loading,
+  dismissedCount = 0,
   drawer = false,
   onClose,
   onRefresh,
@@ -203,6 +205,19 @@ export const NotebookCard = memo(function NotebookCard({
       toast(`已归档「${task.title}」`, "ok");
     } catch (e) {
       toast(e instanceof Error ? e.message : "归档失败", "error");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDelete = async (task: NotebookTask) => {
+    if (busyId) return;
+    setBusyId(task.id);
+    try {
+      const outcome = await deleteNotebookTask(task);
+      toast(outcome === "deleted" ? `已删除「${task.title}」` : `已从小本本移除「${task.title}」（原会话不受影响）`, "ok");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "删除失败", "error");
     } finally {
       setBusyId(null);
     }
@@ -427,19 +442,21 @@ export const NotebookCard = memo(function NotebookCard({
                             </span>
                           )}
                         </div>
-                        {(task.note || lead?.machineName) && (
+                        {(task.note || lead) && (
                           <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11.5px] text-ink-3">
                             {lead?.machineName && (
                               <span className="shrink-0 rounded bg-field px-1 py-px text-[10px] text-ink-2">
                                 {lead.machineName}
                               </span>
                             )}
-                            <span className="min-w-0 truncate">{task.note || lead?.title}</span>
+                            <span className="min-w-0 truncate">
+                              {task.note || (lead?.state === "working" ? "工作中…" : lead?.state === "needs_you" ? "等你处理" : "最近活跃")}
+                            </span>
                           </div>
                         )}
                       </button>
                       {/* Hover quick actions */}
-                      <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/nb:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
+                      <div className="absolute top-1 right-1 flex shrink-0 items-center gap-0.5 rounded-[7px] bg-surface/95 px-0.5 py-0.5 opacity-0 shadow-hairline backdrop-blur-xs transition-opacity group-hover/nb:opacity-100 focus-within:opacity-100 [@media(hover:none)]:static [@media(hover:none)]:bg-transparent [@media(hover:none)]:p-0 [@media(hover:none)]:opacity-100 [@media(hover:none)]:shadow-none">
                         {lead && lead.machineId && (
                           <button
                             type="button"
@@ -482,6 +499,19 @@ export const NotebookCard = memo(function NotebookCard({
                             <Icon name="check" size={13} />
                           </button>
                         )}
+                        <button
+                          type="button"
+                          disabled={busyId === task.id}
+                          title={task.source === "agent" ? "从小本本移除（不影响原会话）" : "删除"}
+                          aria-label={task.source === "agent" ? "从小本本移除" : "删除"}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDelete(task);
+                          }}
+                          className="flex size-6 items-center justify-center rounded-[6px] text-ink-3 hover:bg-hover-2 hover:text-red disabled:opacity-40"
+                        >
+                          <Icon name={task.source === "agent" ? "x" : "trash"} size={12} />
+                        </button>
                       </div>
                     </div>
 
@@ -527,6 +557,18 @@ export const NotebookCard = memo(function NotebookCard({
                 className="mt-0.5 rounded-[8px] px-2 py-1 text-center text-[11.5px] font-medium text-ink-3 hover:bg-hover hover:text-ink-2"
               >
                 展开全部（+{hiddenTasksCount} 条）
+              </button>
+            )}
+            {dismissedCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  restoreDismissedNotebookAgents();
+                  toast("已恢复小本本中移除的会话", "ok");
+                }}
+                className="mt-0.5 rounded-[8px] px-2 py-1 text-center text-[11px] text-ink-3 hover:bg-hover hover:text-ink-2"
+              >
+                恢复已移除会话（{dismissedCount}）
               </button>
             )}
           </div>

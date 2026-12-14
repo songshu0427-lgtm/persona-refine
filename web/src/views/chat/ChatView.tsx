@@ -2737,6 +2737,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
             timers={notebook.timers}
             items={tr.items}
             loading={notebook.loading}
+            dismissedCount={notebook.dismissedCount}
             drawer={notebookDrawer}
             onClose={toggleNotebook}
             onRefresh={notebook.refresh}

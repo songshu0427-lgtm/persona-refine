@@ -10,6 +10,7 @@ import { filterMessagesForTask } from "../../lib/assistant-notebook";
 import { openPanel } from "../../lib/panel";
 import {
   archiveNotebookTask,
+  deleteNotebookTask,
   toggleNotebookPhase,
   useMainNotebookBridge,
   useNotebookData,
@@ -85,6 +86,20 @@ export function NotebookFocusPanel({
     }
   };
 
+  const handleDelete = async () => {
+    if (archiving) return;
+    setArchiving(true);
+    try {
+      const outcome = await deleteNotebookTask(task);
+      toast(outcome === "deleted" ? `已删除「${task.title}」` : `已从小本本移除「${task.title}」（原会话不受影响）`, "ok");
+      onClose();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "删除失败", "error");
+    } finally {
+      setArchiving(false);
+    }
+  };
+
   const handleSend = async () => {
     const text = replyText.trim();
     if (!text || sending) return;
@@ -137,9 +152,15 @@ export function NotebookFocusPanel({
             )}
             {(task.source === "markdown" || task.source === "todo") && (
               <Button size="sm" tone="secondary" icon="check" disabled={archiving} onClick={() => void handleArchive()}>
-                {archiving ? "归档中…" : "完成归档"}
+                {archiving ? "处理中…" : "完成归档"}
               </Button>
             )}
+            <IconButton
+              icon={task.source === "agent" ? "x" : "trash"}
+              label={task.source === "agent" ? "从小本本移除（不影响原会话）" : "删除"}
+              disabled={archiving}
+              onClick={() => void handleDelete()}
+            />
           </div>
         }
         onClose={onClose}

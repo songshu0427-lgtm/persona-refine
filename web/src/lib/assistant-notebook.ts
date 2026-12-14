@@ -377,6 +377,8 @@ export interface BuildNotebookInput {
   interactions: Interaction[];
   machines: Machine[];
   mainSid?: string;
+  /** Dismissed unbound agents (`mid/sid` -> dismissedAt ms), hidden from Notebook unless newly asking. */
+  dismissedAgents?: ReadonlyMap<string, number>;
   now?: number;
 }
 
@@ -532,12 +534,17 @@ export function buildNotebookTasks(input: BuildNotebookInput): NotebookTask[] {
     if (claimed.has(key)) continue;
     const ref = makeAgentRef(s.machine_id, s.session_id);
     const updatedAt = sessionUpdatedMs(s);
+    const dismissedAt = input.dismissedAgents?.get(key);
+    if (dismissedAt && !ref.hasAsk) {
+      // Stay dismissed until explicitly restored, or until a fresh active turn starts after dismissal.
+      if (ref.state !== "working" || updatedAt <= dismissedAt + 60_000) continue;
+    }
     if (ref.hasAsk || ref.state === "needs_you" || ref.state === "working") {
       out.push({
         id: `agent:${key}`,
         source: "agent",
         title: ref.title,
-        note: ref.activity || ref.machineName,
+        note: ref.activity || "",
         tone: ref.hasAsk || ref.state === "needs_you" ? "attn" : "active",
         phases: [],
         progressDone: 0,
@@ -552,7 +559,7 @@ export function buildNotebookTasks(input: BuildNotebookInput): NotebookTask[] {
         id: `agent:${key}`,
         source: "agent",
         title: ref.title,
-        note: ref.activity || ref.machineName,
+        note: ref.activity || "",
         tone: "idle",
         phases: [],
         progressDone: 0,
