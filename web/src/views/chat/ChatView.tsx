@@ -2272,7 +2272,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
   const notebookFloating = Boolean(showNotebookFeature && notebookOpen && wideNotebook && !panel);
   const notebookDrawer = Boolean(showNotebookFeature && notebookOpen && !wideNotebook && !panel);
   const notebookBadgeTasks = useMemo(
-    () => (isMain ? notebook.tasks : filterTasksForConversation(notebook.tasks, sid, tr.items)),
+    () => filterTasksForConversation(notebook.tasks, sid, tr.items, { isMain }),
     [isMain, notebook.tasks, sid, tr.items],
   );
   const notebookActiveCount = useMemo(

@@ -726,9 +726,14 @@ export function filterMessagesForTask(task: NotebookTask, items: readonly Item[]
 }
 
 /** Filters `tasks` to those owned by or referenced in a specific Persona conversation (`sid`). */
-export function filterTasksForConversation(tasks: readonly NotebookTask[], sid: string, items: readonly Item[]): NotebookTask[] {
+export function filterTasksForConversation(
+  tasks: readonly NotebookTask[],
+  sid: string,
+  items: readonly Item[],
+  opts: { isMain?: boolean } = {},
+): NotebookTask[] {
   if (!sid) return [...tasks];
-  // Build a single lowercase haystack of text + tool inputs/outputs in this conversation so
+  // Build a single lowercase haystack of text + tool inputs in this conversation so
   // Agents started via `agent_start` (whose session ID appears in tool calls or replies) match automatically.
   const parts: string[] = [];
   for (const it of items) {
@@ -741,6 +746,8 @@ export function filterTasksForConversation(tasks: readonly NotebookTask[], sid: 
     if (task.conversation === sid) return true;
     if (task.conversation && task.conversation !== sid) return false;
     if (task.todo && (task.todo.origin === sid || task.todo.supervision?.supervisor === sid)) return true;
+    // Untagged `tasks/*.md` created by the main Super Agent belongs to main by default.
+    if (task.source === "markdown" && !task.conversation && opts.isMain) return true;
     if (!haystack) return false;
     for (const a of task.agents) {
       if (!a.sessionId) continue;
@@ -748,6 +755,9 @@ export function filterTasksForConversation(tasks: readonly NotebookTask[], sid: 
       if (haystack.includes(full)) return true;
       const shortId = full.replace(/^agy-/, "").slice(0, 8);
       if (shortId.length >= 8 && haystack.includes(shortId)) return true;
+    }
+    if (task.source === "markdown" && task.title.length >= 3 && haystack.includes(task.title.toLowerCase())) {
+      return true;
     }
     return false;
   });

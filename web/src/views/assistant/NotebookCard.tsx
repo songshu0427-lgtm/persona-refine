@@ -135,10 +135,10 @@ export const NotebookCard = memo(function NotebookCard({
   onJumpToItem,
 }: NotebookCardProps) {
   const [tab, setTab] = useState<NotebookTab>("tasks");
-  const [scope, setScope] = useState<"here" | "all">(() => (isMain ? "all" : "here"));
+  const [scope, setScope] = useState<"here" | "all">("here");
   useEffect(() => {
-    setScope(isMain ? "all" : "here");
-  }, [sid, isMain]);
+    setScope("here");
+  }, [sid]);
   const [expanded, setExpanded] = useState(() => {
     try {
       return localStorage.getItem(EXPANDED_STORAGE_KEY) === "1";
@@ -192,7 +192,7 @@ export const NotebookCard = memo(function NotebookCard({
   }, [drawer, onClose]);
 
   const artifacts = useMemo(() => extractTodayArtifacts(items), [items]);
-  const hereTasks = useMemo(() => filterTasksForConversation(tasks, sid, items), [tasks, sid, items]);
+  const hereTasks = useMemo(() => filterTasksForConversation(tasks, sid, items, { isMain }), [tasks, sid, items, isMain]);
   const scopedTasks = scope === "here" ? hereTasks : tasks;
   const visibleTasks = isExpanded ? scopedTasks : scopedTasks.slice(0, COMPACT_TASKS);
   const hiddenTasksCount = Math.max(0, scopedTasks.length - visibleTasks.length);
