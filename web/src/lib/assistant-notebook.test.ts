@@ -200,5 +200,14 @@ describe("helpers", () => {
       "agent:arm-devbox/agy-79442fbc-21ea-46b0-a533-1467d621e775",
       "md:t1",
     ]);
+
+    // Remembered agent IDs survive pagination/reload even when items[] no longer contain that turn
+    const remembered = filterTasksForConversation(tasks, "conv-mig", [], {
+      knownAgentIds: new Set(["agy-79442fbc-21ea-46b0-a533-1467d621e775"]),
+    });
+    expect(remembered.map((t) => t.id)).toEqual([
+      "agent:arm-devbox/agy-79442fbc-21ea-46b0-a533-1467d621e775",
+      "md:t1",
+    ]);
   });
 });

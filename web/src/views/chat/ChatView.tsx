@@ -2266,14 +2266,15 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
     mid,
     assistantCwd: session?.cwd,
     mainSid: sid,
+    items: tr.items,
     active: showNotebookFeature,
     refreshSignal: `${tr.items.length}:${state}`,
   });
   const notebookFloating = Boolean(showNotebookFeature && notebookOpen && wideNotebook && !panel);
   const notebookDrawer = Boolean(showNotebookFeature && notebookOpen && !wideNotebook && !panel);
   const notebookBadgeTasks = useMemo(
-    () => filterTasksForConversation(notebook.tasks, sid, tr.items, { isMain }),
-    [isMain, notebook.tasks, sid, tr.items],
+    () => filterTasksForConversation(notebook.tasks, sid, tr.items, { isMain, knownAgentIds: notebook.convAgentIds }),
+    [isMain, notebook.tasks, notebook.convAgentIds, sid, tr.items],
   );
   const notebookActiveCount = useMemo(
     () => notebookBadgeTasks.filter((task) => task.tone === "attn" || task.tone === "active").length,
@@ -2740,6 +2741,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
             isMain={isMain}
             draftKey={draftKey}
             tasks={notebook.tasks}
+            convAgentIds={notebook.convAgentIds}
             archivedFiles={notebook.archivedFiles}
             timers={notebook.timers}
             items={tr.items}

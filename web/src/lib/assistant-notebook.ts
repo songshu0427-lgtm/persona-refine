@@ -396,14 +396,17 @@ export interface BuildNotebookInput {
   interactions: Interaction[];
   machines: Machine[];
   mainSid?: string;
+  /** Session IDs known to belong to the current Persona conversation (exempt from global idle cap, 24h window). */
+  conversationAgentIds?: ReadonlySet<string>;
   /** Dismissed unbound agents (`mid/sid` -> dismissedAt ms), hidden from Notebook unless newly asking. */
   dismissedAgents?: ReadonlyMap<string, number>;
   now?: number;
 }
 
 const RECENT_IDLE_WINDOW_MS = 6 * 60 * 60 * 1000;
+const CONV_IDLE_WINDOW_MS = 24 * 60 * 60 * 1000;
 const RECENT_DONE_MD_MS = 24 * 60 * 60 * 1000;
-const MAX_RECENT_IDLE_AGENTS = 4;
+const MAX_RECENT_IDLE_AGENTS = 6;
 
 const TONE_RANK: Record<NotebookTone, number> = {
   attn: 0,
@@ -548,7 +551,8 @@ export function buildNotebookTasks(input: BuildNotebookInput): NotebookTask[] {
   }
 
   // 3. Live & recently-active unbound Agents
-  const idleCandidates: NotebookTask[] = [];
+  const convIdleCandidates: NotebookTask[] = [];
+  const globalIdleCandidates: NotebookTask[] = [];
   for (const s of input.sessions) {
     if (!isVisibleWorkerSession(s, input.mainSid)) continue;
     const key = `${s.machine_id}/${s.session_id}`;
@@ -560,6 +564,7 @@ export function buildNotebookTasks(input: BuildNotebookInput): NotebookTask[] {
       // Stay dismissed until explicitly restored, or until a fresh active turn starts after dismissal.
       if (ref.state !== "working" || updatedAt <= dismissedAt + 60_000) continue;
     }
+    const belongsToConv = Boolean(input.conversationAgentIds?.has(s.session_id));
     if (ref.hasAsk || ref.state === "needs_you" || ref.state === "working") {
       out.push({
         id: `agent:${key}`,
@@ -575,25 +580,43 @@ export function buildNotebookTasks(input: BuildNotebookInput): NotebookTask[] {
         updatedAt,
         completed: false,
       });
-    } else if (ref.state !== "offline" && updatedAt > 0 && now - updatedAt <= RECENT_IDLE_WINDOW_MS) {
-      idleCandidates.push({
-        id: `agent:${key}`,
-        source: "agent",
-        title: ref.title,
-        note: ref.activity || "",
-        tone: "idle",
-        phases: [],
-        progressDone: 0,
-        progressInProgress: 0,
-        progressTotal: 0,
-        agents: [ref],
-        updatedAt,
-        completed: false,
-      });
+    } else if (ref.state !== "offline" && updatedAt > 0) {
+      const age = now - updatedAt;
+      if (belongsToConv && age <= CONV_IDLE_WINDOW_MS) {
+        convIdleCandidates.push({
+          id: `agent:${key}`,
+          source: "agent",
+          title: ref.title,
+          note: ref.activity || "",
+          tone: "idle",
+          phases: [],
+          progressDone: 0,
+          progressInProgress: 0,
+          progressTotal: 0,
+          agents: [ref],
+          updatedAt,
+          completed: false,
+        });
+      } else if (age <= RECENT_IDLE_WINDOW_MS) {
+        globalIdleCandidates.push({
+          id: `agent:${key}`,
+          source: "agent",
+          title: ref.title,
+          note: ref.activity || "",
+          tone: "idle",
+          phases: [],
+          progressDone: 0,
+          progressInProgress: 0,
+          progressTotal: 0,
+          agents: [ref],
+          updatedAt,
+          completed: false,
+        });
+      }
     }
   }
-  idleCandidates.sort((a, b) => b.updatedAt - a.updatedAt);
-  out.push(...idleCandidates.slice(0, MAX_RECENT_IDLE_AGENTS));
+  globalIdleCandidates.sort((a, b) => b.updatedAt - a.updatedAt);
+  out.push(...convIdleCandidates, ...globalIdleCandidates.slice(0, MAX_RECENT_IDLE_AGENTS));
 
   out.sort((a, b) => TONE_RANK[a.tone] - TONE_RANK[b.tone] || b.updatedAt - a.updatedAt || a.title.localeCompare(b.title));
   return out;
@@ -725,12 +748,36 @@ export function filterMessagesForTask(task: NotebookTask, items: readonly Item[]
   return matched.slice(-max);
 }
 
+/** Extracts known worker session IDs referenced anywhere in `items` (text or tool_input). */
+export function extractReferencedSessionIds(items: readonly Item[], sessions: readonly Session[]): string[] {
+  if (!items.length || !sessions.length) return [];
+  const parts: string[] = [];
+  for (const it of items) {
+    if (it.text) parts.push(it.text);
+    if (it.tool_input) parts.push(JSON.stringify(it.tool_input));
+  }
+  if (!parts.length) return [];
+  const haystack = parts.join("\n").toLowerCase();
+  const matched: string[] = [];
+  const seen = new Set<string>();
+  for (const s of sessions) {
+    if (!s.session_id || s.assistant || seen.has(s.session_id)) continue;
+    const full = s.session_id.toLowerCase();
+    const shortId = full.replace(/^agy-/, "").slice(0, 8);
+    if (haystack.includes(full) || (shortId.length >= 8 && haystack.includes(shortId))) {
+      seen.add(s.session_id);
+      matched.push(s.session_id);
+    }
+  }
+  return matched;
+}
+
 /** Filters `tasks` to those owned by or referenced in a specific Persona conversation (`sid`). */
 export function filterTasksForConversation(
   tasks: readonly NotebookTask[],
   sid: string,
   items: readonly Item[],
-  opts: { isMain?: boolean } = {},
+  opts: { isMain?: boolean; knownAgentIds?: ReadonlySet<string> } = {},
 ): NotebookTask[] {
   if (!sid) return [...tasks];
   // Build a single lowercase haystack of text + tool inputs in this conversation so
@@ -748,6 +795,11 @@ export function filterTasksForConversation(
     if (task.todo && (task.todo.origin === sid || task.todo.supervision?.supervisor === sid)) return true;
     // Untagged `tasks/*.md` created by the main Super Agent belongs to main by default.
     if (task.source === "markdown" && !task.conversation && opts.isMain) return true;
+    if (opts.knownAgentIds && opts.knownAgentIds.size > 0) {
+      for (const a of task.agents) {
+        if (a.sessionId && opts.knownAgentIds.has(a.sessionId)) return true;
+      }
+    }
     if (!haystack) return false;
     for (const a of task.agents) {
       if (!a.sessionId) continue;

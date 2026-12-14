@@ -3,7 +3,7 @@
 // with one-click supervision, filtered main-chat stream for only this task, and a
 // quick follow-up composer (send directly to bound Agent or route through main chat).
 import { useMemo, useState } from "react";
-import { api, enc, errorText } from "../../lib/api";
+import { api, errorText, sessionPath } from "../../lib/api";
 import { clock, uuid } from "../../lib/format";
 import { openAgent } from "../../lib/handoff";
 import { filterMessagesForTask } from "../../lib/assistant-notebook";
@@ -137,7 +137,7 @@ export function NotebookFocusPanel({
     setSending(true);
     try {
       if (target === "agent" && primaryAgent?.machineId) {
-        await api(`/machines/${enc(primaryAgent.machineId)}/sessions/${enc(primaryAgent.sessionId)}/messages`, {
+        await api(`${sessionPath(primaryAgent.machineId, primaryAgent.sessionId)}/messages`, {
           method: "POST",
           json: { text, client_msg_id: uuid() },
         });
@@ -150,7 +150,7 @@ export function NotebookFocusPanel({
         bridge.sendToMain(`${prefix}${text}`);
         setReplyText("");
       } else {
-        await api(`/machines/${enc(mid)}/sessions/${enc(sid)}/messages`, {
+        await api(`${sessionPath(mid, sid)}/messages`, {
           method: "POST",
           json: { text: `[聚焦任务：${task.title}]\n${text}`, client_msg_id: uuid() },
         });

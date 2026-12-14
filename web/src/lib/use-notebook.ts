@@ -4,11 +4,12 @@
 // - shared reference to the main conversation's loaded transcript & jump-to-message callback
 // - in-place checkbox toggle, task creation, and archiving
 import { useEffect, useMemo, useSyncExternalStore } from "react";
-import { api, ApiError, enc } from "./api";
+import { api, ApiError, enc, sessionPath } from "./api";
 import { joinPath, type FileContent, type FsListing } from "./files";
 import {
   buildNotebookTasks,
   createTaskMarkdownTemplate,
+  extractReferencedSessionIds,
   parseTaskMarkdown,
   slugifyTaskName,
   toggleTaskMarkdownPhase,
@@ -52,20 +53,22 @@ interface NotebookSnapshot {
 
 const DISMISSED_PREFIX = "persona.notebook.dismissed.v1:";
 const LEGACY_DISMISSED_KEY = "persona.notebook.dismissed.v1";
+const CONV_AGENTS_PREFIX = "persona.notebook.conv-agents.v1:";
+const CONV_AGENTS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 function dismissedStorageKey(scope: string): string {
   return scope ? `${DISMISSED_PREFIX}${scope}` : LEGACY_DISMISSED_KEY;
 }
 
-function loadDismissed(scope: string): Map<string, number> {
+function loadTimestampMap(key: string, ttlMs: number): Map<string, number> {
   try {
     if (typeof localStorage === "undefined") return new Map();
-    const raw = localStorage.getItem(dismissedStorageKey(scope)) ?? (scope ? null : localStorage.getItem(LEGACY_DISMISSED_KEY));
+    const raw = localStorage.getItem(key);
     if (!raw) return new Map();
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return new Map();
     const out = new Map<string, number>();
-    const cutoff = Date.now() - 14 * 24 * 60 * 60 * 1000;
+    const cutoff = Date.now() - ttlMs;
     for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
       if (typeof v === "number" && v > cutoff) out.set(k, v);
     }
@@ -75,10 +78,9 @@ function loadDismissed(scope: string): Map<string, number> {
   }
 }
 
-function saveDismissed(scope: string, map: ReadonlyMap<string, number>): void {
+function saveTimestampMap(key: string, map: ReadonlyMap<string, number>): void {
   try {
     if (typeof localStorage === "undefined") return;
-    const key = dismissedStorageKey(scope);
     if (map.size === 0) localStorage.removeItem(key);
     else localStorage.setItem(key, JSON.stringify(Object.fromEntries(map)));
   } catch {
@@ -86,9 +88,22 @@ function saveDismissed(scope: string, map: ReadonlyMap<string, number>): void {
   }
 }
 
+function loadDismissed(scope: string): Map<string, number> {
+  const m = loadTimestampMap(dismissedStorageKey(scope), 14 * 24 * 60 * 60 * 1000);
+  if (m.size === 0 && !scope) return loadTimestampMap(LEGACY_DISMISSED_KEY, 14 * 24 * 60 * 60 * 1000);
+  return m;
+}
+
+function saveDismissed(scope: string, map: ReadonlyMap<string, number>): void {
+  saveTimestampMap(dismissedStorageKey(scope), map);
+}
+
 const listeners = new Set<() => void>();
 const fileCache = new Map<string, CachedMd>();
 const dismissedByScope = new Map<string, Map<string, number>>();
+const convAgentsByScope = new Map<string, Map<string, number>>();
+const historyScannedScope = new Set<string>();
+
 function getDismissedAgents(scope = ""): Map<string, number> {
   let m = dismissedByScope.get(scope);
   if (!m) {
@@ -96,6 +111,37 @@ function getDismissedAgents(scope = ""): Map<string, number> {
     dismissedByScope.set(scope, m);
   }
   return m;
+}
+
+function getConvAgents(scope: string): Map<string, number> {
+  if (!scope) return new Map();
+  let m = convAgentsByScope.get(scope);
+  if (!m) {
+    m = loadTimestampMap(`${CONV_AGENTS_PREFIX}${scope}`, CONV_AGENTS_TTL_MS);
+    convAgentsByScope.set(scope, m);
+  }
+  return m;
+}
+
+/** Remembers agent session IDs dispatched or referenced in Persona conversation `scope` across reloads. */
+export function noteConversationAgents(scope: string, agentIds: readonly string[]): boolean {
+  if (!scope || !agentIds.length) return false;
+  const cur = getConvAgents(scope);
+  let changed = false;
+  const now = Date.now();
+  const next = new Map(cur);
+  for (const id of agentIds) {
+    if (!id) continue;
+    const prev = next.get(id) ?? 0;
+    if (!prev || now - prev > 60_000) {
+      next.set(id, now);
+      if (!prev) changed = true;
+    }
+  }
+  convAgentsByScope.set(scope, next);
+  saveTimestampMap(`${CONV_AGENTS_PREFIX}${scope}`, next);
+  if (changed) setSnapshot({});
+  return changed;
 }
 
 let snapshot: NotebookSnapshot = {
@@ -464,7 +510,7 @@ export async function deleteNotebookTask(task: NotebookTask, scope = ""): Promis
 }
 
 /** Hook returning the live unified NotebookTask list, timers, and refresh handle. */
-export function useNotebookData(opts: { mid?: string; assistantCwd?: string; mainSid?: string; active?: boolean; refreshSignal?: unknown }) {
+export function useNotebookData(opts: { mid?: string; assistantCwd?: string; mainSid?: string; items?: readonly Item[]; active?: boolean; refreshSignal?: unknown }) {
   const snap = useSyncExternalStore(
     (l) => {
       listeners.add(l);
@@ -498,7 +544,7 @@ export function useNotebookData(opts: { mid?: string; assistantCwd?: string; mai
     };
   }, [active, mid, cwd]);
 
-  // Refresh when the main chat's turn count or state ticks
+  // Refresh when the chat's turn count or state ticks
   useEffect(() => {
     if (!active || !mid || !cwd || opts.refreshSignal === undefined) return;
     void refreshNotebook(mid, cwd, false);
@@ -512,7 +558,39 @@ export function useNotebookData(opts: { mid?: string; assistantCwd?: string; mai
   }, [sessionsMap, sessionSummaries, features]);
 
   const scope = opts.mainSid || "";
+
+  // Record agent IDs seen in currently-loaded transcript items so they survive page refreshes and pagination.
+  useEffect(() => {
+    if (!active || !scope || !opts.items?.length || !allSessions.length) return;
+    const found = extractReferencedSessionIds(opts.items, allSessions);
+    if (found.length > 0) noteConversationAgents(scope, found);
+  }, [active, scope, opts.items, allSessions]);
+
+  // One-time deeper backfill (last 150 items) per conversation so agents dispatched 15–60 minutes ago
+  // (just outside the initial loaded page) are immediately discovered for the "本对话" view.
+  useEffect(() => {
+    if (!active || !mid || !scope || !allSessions.length) return;
+    const scanKey = `${mid}/${scope}`;
+    if (historyScannedScope.has(scanKey)) return;
+    historyScannedScope.add(scanKey);
+    let cancelled = false;
+    void api<{ items?: Item[] }>(`${sessionPath(mid, scope)}/items?limit=150`)
+      .then((res) => {
+        if (cancelled || !res?.items?.length) return;
+        const found = extractReferencedSessionIds(res.items, allSessions);
+        if (found.length > 0) noteConversationAgents(scope, found);
+      })
+      .catch(() => {
+        historyScannedScope.delete(scanKey);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [active, mid, scope, allSessions.length]);
+
   const dismissed = getDismissedAgents(scope);
+  const convAgentIds = useMemo(() => new Set<string>(getConvAgents(scope).keys()), [scope, snap.revision]);
+
   const tasks = useMemo(
     () =>
       buildNotebookTasks({
@@ -522,10 +600,28 @@ export function useNotebookData(opts: { mid?: string; assistantCwd?: string; mai
         interactions,
         machines,
         mainSid,
+        conversationAgentIds: convAgentIds,
         dismissedAgents: dismissed,
       }),
-    [snap.mdTasks, snap.revision, todos, allSessions, interactions, machines, mainSid, dismissed],
+    [snap.mdTasks, snap.revision, todos, allSessions, interactions, machines, mainSid, convAgentIds, dismissed],
   );
+
+  // Only count dismissed agents that would still be visible right now if not dismissed
+  // (so aged-out idle sessions > 6h/24h never leave a stale "恢复已移除会话" footer button).
+  const activeDismissedCount = useMemo(() => {
+    if (dismissed.size === 0) return 0;
+    const withoutDismiss = buildNotebookTasks({
+      markdownTasks: snap.mdTasks,
+      todos,
+      sessions: allSessions,
+      interactions,
+      machines,
+      mainSid,
+      conversationAgentIds: convAgentIds,
+    });
+    const shownIds = new Set(tasks.map((t) => t.id));
+    return withoutDismiss.filter((t) => t.source === "agent" && !shownIds.has(t.id)).length;
+  }, [dismissed.size, snap.mdTasks, todos, allSessions, interactions, machines, mainSid, convAgentIds, tasks]);
 
   return {
     tasks,
@@ -534,7 +630,8 @@ export function useNotebookData(opts: { mid?: string; assistantCwd?: string; mai
     loading: snap.loading,
     tasksDir: snap.tasksDir || (cwd ? joinPath(cwd, "tasks") : ""),
     machineId: mid,
-    dismissedCount: dismissed.size,
+    convAgentIds,
+    dismissedCount: activeDismissedCount,
     refresh: () => void refreshNotebook(mid, cwd, true),
   };
 }

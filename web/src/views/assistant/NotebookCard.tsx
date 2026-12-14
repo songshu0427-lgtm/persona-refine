@@ -21,6 +21,7 @@ import {
   archiveNotebookTask,
   createNotebookTask,
   deleteNotebookTask,
+  noteConversationAgents,
   restoreArchivedTaskFile,
   restoreDismissedNotebookAgents,
   toggleNotebookPhase,
@@ -107,6 +108,7 @@ export interface NotebookCardProps {
   isMain?: boolean;
   draftKey: string;
   tasks: NotebookTask[];
+  convAgentIds?: ReadonlySet<string>;
   archivedFiles?: ArchivedTaskFile[];
   timers: NotebookTimer[];
   items: readonly Item[];
@@ -124,6 +126,7 @@ export const NotebookCard = memo(function NotebookCard({
   isMain = true,
   draftKey,
   tasks,
+  convAgentIds,
   archivedFiles = [],
   timers,
   items,
@@ -192,7 +195,10 @@ export const NotebookCard = memo(function NotebookCard({
   }, [drawer, onClose]);
 
   const artifacts = useMemo(() => extractTodayArtifacts(items), [items]);
-  const hereTasks = useMemo(() => filterTasksForConversation(tasks, sid, items, { isMain }), [tasks, sid, items, isMain]);
+  const hereTasks = useMemo(
+    () => filterTasksForConversation(tasks, sid, items, { isMain, knownAgentIds: convAgentIds }),
+    [tasks, sid, items, isMain, convAgentIds],
+  );
   const scopedTasks = scope === "here" ? hereTasks : tasks;
   const visibleTasks = isExpanded ? scopedTasks : scopedTasks.slice(0, COMPACT_TASKS);
   const hiddenTasksCount = Math.max(0, scopedTasks.length - visibleTasks.length);
@@ -310,6 +316,7 @@ export const NotebookCard = memo(function NotebookCard({
       return;
     }
     const lead = task.agents[0];
+    if (lead?.sessionId) noteConversationAgents(sid, [lead.sessionId]);
     const metaLines = [
       `任务：${task.title}`,
       task.note ? `当前进展：${task.note}` : "",
