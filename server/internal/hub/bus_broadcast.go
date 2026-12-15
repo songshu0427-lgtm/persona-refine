@@ -38,7 +38,7 @@ import (
 // Manager.broadcast and broadcastExtension, internal/devices Devices.broadcast).
 var managerMessageTypes = map[string]bool{
 	// the assistant
-	"saved_agent_searches": true, "assistant_feed": true, "assistant_saved_prompts": true, "assistant_schedule": true, "assistant_view": true, "assistant_view_action": true,
+	"saved_agent_searches": true, "assistant_feed": true, "assistant_router_watches": true, "assistant_saved_prompts": true, "assistant_schedule": true, "assistant_view": true, "assistant_view_action": true,
 	"assistant_view_block": true, "agents.triage": true, "direction_offer": true, "directions": true, "interaction_reanswered": true, "kb_selection": true, "launcher_health": true,
 	"model_profile": true, "navigation": true, "task_plan": true, "todos": true, "workspace_board": true, "workspace_board_settings": true,
 	"meeting_live": true, "urgent_call": true,

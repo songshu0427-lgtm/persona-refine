@@ -23,7 +23,7 @@ import { currentLanguage } from "../i18n";
 import type { AgentMutes } from "./agent-groups";
 import { timeMs } from "./times";
 import { NO_PINS, pinsOf, type AgentPins } from "./pins";
-import type { AssistantInfo, Interaction, Item, Machine, MeshHub, Session } from "./types";
+import type { AssistantInfo, Interaction, Item, Machine, MeshHub, RouterWatch, Session } from "./types";
 import type { Resolution } from "./answered";
 import { answersIn, type DelegatedAnswer, type Reanswer } from "./delegate";
 import type { AgentLaunch } from "./new-agent";
@@ -241,7 +241,7 @@ const SUMMARY_FLAGS = ["quiet", "awaits_reply", "starting", "awaiting_first_mess
 
 /** `row` as a changed list row says it is now: a complete row is the row; a summary row goes over the fields it
  *  carries (state, last words, markers), and the details it never carries (items' arrays, queued) stay. */
-function listedOver(row: Session, listed: Session): Session {
+export function listedOver(row: Session, listed: Session): Session {
   if (typeof listed.waiting !== "boolean") return sameValue(listed, row) ? row : listed;
   const next: Session = { ...row, ...listed, background_working: listed.background_working, background_waiting: listed.background_waiting };
   for (const key of SUMMARY_FLAGS) if (!(key in listed)) delete next[key];
@@ -286,12 +286,15 @@ function followConversations(upsert: Session[]) {
   });
 }
 
-/** The runtime identities of the open tasks' agents. */
+/** The runtime identities of the open tasks' and active Router-watched agents. */
 function openTaskAgents(): Set<string> {
   const out = new Set<string>();
   for (const todo of state.todos) {
     if (todo.done_at) continue;
     for (const a of todo.agents ?? []) if (!a.released_at) out.add(runtimeIdentity({ machine_id: a.machine_id, session_id: a.session_id } as Session));
+  }
+  for (const w of state.assistant?.router_watches ?? []) {
+    if (w.machine_id && w.session_id) out.add(runtimeIdentity({ machine_id: w.machine_id, session_id: w.session_id } as Session));
   }
   return out;
 }
@@ -962,7 +965,7 @@ export function onHello(f: () => void): () => void {
 }
 
 // The assistant's live updates about the page itself rather than one conversation: only the shown manager's count.
-const PAGE_EVENTS = new Set(["assistant_schedule", "assistant_saved_prompts"]);
+const PAGE_EVENTS = new Set(["assistant_schedule", "assistant_saved_prompts", "assistant_router_watches"]);
 
 function onMessage(msg: Record<string, unknown>) {
   cursor = msg.type === "hello" ? afterHello(cursor, msg) : afterEvent(cursor, msg);
@@ -1116,6 +1119,9 @@ function onMessage(msg: Record<string, unknown>) {
       break;
     case "todos":
       todosPushed();
+      break;
+    case "assistant_router_watches":
+      if (!defaultKnown() || fromShownManager(msg)) void refreshRouterWatches();
       break;
     case "delta":
       if (conversationDeleted(msg.machine_id as string, msg.session_id as string)) break;
@@ -1675,12 +1681,49 @@ export async function refreshAssistant(): Promise<boolean> {
     for (const c of assistant.conversations) noteConversation(c.session_id, owner);
     if (assistant.main) noteConversation(assistant.main, owner);
     set({ assistant, assistantError: null });
+    keepTaskRows([]);
+    if (assistant.router_watches?.length) void lookUpTaskAgents();
     return true;
   } catch (err) {
     if (asked.fresh() && from === pageOf()) {
       set({ assistantError: errorText(err) });
     }
     throw err;
+  }
+}
+
+let routerWatchesInFlight = false;
+let routerWatchesAgain = false;
+
+/** Lightly refreshes `assistant.router_watches` from `/assistant/router/watches` without refetching all conversations. */
+export async function refreshRouterWatches(): Promise<void> {
+  if (routerWatchesInFlight) {
+    routerWatchesAgain = true;
+    return;
+  }
+  const from = pageOf();
+  routerWatchesInFlight = true;
+  try {
+    const res = await api<{ router_mode?: boolean; watches?: RouterWatch[] }>("/assistant/router/watches");
+    if (from !== pageOf()) return;
+    const cur = state.assistant;
+    if (!cur) return;
+    const nextWatches = Array.isArray(res?.watches) ? res.watches : [];
+    const nextMode = typeof res?.router_mode === "boolean" ? res.router_mode : cur.router_mode;
+    if (cur.router_mode === nextMode && sameValue(cur.router_watches ?? [], nextWatches)) return;
+    const nextAssistant: AssistantInfo = { ...cur, router_mode: nextMode, router_watches: nextWatches };
+    assistantByManager.set(cacheKey(), nextAssistant);
+    set({ assistant: nextAssistant });
+    keepTaskRows([]);
+    if (nextWatches.length) void lookUpTaskAgents();
+  } catch {
+    // Non-fatal: full refreshAssistant / next push will catch up.
+  } finally {
+    routerWatchesInFlight = false;
+    if (routerWatchesAgain) {
+      routerWatchesAgain = false;
+      void refreshRouterWatches();
+    }
   }
 }
 

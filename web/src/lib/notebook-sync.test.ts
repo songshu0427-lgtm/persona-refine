@@ -205,4 +205,33 @@ describe("notebook-sync", () => {
     expect(Array.from(getConvAgentsMap("new-conv").keys()).sort()).toEqual(["agent-a", "agent-b"]);
     expect(getSyncedPins("new-conv").map((p) => p.id)).toEqual(["p-live"]);
   });
+
+  it("drops stale convAgents older than convAgentsClearedAt during CRDT merge while preserving newer entries and pins", () => {
+    const now = Date.parse("2026-12-15T12:00:00Z");
+    const clearedAt = now - 5000;
+    const clientCache = parseNotebookState(
+      {
+        version: 1,
+        dismissed: { "conv-1": { "arm/old": { d: true, at: now - 20_000 } } },
+        convAgents: { "conv-1": { "polluted-agent": now - 10_000, "fresh-agent": now - 1000 } },
+        pins: { "conv-1": { p1: { pin: { id: "p1", summary: "保留书签", isUser: false, pinnedAt: new Date(now - 20_000).toISOString() }, at: now - 20_000 } } },
+      },
+      now,
+    );
+    const serverState = parseNotebookState(
+      {
+        version: 1,
+        convAgentsClearedAt: clearedAt,
+        dismissed: {},
+        convAgents: {},
+        pins: {},
+      },
+      now,
+    );
+    const merged = mergeNotebookState(clientCache, serverState, now);
+    expect(merged.convAgentsClearedAt).toBe(clearedAt);
+    expect(merged.convAgents["conv-1"]).toEqual({ "fresh-agent": now - 1000 });
+    expect(merged.dismissed["conv-1"]["arm/old"].d).toBe(true);
+    expect(merged.pins["conv-1"]["p1"].pin?.summary).toBe("保留书签");
+  });
 });

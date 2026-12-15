@@ -10,6 +10,7 @@ import {
   buildNotebookTasks,
   createTaskMarkdownTemplate,
   extractReferencedSessionIds,
+  mergeFreshSessions,
   parseTaskMarkdown,
   slugifyTaskName,
   toggleTaskMarkdownPhase,
@@ -28,7 +29,7 @@ import {
   setSyncedDismissed,
   subscribeNotebookSyncedState,
 } from "./notebook-sync";
-import { dropTodo, putTodo, refreshAssistant, refreshTodos, useStore } from "./store";
+import { dropTodo, putTodo, refreshAssistant, refreshRouterWatches, refreshTodos, useStore } from "./store";
 import { updateTodo } from "./todos";
 import type { Item, RouterWatch, Session } from "./types";
 
@@ -479,6 +480,7 @@ export function useNotebookData(opts: { mid?: string; assistantCwd?: string; mai
   const todos = useStore((s) => s.todos);
   const sessionsMap = useStore((s) => s.sessions);
   const sessionSummaries = useStore((s) => s.sessionSummaries);
+  const taskRows = useStore((s) => s.taskRows);
   const features = useStore((s) => s.features);
   const interactions = useStore((s) => s.interactions);
   const machines = useStore((s) => s.machines);
@@ -488,37 +490,49 @@ export function useNotebookData(opts: { mid?: string; assistantCwd?: string; mai
   const cwd = opts.assistantCwd || assistant?.cwd || "";
   const mainSid = opts.mainSid || assistant?.main || "";
   const active = opts.active ?? true;
+  const routerMode = Boolean(assistant?.router_mode);
 
   useEffect(() => {
     if (!active || !mid || !cwd) return;
     void refreshNotebook(mid, cwd, false);
-    const onFocus = () => void refreshNotebook(mid, cwd, false);
+    if (routerMode) void refreshRouterWatches();
+    const onFocus = () => {
+      void refreshNotebook(mid, cwd, false);
+      if (routerMode) void refreshRouterWatches();
+    };
     const onVisibility = () => {
       if (document.visibilityState === "hidden") void flushNotebookSync();
-      else void refreshNotebook(mid, cwd, false);
+      else {
+        void refreshNotebook(mid, cwd, false);
+        if (routerMode) void refreshRouterWatches();
+      }
     };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibility);
-    const id = window.setInterval(() => void refreshNotebook(mid, cwd, false), 30_000);
+    const id = window.setInterval(() => {
+      void refreshNotebook(mid, cwd, false);
+      if (routerMode) void refreshRouterWatches();
+    }, 30_000);
     return () => {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
       window.clearInterval(id);
     };
-  }, [active, mid, cwd]);
+  }, [active, mid, cwd, routerMode]);
 
-  // Refresh when the chat's turn count or state ticks
+  // Refresh when the chat's turn count or state ticks (picks up newly dispatched/watched Agents immediately).
   useEffect(() => {
     if (!active || !mid || !cwd || opts.refreshSignal === undefined) return;
     void refreshNotebook(mid, cwd, false);
-  }, [active, mid, cwd, opts.refreshSignal]);
+    if (routerMode) void refreshRouterWatches();
+  }, [active, mid, cwd, routerMode, opts.refreshSignal]);
 
   const allSessions = useMemo<Session[]>(() => {
     const detailed = Object.values(sessionsMap).flat();
-    if (!features.includes("sessions_list")) return detailed;
-    const seen = new Set(detailed.map((s) => `${s.machine_id}/${s.session_id}`));
-    return [...detailed, ...sessionSummaries.filter((s) => !seen.has(`${s.machine_id}/${s.session_id}`))];
-  }, [sessionsMap, sessionSummaries, features]);
+    const tracked = Object.values(taskRows);
+    if (!features.includes("sessions_list")) return tracked.length ? mergeFreshSessions(detailed, tracked) : detailed;
+    return mergeFreshSessions(detailed, sessionSummaries, tracked);
+  }, [sessionsMap, sessionSummaries, taskRows, features]);
 
   const scope = opts.mainSid || "";
 
@@ -552,28 +566,28 @@ export function useNotebookData(opts: { mid?: string; assistantCwd?: string; mai
   }, [active, mid, scope, allSessions.length]);
 
   const dismissed = useMemo(() => getDismissedAgents(scope), [scope, snap.revision]);
+  const convWatches = useMemo<RouterWatch[]>(() => {
+    const list = assistant?.router_watches;
+    if (!list?.length || !scope) return [];
+    return list.filter((w) => w.conversation_id === scope && Boolean(w.session_id));
+  }, [assistant?.router_watches, scope]);
+
   const watchedMap = useMemo(() => {
     const out = new Map<string, RouterWatch>();
-    const list = assistant?.router_watches;
-    if (!list?.length || !scope) return out;
-    for (const w of list) {
-      if (w.conversation_id !== scope) continue;
+    for (const w of convWatches) {
       if (w.machine_id && w.session_id) out.set(`${w.machine_id}/${w.session_id}`, w);
       if (w.session_id) out.set(w.session_id, w);
     }
     return out;
-  }, [assistant?.router_watches, scope]);
+  }, [convWatches]);
 
   const convAgentIds = useMemo(() => {
     const ids = new Set<string>(getConvAgents(scope).keys());
-    const list = assistant?.router_watches;
-    if (list?.length && scope) {
-      for (const w of list) {
-        if (w.conversation_id === scope && w.session_id) ids.add(w.session_id);
-      }
+    for (const w of convWatches) {
+      if (w.session_id) ids.add(w.session_id);
     }
     return ids;
-  }, [scope, snap.revision, assistant?.router_watches]);
+  }, [scope, snap.revision, convWatches]);
 
   const tasks = useMemo(
     () =>
@@ -585,9 +599,10 @@ export function useNotebookData(opts: { mid?: string; assistantCwd?: string; mai
         machines,
         mainSid,
         conversationAgentIds: convAgentIds,
+        watchedAgents: convWatches,
         dismissedAgents: dismissed,
       }),
-    [snap.mdTasks, snap.revision, todos, allSessions, interactions, machines, mainSid, convAgentIds, dismissed],
+    [snap.mdTasks, snap.revision, todos, allSessions, interactions, machines, mainSid, convAgentIds, convWatches, dismissed],
   );
 
   // Only count dismissed agents that would still be visible right now if not dismissed
@@ -602,10 +617,11 @@ export function useNotebookData(opts: { mid?: string; assistantCwd?: string; mai
       machines,
       mainSid,
       conversationAgentIds: convAgentIds,
+      watchedAgents: convWatches,
     });
     const shownIds = new Set(tasks.map((t) => t.id));
     return withoutDismiss.filter((t) => t.source === "agent" && !shownIds.has(t.id)).length;
-  }, [dismissed.size, snap.mdTasks, todos, allSessions, interactions, machines, mainSid, convAgentIds, tasks]);
+  }, [dismissed.size, snap.mdTasks, todos, allSessions, interactions, machines, mainSid, convAgentIds, convWatches, tasks]);
 
   return {
     tasks,
@@ -617,6 +633,9 @@ export function useNotebookData(opts: { mid?: string; assistantCwd?: string; mai
     convAgentIds,
     watchedMap,
     dismissedCount: activeDismissedCount,
-    refresh: () => void refreshNotebook(mid, cwd, true),
+    refresh: () => {
+      void refreshNotebook(mid, cwd, true);
+      if (routerMode) void refreshRouterWatches();
+    },
   };
 }

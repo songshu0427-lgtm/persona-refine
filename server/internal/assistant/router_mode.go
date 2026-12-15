@@ -319,6 +319,13 @@ func (s *Service) persistRouterWatches(ctx context.Context, list []*routerWatch)
 	}
 }
 
+func (s *Service) broadcastRouterWatches(ctx context.Context) {
+	if ctx == nil || ctx.Err() != nil {
+		ctx = s.runCtx()
+	}
+	s.event(ctx, map[string]any{"type": "assistant_router_watches"})
+}
+
 func (s *Service) routerWatchAgent(ctx context.Context, self, machineID, machineName, sessionID, label string, initialUpdatedAt time.Time, initiallyWorking bool) {
 	s.routerWatchAgentWithNote(ctx, self, machineID, machineName, sessionID, label, "", initialUpdatedAt, initiallyWorking)
 }
@@ -363,6 +370,7 @@ func (s *Service) routerWatchAgentWithNote(ctx context.Context, self, machineID,
 	snap := s.snapshotWatchesForSaveLocked()
 	b.mu.Unlock()
 	s.persistRouterWatches(ctx, snap)
+	s.broadcastRouterWatches(ctx)
 }
 
 // routerUnwatchAgent removes a watch owned by targetConv (or any conversation when targetConv == "").
@@ -398,6 +406,7 @@ func (s *Service) routerUnwatchAgent(ctx context.Context, targetConv, machineID,
 	b.mu.Unlock()
 	if removed {
 		s.persistRouterWatches(ctx, snap)
+		s.broadcastRouterWatches(ctx)
 	}
 	return removed
 }
@@ -453,6 +462,7 @@ func (s *Service) handOverRouterWatches(ctx context.Context, from, to string) in
 	b.mu.Unlock()
 	if moved > 0 {
 		s.persistRouterWatches(ctx, snap)
+		s.broadcastRouterWatches(ctx)
 		s.logf("router: handed over %d watched agent(s) from %s to %s", moved, short(from), short(to))
 	}
 	return moved
@@ -579,6 +589,7 @@ func (s *Service) routerSessionsChanged(d DeviceSessions) {
 	b.mu.Lock()
 	s.ensureRouterWatchesLoadedLocked(s.runCtx())
 	dirty := false
+	broadcast := false
 	for key, w := range b.watches {
 		if now.Sub(w.DispatchedAt) > routerWatchTTL {
 			if w.pendingTimer != nil {
@@ -586,6 +597,7 @@ func (s *Service) routerSessionsChanged(d DeviceSessions) {
 			}
 			delete(b.watches, key)
 			dirty = true
+			broadcast = true
 			continue
 		}
 		if w.MachineID != machine {
@@ -613,6 +625,9 @@ func (s *Service) routerSessionsChanged(d DeviceSessions) {
 					w.LastProgressAt = c.UpdatedAt
 				}
 				w.LastObservedAct = obsSig
+				if w.StallStage > 0 {
+					broadcast = true
+				}
 				w.StallStage = 0
 				w.StalledAt = time.Time{}
 				dirty = true
@@ -620,6 +635,7 @@ func (s *Service) routerSessionsChanged(d DeviceSessions) {
 			if !w.SawWorking {
 				w.SawWorking = true
 				dirty = true
+				broadcast = true
 			}
 			if w.pendingTimer != nil {
 				w.pendingTimer.Stop()
@@ -651,6 +667,9 @@ func (s *Service) routerSessionsChanged(d DeviceSessions) {
 	b.mu.Unlock()
 	if dirty {
 		s.persistRouterWatches(s.runCtx(), snap)
+	}
+	if broadcast {
+		s.broadcastRouterWatches(s.runCtx())
 	}
 }
 
@@ -709,6 +728,7 @@ func (s *Service) routerWatchdogTick(ctx context.Context, now time.Time) {
 	b.mu.Unlock()
 	if dirty {
 		s.persistRouterWatches(ctx, snap)
+		s.broadcastRouterWatches(ctx)
 	}
 }
 
@@ -745,6 +765,7 @@ func (s *Service) settleRouterWatch(key, state string) {
 	})
 	b.mu.Unlock()
 	s.persistRouterWatches(s.runCtx(), snapList)
+	s.broadcastRouterWatches(s.runCtx())
 }
 
 func (s *Service) enqueueRouterBatchLocked(targetConv string, ev *routerPendingEvent) {

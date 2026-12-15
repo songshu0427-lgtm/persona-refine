@@ -5,7 +5,7 @@
 import { sessionTitle, stateOf } from "./format";
 import { plainMarkdown } from "./plain-markdown";
 import type { Todo } from "./todos";
-import type { AgentState, Interaction, Item, Machine, Session } from "./types";
+import type { AgentState, Interaction, Item, Machine, RouterWatch, Session } from "./types";
 
 export type NotebookPhaseStatus = "done" | "doing" | "todo";
 
@@ -398,9 +398,76 @@ export interface BuildNotebookInput {
   mainSid?: string;
   /** Session IDs known to belong to the current Persona conversation (exempt from global idle cap, 24h window). */
   conversationAgentIds?: ReadonlySet<string>;
+  /** Active backend Router watches owned by the current Persona conversation (guaranteed visible and ranked first). */
+  watchedAgents?: readonly RouterWatch[];
   /** Dismissed unbound agents (`mid/sid` -> dismissedAt ms), hidden from Notebook unless newly asking. */
   dismissedAgents?: ReadonlyMap<string, number>;
   now?: number;
+}
+
+const SUMMARY_OVERLAY_FLAGS = [
+  "quiet",
+  "awaits_reply",
+  "starting",
+  "awaiting_first_message",
+  "start_error",
+  "start_error_code",
+  "turn_error",
+  "turn_error_kind",
+  "turn_error_code",
+  "turn_error_resets_at",
+  "turn_error_resumes",
+] as const;
+
+function overlayLiveSession(existing: Session, live: Session): Session {
+  const liveRev = live.rev ?? 0;
+  const curRev = existing.rev ?? 0;
+  const liveMs = sessionUpdatedMs(live);
+  const curMs = sessionUpdatedMs(existing);
+  const liveChanged =
+    live.state !== existing.state ||
+    live.status !== existing.status ||
+    live.last_text !== existing.last_text ||
+    live.activity !== existing.activity ||
+    live.title !== existing.title ||
+    (live.pending_interactions ?? 0) !== (existing.pending_interactions ?? 0);
+  const liveIsFresher =
+    liveRev > curRev ||
+    (liveRev === curRev && (liveMs >= curMs || liveChanged)) ||
+    (liveRev === 0 && curRev > 0 && (liveMs > curMs || live.state !== existing.state || live.status !== existing.status));
+  if (!liveIsFresher) return existing;
+  if (typeof live.waiting !== "boolean") return live;
+  const merged: Session = {
+    ...existing,
+    ...live,
+    background_working: live.background_working,
+    background_waiting: live.background_waiting,
+  };
+  for (const key of SUMMARY_OVERLAY_FLAGS) {
+    if (!(key in live)) delete merged[key];
+  }
+  return merged;
+}
+
+/** Merges cached open-chat details (`sessionsMap`) with live WebSocket summary rows (`sessionSummaries` / `taskRows`),
+ *  always keeping the freshest state/status/activity/last_text so previously opened chats never freeze stale in Notebook. */
+export function mergeFreshSessions(
+  detailed: readonly Session[],
+  liveSummaries: readonly Session[],
+  taskRows: readonly Session[] = [],
+): Session[] {
+  const byKey = new Map<string, Session>();
+  for (const s of detailed) {
+    if (!s?.session_id) continue;
+    byKey.set(`${s.machine_id}/${s.session_id}`, s);
+  }
+  for (const live of [...liveSummaries, ...taskRows]) {
+    if (!live?.session_id) continue;
+    const key = `${live.machine_id}/${live.session_id}`;
+    const existing = byKey.get(key);
+    byKey.set(key, existing ? overlayLiveSession(existing, live) : live);
+  }
+  return [...byKey.values()];
 }
 
 const RECENT_IDLE_WINDOW_MS = 6 * 60 * 60 * 1000;
@@ -471,7 +538,19 @@ export function buildNotebookTasks(input: BuildNotebookInput): NotebookTask[] {
     };
   };
 
+  const watchedByKey = new Map<string, RouterWatch>();
+  for (const w of input.watchedAgents ?? []) {
+    if (!w?.session_id) continue;
+    if (w.machine_id) watchedByKey.set(`${w.machine_id}/${w.session_id}`, w);
+    watchedByKey.set(w.session_id, w);
+  }
+  const watchOfAgent = (mid: string, sid: string): RouterWatch | undefined =>
+    (mid ? watchedByKey.get(`${mid}/${sid}`) : undefined) ?? watchedByKey.get(sid);
+  const isTaskWatched = (task: NotebookTask): boolean =>
+    task.agents.some((a) => Boolean(watchOfAgent(a.machineId, a.sessionId)));
+
   const claimed = new Set<string>();
+  const claimedSids = new Set<string>();
   const out: NotebookTask[] = [];
 
   // 1. Markdown task cards (`tasks/*.md`)
@@ -480,6 +559,7 @@ export function buildNotebookTasks(input: BuildNotebookInput): NotebookTask[] {
     const agents = md.agentRefs.map((ref) => makeAgentRef(ref.machineId, ref.sessionId));
     for (const a of agents) {
       if (a.machineId) claimed.add(`${a.machineId}/${a.sessionId}`);
+      if (a.sessionId) claimedSids.add(a.sessionId);
     }
     const anyAttn = agents.some((a) => a.hasAsk || a.state === "needs_you");
     const anyWorking = agents.some((a) => a.state === "working");
@@ -518,6 +598,7 @@ export function buildNotebookTasks(input: BuildNotebookInput): NotebookTask[] {
     const agents = activeLinks.map((a) => makeAgentRef(a.machine_id, a.session_id, a.title || a.agent));
     for (const a of agents) {
       if (a.machineId) claimed.add(`${a.machineId}/${a.sessionId}`);
+      if (a.sessionId) claimedSids.add(a.sessionId);
     }
     const anyAttn = agents.some((a) => a.hasAsk || a.state === "needs_you") || Boolean(todo.ask && !todo.ask.outcome) || todo.supervision?.state === "needs_user";
     const anyWorking = agents.some((a) => a.state === "working");
@@ -558,20 +639,25 @@ export function buildNotebookTasks(input: BuildNotebookInput): NotebookTask[] {
     const key = `${s.machine_id}/${s.session_id}`;
     if (claimed.has(key)) continue;
     const ref = makeAgentRef(s.machine_id, s.session_id);
-    const updatedAt = sessionUpdatedMs(s);
+    const watch = watchOfAgent(s.machine_id, s.session_id);
+    const updatedAt = Math.max(sessionUpdatedMs(s), watch ? Math.max(parseIsoMs(watch.last_progress_at), parseIsoMs(watch.dispatched_at)) : 0);
     const dismissedAt = input.dismissedAgents?.get(key);
-    if (dismissedAt && !ref.hasAsk) {
+    const watchFresh = Boolean(watch && (!dismissedAt || parseIsoMs(watch.dispatched_at) > dismissedAt || watch.saw_working));
+    if (dismissedAt && !ref.hasAsk && !watchFresh) {
       // Stay dismissed until explicitly restored, or until a fresh active turn starts after dismissal.
       if (ref.state !== "working" || updatedAt <= dismissedAt + 60_000) continue;
     }
-    const belongsToConv = Boolean(input.conversationAgentIds?.has(s.session_id));
-    if (ref.hasAsk || ref.state === "needs_you" || ref.state === "working") {
+    const belongsToConv = Boolean(watch || input.conversationAgentIds?.has(s.session_id));
+    const watchStalled = Boolean(watch && (watch.stall_stage ?? 0) > 0);
+    if (ref.hasAsk || ref.state === "needs_you" || watchStalled || ref.state === "working") {
+      claimed.add(key);
+      claimedSids.add(s.session_id);
       out.push({
         id: `agent:${key}`,
         source: "agent",
         title: ref.title,
-        note: ref.activity || "",
-        tone: ref.hasAsk || ref.state === "needs_you" ? "attn" : "active",
+        note: ref.activity || watch?.note || (watchStalled ? "长时间无更新，等待检查" : ""),
+        tone: ref.hasAsk || ref.state === "needs_you" || watchStalled ? "attn" : "active",
         phases: [],
         progressDone: 0,
         progressInProgress: 0,
@@ -580,9 +666,28 @@ export function buildNotebookTasks(input: BuildNotebookInput): NotebookTask[] {
         updatedAt,
         completed: false,
       });
+    } else if (watch) {
+      claimed.add(key);
+      claimedSids.add(s.session_id);
+      out.push({
+        id: `agent:${key}`,
+        source: "agent",
+        title: ref.title,
+        note: ref.activity || watch.note || (watch.saw_working ? "工作中…" : "已监听进展"),
+        tone: watch.saw_working ? "active" : "idle",
+        phases: [],
+        progressDone: 0,
+        progressInProgress: 0,
+        progressTotal: 0,
+        agents: [ref],
+        updatedAt: updatedAt || now,
+        completed: false,
+      });
     } else if (ref.state !== "offline" && updatedAt > 0) {
       const age = now - updatedAt;
       if (belongsToConv && age <= CONV_IDLE_WINDOW_MS) {
+        claimed.add(key);
+        claimedSids.add(s.session_id);
         convIdleCandidates.push({
           id: `agent:${key}`,
           source: "agent",
@@ -598,6 +703,8 @@ export function buildNotebookTasks(input: BuildNotebookInput): NotebookTask[] {
           completed: false,
         });
       } else if (age <= RECENT_IDLE_WINDOW_MS) {
+        claimed.add(key);
+        claimedSids.add(s.session_id);
         globalIdleCandidates.push({
           id: `agent:${key}`,
           source: "agent",
@@ -618,7 +725,51 @@ export function buildNotebookTasks(input: BuildNotebookInput): NotebookTask[] {
   globalIdleCandidates.sort((a, b) => b.updatedAt - a.updatedAt);
   out.push(...convIdleCandidates, ...globalIdleCandidates.slice(0, MAX_RECENT_IDLE_AGENTS));
 
-  out.sort((a, b) => TONE_RANK[a.tone] - TONE_RANK[b.tone] || b.updatedAt - a.updatedAt || a.title.localeCompare(b.title));
+  // 4. Guarantee every actively watched Agent owned by this conversation appears even if its session row
+  // is off-page in paged `sessions_list` or hasn't arrived yet.
+  for (const w of input.watchedAgents ?? []) {
+    if (!w?.session_id) continue;
+    const key = `${w.machine_id}/${w.session_id}`;
+    if (claimed.has(key) || claimedSids.has(w.session_id)) continue;
+    claimed.add(key);
+    claimedSids.add(w.session_id);
+    const stalled = (w.stall_stage ?? 0) > 0;
+    const ref: NotebookAgentRef = {
+      machineId: w.machine_id,
+      sessionId: w.session_id,
+      title: w.label || w.session_id.slice(0, 12),
+      machineName: w.machine_name
+        ? (w.machine_name.split("·")[0]?.trim() || w.machine_name).slice(0, 14)
+        : w.machine_id
+          ? shortMachineLabel(input.machines, w.machine_id)
+          : "",
+      state: w.saw_working ? "working" : "idle",
+      activity: w.note || undefined,
+      hasAsk: false,
+    };
+    out.push({
+      id: `agent:${key}`,
+      source: "agent",
+      title: ref.title,
+      note: w.note || (stalled ? "长时间无更新，等待检查" : w.saw_working ? "工作中…" : "已监听进展"),
+      tone: stalled ? "attn" : w.saw_working ? "active" : "idle",
+      phases: [],
+      progressDone: 0,
+      progressInProgress: 0,
+      progressTotal: 0,
+      agents: [ref],
+      updatedAt: Math.max(parseIsoMs(w.last_progress_at), parseIsoMs(w.dispatched_at)) || now,
+      completed: false,
+    });
+  }
+
+  out.sort(
+    (a, b) =>
+      TONE_RANK[a.tone] - TONE_RANK[b.tone] ||
+      (isTaskWatched(b) ? 1 : 0) - (isTaskWatched(a) ? 1 : 0) ||
+      b.updatedAt - a.updatedAt ||
+      a.title.localeCompare(b.title),
+  );
   return out;
 }
 
@@ -748,16 +899,60 @@ export function filterMessagesForTask(task: NotebookTask, items: readonly Item[]
   return matched.slice(-max);
 }
 
-/** Extracts known worker session IDs referenced anywhere in `items` (text or tool_input). */
-export function extractReferencedSessionIds(items: readonly Item[], sessions: readonly Session[]): string[] {
-  if (!items.length || !sessions.length) return [];
+const AGENT_ACTION_TOOLS = new Set([
+  "agent_send",
+  "agent_start",
+  "agent_watch",
+  "agent_unwatch",
+  "agent_read",
+  "agent_interrupt",
+  "agent_resume",
+]);
+const PERSONA_CONTEXT_BLOCK_RE = /<persona-context>[\s\S]*?<\/persona-context>/gi;
+
+function extractToolUseName(it: Item): string {
+  const rawTool = typeof it.tool_name === "string" ? it.tool_name : "";
+  if (rawTool) {
+    const cleaned = rawTool.trim().toLowerCase().replace(/^.*__/, "");
+    if (cleaned) return cleaned;
+  }
+  if (it.tool_input && typeof it.tool_input === "object" && !Array.isArray(it.tool_input)) {
+    const obj = it.tool_input as Record<string, unknown>;
+    const candidate = obj.ToolName ?? obj.tool_name ?? obj.tool ?? obj.name;
+    if (typeof candidate === "string" && candidate.trim()) {
+      return candidate.trim().toLowerCase().replace(/^.*__/, "");
+    }
+  }
+  return "";
+}
+
+/** Collects lowercase text from conversation items that genuinely attribute an Agent to this conversation:
+ *  ignores `tool_result` (which includes `agents_list` dumps of unrelated sessions) and `<persona-context>` snapshots,
+ *  and only inspects `tool_use` inputs for targeted agent-action tools (`agent_send`, `agent_start`, `agent_watch`, ...). */
+function collectAgentRelevantText(items: readonly Item[]): string {
   const parts: string[] = [];
   for (const it of items) {
-    if (it.text) parts.push(it.text);
-    if (it.tool_input) parts.push(JSON.stringify(it.tool_input));
+    if (it.kind === "tool_result" || it.kind === "thinking") continue;
+    if (it.kind === "tool_use") {
+      if (!it.tool_input) continue;
+      const name = extractToolUseName(it);
+      if (name && !AGENT_ACTION_TOOLS.has(name)) continue;
+      parts.push(JSON.stringify(it.tool_input));
+      continue;
+    }
+    if (it.text) {
+      const stripped = it.text.replace(PERSONA_CONTEXT_BLOCK_RE, " ");
+      if (stripped.trim()) parts.push(stripped);
+    }
   }
-  if (!parts.length) return [];
-  const haystack = parts.join("\n").toLowerCase();
+  return parts.join("\n").toLowerCase();
+}
+
+/** Extracts known worker session IDs genuinely dispatched, watched, or referenced in `items`. */
+export function extractReferencedSessionIds(items: readonly Item[], sessions: readonly Session[]): string[] {
+  if (!items.length || !sessions.length) return [];
+  const haystack = collectAgentRelevantText(items);
+  if (!haystack) return [];
   const matched: string[] = [];
   const seen = new Set<string>();
   for (const s of sessions) {
@@ -780,14 +975,8 @@ export function filterTasksForConversation(
   opts: { isMain?: boolean; knownAgentIds?: ReadonlySet<string> } = {},
 ): NotebookTask[] {
   if (!sid) return [...tasks];
-  // Build a single lowercase haystack of text + tool inputs in this conversation so
-  // Agents started via `agent_start` (whose session ID appears in tool calls or replies) match automatically.
-  const parts: string[] = [];
-  for (const it of items) {
-    if (it.text) parts.push(it.text);
-    if (it.tool_input) parts.push(JSON.stringify(it.tool_input));
-  }
-  const haystack = parts.join("\n").toLowerCase();
+  // Build a single lowercase haystack of dialogue + targeted agent tool calls (excluding `agents_list` tool results).
+  const haystack = collectAgentRelevantText(items);
 
   return tasks.filter((task) => {
     if (task.conversation === sid) return true;

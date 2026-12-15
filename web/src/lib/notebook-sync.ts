@@ -34,6 +34,7 @@ export interface SyncedPinEntry {
 
 export interface NotebookSyncedState {
   version: 1;
+  convAgentsClearedAt?: number;
   dismissed: Record<string, Record<string, DismissedEntry>>;
   convAgents: Record<string, Record<string, number>>;
   pins: Record<string, Record<string, SyncedPinEntry>>;
@@ -87,7 +88,13 @@ export function parseNotebookState(raw: unknown, now = Date.now()): NotebookSync
     }
   }
 
-  const convCutoff = now - CONV_AGENTS_TTL_MS;
+  const clearedAt =
+    typeof raw.convAgentsClearedAt === "number" && Number.isFinite(raw.convAgentsClearedAt) && raw.convAgentsClearedAt > 0
+      ? raw.convAgentsClearedAt
+      : 0;
+  if (clearedAt > 0) out.convAgentsClearedAt = clearedAt;
+
+  const convCutoff = Math.max(now - CONV_AGENTS_TTL_MS, clearedAt);
   if (isPlainObject(raw.convAgents)) {
     for (const [scope, bucket] of Object.entries(raw.convAgents)) {
       if (!scope || !isPlainObject(bucket)) continue;
@@ -171,7 +178,9 @@ export function mergeNotebookState(
     if (Object.keys(merged).length > 0) out.dismissed[scope] = merged;
   }
 
-  const convCutoff = now - CONV_AGENTS_TTL_MS;
+  const clearedAt = Math.max(a.convAgentsClearedAt ?? 0, b.convAgentsClearedAt ?? 0);
+  if (clearedAt > 0) out.convAgentsClearedAt = clearedAt;
+  const convCutoff = Math.max(now - CONV_AGENTS_TTL_MS, clearedAt);
   const convScopes = new Set([...Object.keys(a.convAgents), ...Object.keys(b.convAgents)]);
   for (const scope of convScopes) {
     if (!scope) continue;
@@ -227,6 +236,7 @@ export function serializeNotebookState(state: NotebookSyncedState): string {
     Object.fromEntries(Object.keys(rec).sort().map((k) => [k, rec[k]]));
   const normalized: NotebookSyncedState = {
     version: 1,
+    ...(state.convAgentsClearedAt ? { convAgentsClearedAt: state.convAgentsClearedAt } : {}),
     dismissed: Object.fromEntries(
       Object.keys(state.dismissed)
         .sort()

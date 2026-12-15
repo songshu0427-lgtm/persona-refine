@@ -2,16 +2,18 @@ import { describe, expect, it } from "vitest";
 import {
   buildNotebookTasks,
   createTaskMarkdownTemplate,
+  extractReferencedSessionIds,
   extractTodayArtifacts,
   filterMessagesForTask,
   filterTasksForConversation,
   formatTimerCountdown,
+  mergeFreshSessions,
   parseTaskMarkdown,
   slugifyTaskName,
   taskProgressRatio,
   toggleTaskMarkdownPhase,
 } from "./assistant-notebook";
-import type { Interaction, Item, Machine, Session } from "./types";
+import type { Interaction, Item, Machine, RouterWatch, Session } from "./types";
 import type { Todo } from "./todos";
 
 describe("parseTaskMarkdown", () => {
@@ -209,5 +211,108 @@ describe("helpers", () => {
       "agent:arm-devbox/agy-79442fbc-21ea-46b0-a533-1467d621e775",
       "md:t1",
     ]);
+  });
+
+  it("prefers fresh sessionSummaries over stale cached sessionsMap rows", () => {
+    const staleDetail = {
+      machine_id: "arm-devbox",
+      session_id: "agy-0b34dc97-377e-4bfc-9645-08a31e1fc636",
+      title: "WebParser 算子源码审查与优化",
+      status: "done",
+      state: "idle",
+      rev: 2500,
+      updated_at: "2026-12-15T09:00:00Z",
+      last_text: "T3 全部 20/20 目录清理成功",
+    } as Session;
+    const liveSummary = {
+      machine_id: "arm-devbox",
+      session_id: "agy-0b34dc97-377e-4bfc-9645-08a31e1fc636",
+      title: "WebParser 算子源码审查与优化",
+      status: "working",
+      state: "working",
+      waiting: false,
+      rev: 2583,
+      updated_at: "2026-12-15T11:56:19Z",
+      last_text: "正在通过分批 hdfs dfs -du -s 实测 haruna 与 harunawl",
+    } as Session;
+
+    const merged = mergeFreshSessions([staleDetail], [liveSummary]);
+    expect(merged).toHaveLength(1);
+    expect(merged[0].status).toBe("working");
+    expect(merged[0].state).toBe("working");
+    expect(merged[0].last_text).toContain("haruna");
+
+    // When cached open-chat detail has a strictly higher rev, keep detail
+    const newerDetail = { ...staleDetail, rev: 2600, state: "working", status: "working", last_text: "最新详情" } as Session;
+    const keptNewer = mergeFreshSessions([newerDetail], [liveSummary]);
+    expect(keptNewer[0].last_text).toBe("最新详情");
+  });
+
+  it("ignores agents_list tool_result dumps while capturing targeted agent_send tool_use calls", () => {
+    const sessions: Session[] = [
+      { machine_id: "arm-devbox", session_id: "agy-0b34dc97-377e-4bfc-9645-08a31e1fc636", title: "WebParser", status: "working" } as Session,
+      { machine_id: "arm-devbox", session_id: "01a25987-bcd6-7170-9dda-aafae2961352", title: "D13 Dashboard", status: "idle" } as Session,
+    ];
+    const items: Item[] = [
+      {
+        id: "1",
+        seq: 1,
+        role: "assistant",
+        kind: "tool_use",
+        tool_input: { ToolName: "agents_list", Arguments: { machine: "arm-devbox", state: "all" } },
+      },
+      {
+        id: "2",
+        seq: 2,
+        role: "user",
+        kind: "tool_result",
+        text: "1: D13 Dashboard (01a25987-bcd6-7170-9dda-aafae2961352)\n2: WebParser (agy-0b34dc97-377e-4bfc-9645-08a31e1fc636)",
+      },
+      {
+        id: "3",
+        seq: 3,
+        role: "assistant",
+        kind: "tool_use",
+        tool_input: { ToolName: "agent_send", Arguments: { machine: "arm-devbox", session_id: "agy-0b34dc97-377e-4bfc-9645-08a31e1fc636", text: "盘点 haruna" } },
+      },
+      {
+        id: "4",
+        seq: 4,
+        role: "user",
+        kind: "text",
+        text: "<persona-context>其他 Agent: 01a25987-bcd6-7170-9dda-aafae2961352</persona-context>\n华北和wl的都可以看看",
+      },
+    ];
+    expect(extractReferencedSessionIds(items, sessions)).toEqual(["agy-0b34dc97-377e-4bfc-9645-08a31e1fc636"]);
+  });
+
+  it("synthesizes and top-ranks actively watched Agents even when off-page or previously dismissed", () => {
+    const now = Date.parse("2026-12-15T12:00:00Z");
+    const watch: RouterWatch = {
+      conversation_id: "conv-wp",
+      machine_id: "arm-devbox",
+      machine_name: "ARM DevBox · Neeko",
+      session_id: "agy-offpage-0000-0000-0000-000000000001",
+      label: "华北缓存盘点 Agent",
+      note: "只读盘点 haruna 与 harunawl",
+      dispatched_at: "2026-12-15T11:50:00Z",
+      last_progress_at: "2026-12-15T11:58:00Z",
+      saw_working: true,
+    };
+    const tasks = buildNotebookTasks({
+      markdownTasks: [],
+      todos: [],
+      sessions: [
+        { machine_id: "arm-devbox", session_id: "agy-other-working", title: "其他在跑", status: "working", state: "working", updated_at: "2026-12-15T11:59:00Z" } as Session,
+      ],
+      interactions: [],
+      machines: [{ id: "arm-devbox", name: "ARM DevBox · Neeko", online: true }],
+      watchedAgents: [watch],
+      now,
+    });
+    expect(tasks[0].id).toBe("agent:arm-devbox/agy-offpage-0000-0000-0000-000000000001");
+    expect(tasks[0].tone).toBe("active");
+    expect(tasks[0].title).toBe("华北缓存盘点 Agent");
+    expect(tasks[0].note).toBe("只读盘点 haruna 与 harunawl");
   });
 });
