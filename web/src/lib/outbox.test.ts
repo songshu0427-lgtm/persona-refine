@@ -19,7 +19,7 @@ vi.mock("./store", () => {
 vi.mock("./router", () => ({ navigate: vi.fn() }));
 vi.mock("../ui/atoms", async (actual) => ({ ...(await actual<typeof import("../ui/atoms")>()), toast: vi.fn() }));
 
-import { acceptOutgoing, arrived, checkOutbox, forgetOutgoing, askPersona, discardOutbox, inSendOrder, keepFailed, keepOutgoing, noteSent, noteWritten, outboxMessage, placeFailed, queueToSession, registerOutboxRecheck, resetOutboxClaimsForTests, resetRestoredForTests, restoreOutbox, retryOutbox, sendToSession, settle, settleOutbox, type OutboxEntry } from "./outbox";
+import { acceptOutgoing, arrived, checkOutbox, forgetOutgoing, handOffPending, askPersona, discardOutbox, inSendOrder, keepFailed, keepOutgoing, noteSent, noteWritten, outboxMessage, placeFailed, queueToSession, registerOutboxRecheck, resetOutboxClaimsForTests, resetRestoredForTests, restoreOutbox, retryOutbox, sendToSession, settle, settleOutbox, type OutboxEntry } from "./outbox";
 import { messageFeedback, resetMessageFeedback } from "./message-send";
 import { askPersonaOf } from "./outbox-manager";
 import { conversationManager } from "./manager-choice";
@@ -999,6 +999,24 @@ describe("messages kept across a reload", () => {
     undo(); // there already: no second copy
     expect(outbox()["m/s"]).toHaveLength(2);
     expect(discardOutbox("m", "s", "gone")).toBeUndefined();
+  });
+
+  it("keeps in-flight and accepted message images across in-tab navigation until echoed or reloaded", () => {
+    const img = { mime: "image/jpeg", data: "aW1nMQ==" };
+    const e = entry({ id: "img-nav", text: "看下图", images: [img], state: "sending" });
+    keepOutgoing("m/s", e);
+    handOffPending("m", "s", [e]);
+    expect(outbox()["m/s"]).toMatchObject([{ id: "img-nav", state: "sending", images: [img] }]);
+    expect(outboxMessage(outbox()["m/s"][0]).images).toHaveLength(1);
+    acceptOutgoing("m/s", "img-nav");
+    expect(outbox()["m/s"]).toMatchObject([{ id: "img-nav", state: "sent", images: [img] }]);
+    // Even if the store outbox was cleared before returning in the same tab, restoreOutbox brings back the in-memory image.
+    delete outbox()["m/s"];
+    restoreOutbox("m", "s");
+    expect(outbox()["m/s"]).toMatchObject([{ id: "img-nav", state: "sent", images: [img] }]);
+    // Settling drops both storage and in-memory image bytes.
+    settleOutbox("m", "s", [{ id: "echo-1", client_msg_id: "img-nav", text: "看下图", images: [{ id: "echo-1#1", seq: 1, role: "user", kind: "image", image: { mime: "image/jpeg", lazy: true } }] }]);
+    expect(outbox()["m/s"]).toBeUndefined();
   });
 });
 

@@ -4,6 +4,7 @@
 import { act, useMemo, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearComposerImages } from "../../lib/composer-images";
 import { addQuote, getQuotes, sendDraft, setQuotes } from "../../lib/drafts";
 import { recordSent } from "../../lib/send-history";
 import { Composer, type Outgoing } from "./Composer";
@@ -67,6 +68,7 @@ const cancelButton = () => host.querySelector<HTMLButtonElement>(`button[aria-la
 beforeEach(() => {
   localStorage.clear();
   setQuotes(KEY, []);
+  clearComposerImages(KEY);
   commit.mockReset().mockResolvedValue(true);
   onSend.mockReset().mockResolvedValue(true);
   started.mockReset();

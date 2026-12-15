@@ -5,7 +5,7 @@ import { conversationDeleted, conversationKeyDeleted, onConversationDeleted } fr
 // where it was sent (placeFailed). The conversation's own composer keeps its local sending bubbles (ChatView); one of
 // those that fails comes here (keepFailed), so its words stay in the chat and not in the box, as in the apps (#1122).
 import { t } from "../i18n";
-import { api, ApiError, credentialOwner, errorText, getToken, sessionPath } from "./api";
+import { api, ApiError, credentialOwner, errorText, getToken, onCredentialChange, sessionPath } from "./api";
 import { pickedLauncher, pickedModel, conversationKey } from "./assistant-chat";
 import { showLauncherNote, startConversation } from "./assistant-start";
 import { removeStoredValue, storedValue, storeValue } from "./compatibility";
@@ -329,16 +329,25 @@ export function inSendOrder<T>(key: string, post: () => Promise<T>): Promise<T> 
 
 const KEPT_PREFIX = "outbox-msg:";
 const keptKey = (key: string, id: string) => `${KEPT_PREFIX}${key}/${id}`;
+const MAX_KEPT_IMAGES = 64;
+const keptImages = new Map<string, OutboxImage[]>();
+function keepImages(k: string, images: readonly OutboxImage[]) {
+  keptImages.delete(k);
+  if (!images.length) return;
+  keptImages.set(k, [...images]);
+  while (keptImages.size > MAX_KEPT_IMAGES) keptImages.delete(keptImages.keys().next().value!);
+}
 type Outgoing = Pick<OutboxEntry, "id" | "text" | "images" | "at" | "launcher" | "model"> & Partial<Pick<OutboxEntry, "newId" | "inDoubt" | "error" | "code" | "state" | "wordsOnly" | "acceptedAt" | "clearable" | "queued" | "queueReceipt" | "echoExcluded" | "imageCount">>;
 
-/** Keeps one message's words until its transcript copy arrives (pictures are not kept: they would fill the
- *  storage). Storage can be full or refused; the message then lasts only as long as the page. */
+/** Keeps one message's words until its transcript copy arrives (pictures stay in tab memory across navigation, not
+ *  localStorage, so they never fill storage). Storage can be full or refused; the message then lasts only as long as the page. */
 export function keepOutgoing(key: string, e: Outgoing & { restored?: boolean }) {
   if (conversationKeyDeleted(key)) return;
   const echoExcluded = boundary(key, e.id, e.echoExcluded);
   boundaries.set(boundaryKey(key, e.id), echoExcluded);
   const imageCount = Math.max(e.imageCount ?? 0, e.images.length);
   if (!e.text.trim() && !imageCount) return;
+  if (e.images.length) keepImages(keptKey(key, e.id), e.images);
   // Persist the delivery envelope, not the in-memory attachments or reload marker.
   const { images: _images, imageCount: _imageCount, restored: _restored, ...saved } = e;
   try {
@@ -369,6 +378,7 @@ export function acceptOutgoing(key: string, id: string, acceptedAt = Date.now(),
 
 export function forgetOutgoing(key: string, id: string) {
   boundaries.delete(boundaryKey(key, id));
+  keptImages.delete(keptKey(key, id));
   try {
     removeStoredValue(keptKey(key, id));
   } catch {
@@ -411,13 +421,30 @@ export function restoreOutbox(mid: string, sid: string, inFlight: string[] = [])
     return true;
   });
   if (!back.length) return;
-  const entries = back.map((k): OutboxEntry => ({ ...k, images: [], state: k.state === "sent" ? "sent" : "failed", code: k.state === "sent" ? undefined : k.code, restored: true, error: k.state === "sent" ? undefined : k.imageCount ? t("lib-outbox.not_confirmed_images") : k.error ?? t("lib-outbox.not_confirmed") }));
+  const entries = back.map((k): OutboxEntry => {
+    const images = keptImages.get(keptKey(key, k.id)) ?? [];
+    const missing = Boolean(k.imageCount && images.length < k.imageCount);
+    return { ...k, images, state: k.state === "sent" ? "sent" : "failed", code: k.state === "sent" ? undefined : k.code, restored: true, error: k.state === "sent" ? undefined : missing ? t("lib-outbox.not_confirmed_images") : k.error ?? t("lib-outbox.not_confirmed") };
+  });
   setOutbox(key, [...list(key), ...entries]);
+}
+
+/** Hands local pending composer bubbles (and their in-memory images) into the store outbox when leaving a chat, so
+ *  switching away and returning before the transcript echoes keeps both the sending/sent bubble and its images intact. */
+export function handOffPending(mid: string, sid: string, pending: readonly OutboxEntry[]) {
+  if (!pending.length || conversationDeleted(mid, sid)) return;
+  const key = outboxKey(mid, sid);
+  const existing = list(key);
+  const added = pending.filter((e) => !existing.some((x) => x.id === e.id));
+  if (!added.length) return;
+  for (const e of added) if (e.images.length) keepImages(keptKey(key, e.id), e.images);
+  setOutbox(key, [...existing, ...added]);
 }
 
 /** A fresh page for the tests: every conversation can restore its unconfirmed messages once again. */
 export function resetRestoredForTests() {
   restored.clear();
+  keptImages.clear();
 }
 
 /** How the node says your own message went into a Claude outside Persona's terminals (session.send's answer). */
@@ -626,6 +653,9 @@ export function adoptedConversation(sid: string): { machine: string; manager?: s
 onConversationDeleted((mid, sid) => {
   const key = outboxKey(mid, sid);
   for (const entry of keptEntries(key)) forgetOutgoing(key, entry.id);
+  const prefix = keptKey(key, "");
+  for (const k of [...keptImages.keys()]) if (k.startsWith(prefix)) keptImages.delete(k);
   restored.delete(key);
   visibleUsers.delete(key);
 });
+onCredentialChange(() => { keptImages.clear(); });

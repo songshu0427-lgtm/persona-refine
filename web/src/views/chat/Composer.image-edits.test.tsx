@@ -5,6 +5,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearAllComposerImages } from "../../lib/composer-images";
 import { sendDraft, type DraftImage } from "../../lib/drafts";
 import { noEdits, noHistory, record, type EditState } from "../../lib/image-edit";
 import { Composer, type Outgoing } from "./Composer";
@@ -40,6 +41,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+  clearAllComposerImages();
   host.remove();
 });
 
@@ -141,5 +143,23 @@ describe("an edited picture in the composer", () => {
     act(() => e.onCancel());
     act(() => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("ui-attachmenttray.remove", { name: "image.png" })}"]`)!.click());
     expect(revoke.mock.calls.map(([u]) => u)).toEqual(["blob:test/1"]);
+  });
+
+  it("keeps unsent images per conversation when switching away and back or remounting", () => {
+    act(() => root.render(<Composer draftKey="chat-a" placeholder="" onSend={async () => true} />));
+    act(() => void sendDraft("chat-a", { type: "image", image: { name: "shot.png", mime: "image/png", data: btoa("img-a") } }));
+    expect(tile("shot.png")).not.toBeNull();
+    // Switch to another conversation: chat-b starts empty, and chat-a's image is not revoked.
+    act(() => root.render(<Composer draftKey="chat-b" placeholder="" onSend={async () => true} />));
+    expect(tile("shot.png")).toBeNull();
+    expect(revoke).not.toHaveBeenCalled();
+    // Switch back to chat-a: the pasted image is still there.
+    act(() => root.render(<Composer draftKey="chat-a" placeholder="" onSend={async () => true} />));
+    expect(tile("shot.png")).not.toBeNull();
+    // Unmount and remount chat-a (full page view switch): the pasted image still comes back.
+    act(() => root.unmount());
+    root = createRoot(host);
+    act(() => root.render(<Composer draftKey="chat-a" placeholder="" onSend={async () => true} />));
+    expect(tile("shot.png")).not.toBeNull();
   });
 });

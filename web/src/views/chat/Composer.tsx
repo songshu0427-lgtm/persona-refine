@@ -20,6 +20,7 @@ import { enterSends, hasFinePointer, useMedia } from "../../lib/viewport";
 import { COMPACT_COMPOSER, COMPOSER_LINES, lineCount, offersExpand } from "./composer-grow";
 import { INPUT_MAX } from "./dock";
 import { imagePayload, MAX_IMAGE, releaseAttachments } from "../../lib/attachments";
+import { clearComposerImages, getComposerImages, setComposerImages, useComposerImages, type ComposerImage } from "../../lib/composer-images";
 import { addFiles as addComposerFiles, filesBusy, MAX_FILES, readyFiles, restoreFiles, splitFileTags, takeReadyFiles, useComposerFiles, withFiles } from "../../lib/composer-files";
 import { activateComposer, addContext, getContexts, newContext, registerComposer, removeContext, useContexts, withContexts, type ComposerHandle } from "../../lib/links";
 import { addQuote, applyDraft, getQuotes, onDraftEvent, parseQuotes, removeQuote, replaceNeedsConfirm, sendDraft, setQuotes, splitQuotes, storeDraft, useQuotes, withQuoteBlock, withUnsent, type DraftImage } from "../../lib/drafts";
@@ -60,16 +61,7 @@ const SlashPalette = lazyPage(() => import("./SlashPalette").then((m) => m.Slash
 /** How long "Not sent yet" stays under the box after Enter was pressed while blocked. */
 const NUDGE_MS = 4000;
 
-export interface Attachment {
-  id: string;
-  name: string;
-  mime: string;
-  data: string; // base64
-  url: string; // object URL for the preview
-  /** Set once the picture has been through the image editor: its source, edits and history (lib/image-edit.ts), so
-   *  its tile opens it where the editor stopped; freed with the picture (releaseAttachments). */
-  edited?: EditedImage;
-}
+export type Attachment = ComposerImage;
 
 export interface Outgoing {
   text: string;
@@ -206,7 +198,12 @@ export const Composer = memo(function Composer({
     return () => owner === credentialOwner() && scope === conversationDeletionScope() && !conversationKeyDeleted(draftKey);
   }, [draftKey]);
   const [draft, setDraft] = useState(() => splitSkillDraft(storedValue(`draft:${draftKey}`) ?? "").text);
-  const [atts, setAtts] = useState<Attachment[]>([]);
+  const atts = useComposerImages(draftKey);
+  const setAtts = useCallback((next: Attachment[] | ((cur: Attachment[]) => Attachment[])) => {
+    const resolved = typeof next === "function" ? next(getComposerImages(draftKey)) : next;
+    attsNow.current = resolved;
+    setComposerImages(draftKey, resolved);
+  }, [draftKey]);
   // The suggestion just sent with its arrow: it stays on the hub until the agent starts, and each tap would be a new message.
   const [sentPill, setSentPill] = useState<string | null>(null);
   useEffect(() => {
@@ -288,8 +285,9 @@ export const Composer = memo(function Composer({
   const roomForImage = () => attsNow.current.length + reading.current < MAX_IMAGES;
   // appends at once to the ref as well, so a second paste or draft image in the same tick sees it
   const appendImage = (a: Attachment) => {
-    attsNow.current = [...attsNow.current, a];
-    setAtts((cur) => [...cur, a]);
+    const next = [...getComposerImages(draftKey), a];
+    attsNow.current = next;
+    setComposerImages(draftKey, next);
   };
   // one word for the pictures turned away in the same tick (a paste of several, a burst of draft images)
   const refusing = useRef(false);
@@ -306,16 +304,14 @@ export const Composer = memo(function Composer({
     mounted.current = true;
     return () => {
       mounted.current = false;
-      releaseAttachments(attsNow.current);
     };
   }, []);
 
-  // a different conversation: its own draft
+  // a different conversation: its own draft (unsent images stay kept per draftKey in composer-images.ts)
   useEffect(() => {
     setDraft(restoreSkills(storedValue(`draft:${draftKey}`) ?? ""));
     setPlusOpen(false);
-    releaseAttachments(attsNow.current);
-    setAtts([]);
+    setEditing(null);
     // not on a touch screen alone: there the focus brings the keyboard up over the conversation just opened
     if (autoFocus && hasFinePointer()) setTimeout(() => input.current?.focus({ preventScroll: true }), 0);
   }, [draftKey, autoFocus]);
@@ -541,9 +537,8 @@ export const Composer = memo(function Composer({
     storeDraft(draftKey, "");
     setQuotes(draftKey, []);
     getContexts(draftKey).forEach((r) => removeContext(draftKey, r.id));
-    releaseAttachments(attsNow.current);
+    clearComposerImages(draftKey);
     attsNow.current = [];
-    setAtts([]);
     edit.cancel();
     requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
   };
@@ -676,9 +671,19 @@ export const Composer = memo(function Composer({
         } finally {
           reading.current--;
         }
-        // read after the box closed or moved to another conversation: freed, not put into that one
-        if (mounted.current && keyNow.current === draftKey) appendImage(a);
-        else releaseAttachments([a]);
+        // keep the decoded image on the conversation it was added to, even if the user switched chats meanwhile
+        if (canWriteDraft()) {
+          const cur = getComposerImages(draftKey);
+          if (cur.length < MAX_IMAGES) {
+            const next = [...cur, a];
+            if (mounted.current && keyNow.current === draftKey) attsNow.current = next;
+            setComposerImages(draftKey, next);
+          } else {
+            releaseAttachments([a]);
+          }
+        } else {
+          releaseAttachments([a]);
+        }
       } else if (machineId) {
         others.push(f);
       } else {
@@ -779,7 +784,10 @@ export const Composer = memo(function Composer({
         setAtts((cur) => [...sent, ...cur]);
       } else {
         if (text) sendDraft(draftKey, { type: "unsent", text });
-        releaseAttachments(sent);
+        const cur = getComposerImages(draftKey);
+        const room = Math.max(0, MAX_IMAGES - cur.length);
+        if (room > 0) setComposerImages(draftKey, [...sent.slice(0, room), ...cur]);
+        if (sent.length > room) releaseAttachments(sent.slice(room));
       }
       refs.forEach((r) => addContext(draftKey, r));
       // the files back above this conversation's box: they are on the machine, ready to go again; ones over the

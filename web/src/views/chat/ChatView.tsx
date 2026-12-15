@@ -35,7 +35,7 @@ import { planProgress, workLineStyle } from "../../lib/work-groups";
 import { taggedSeen } from "../../lib/echo";
 import { AGENT_MESSAGE_HOLD_FEATURE, assertDelivered, isKept, keptBubble, showKept, shownUndelivered, type KeptReply } from "../../lib/undelivered";
 import { lazyPage } from "../../lib/lazy-page";
-import { acceptOutgoing, forgetOutgoing, inSendOrder, keepFailed, keepOutgoing, keepQueued, noteWritten, outgoingEchoBoundary, outboxKey, placeFailed, registerOutboxRecheck, showDeliveryNotice, restoreOutbox, retryOutbox, settleOutbox, type DeliveryReply } from "../../lib/outbox";
+import { acceptOutgoing, discardOutbox, forgetOutgoing, handOffPending, inSendOrder, keepFailed, keepOutgoing, keepQueued, noteWritten, outgoingEchoBoundary, outboxKey, placeFailed, registerOutboxRecheck, showDeliveryNotice, restoreOutbox, retryOutbox, settleOutbox, type DeliveryReply, type OutboxImage } from "../../lib/outbox";
 import { apiOp } from "../../lib/ops";
 import { beginMessageSend, observeMessageItems, stopMessageFeedback, useMessageFeedback } from "../../lib/message-send";
 import { conversationKey, pickedLauncher, pickedModel, usePickedLauncher } from "../../lib/assistant-chat";
@@ -239,6 +239,10 @@ interface Pending {
   /** The client_msg_id it went with. */
   id: string;
   msg: UserMessage;
+  rawText?: string;
+  rawImages?: OutboxImage[];
+  launcher?: string;
+  model?: string;
   at: number;
   acceptedAt?: number;
   queued?: boolean;
@@ -449,8 +453,26 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
     const out = launch?.outgoing;
     if (!launch || !out || (!out.text && !out.images.length)) return [];
     const id = launch.messageId;
-    return [{ id, at: Date.now(), msg: { id: `pending:${id}`, ...parseUserText(out.text), images: out.images.map((image, i) => ({ id: `pending:${id}#${i}`, seq: 0, role: "user", kind: "image", image })) } }];
+    return [{ id, at: Date.now(), rawText: out.text, rawImages: out.images, msg: { id: `pending:${id}`, ...parseUserText(out.text), images: out.images.map((image, i) => ({ id: `pending:${id}#${i}`, seq: 0, role: "user", kind: "image", image })) } }];
   });
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
+  useEffect(() => () => {
+    const left = pendingRef.current;
+    if (!left.length) return;
+    handOffPending(mid, sid, left.map((p) => ({
+      id: p.id,
+      text: p.rawText ?? p.msg.text,
+      images: p.rawImages ?? p.msg.images.flatMap((im) => (im.image?.data ? [{ mime: im.image.mime, data: im.image.data }] : [])),
+      at: p.at,
+      acceptedAt: p.acceptedAt,
+      queued: p.queued,
+      echoExcluded: p.echoExcluded,
+      state: p.posting ? "sending" : "sent",
+      launcher: p.launcher,
+      model: p.model,
+    })));
+  }, [mid, sid]);
   const [draftRefusal, setDraftRefusal] = useState<{ id: string; draft: string; clearable?: string } | null>(null);
   // what other pages sent here ("Ask Persona", "Hand to AI"…): shown like this page's own sending bubbles (lib/outbox.ts)
   const outbox = useStore((s) => s.outbox[outboxKey(mid, sid)] ?? []);
@@ -472,11 +494,16 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
   // rather than showing again until the turn ends (#4342)
   // the photos a Persona chat's queued message went with, when it was sent from here (its queue holds only the words).
   // Both stay the same while `pending` does: the queue is drawn in the memoized composer.
-  const queuedPhotos = useCallback((raw: string) => pending.find((p) => sameMessage(raw, p.msg.text))?.msg.images?.length ?? 0, [pending]);
+  const queuedPhotos = useCallback((raw: string) =>
+    pending.find((p) => sameMessage(raw, p.msg.text))?.msg.images?.length
+    ?? outbox.find((e) => sameMessage(raw, parseUserText(e.text).text))?.images.length
+    ?? outbox.find((e) => sameMessage(raw, parseUserText(e.text).text))?.imageCount
+    ?? 0, [pending, outbox]);
   const withdrawn = useCallback((text: string) => {
     const paired = photoOnly.get(text);
     const gone = pending.find((p) => !p.posting && sameMessage(text, p.msg.text)) ?? (paired !== undefined && !pending[paired]?.posting ? pending[paired] : undefined);
     if (!gone) return;
+    discardOutbox(mid, sid, gone.id);
     forgetOutgoing(outboxKey(mid, sid), gone.id);
     setPending((ps) => ps.filter((p) => p.id !== gone.id));
   }, [pending, photoOnly, mid, sid]);
@@ -1319,17 +1346,17 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
         return false;
       }
       const flight = beginMessageSend(mid, sid, id, out.text);
+      const key = outboxKey(mid, sid);
+      const launcher = assistant ? pickedLauncher(conversationKey(mid, sid)) : undefined;
+      const model = assistant ? pickedModel(conversationKey(mid, sid)) : undefined;
       // a sending bubble shows picked contexts as quote cards, like the transcript will (not the raw tags)
-      const p: Pending = { id, at: Date.now(), posting: true, echoExcluded: outgoingEchoBoundary(mid, sid), msg: { id: `pending:${id}`, ...parseUserText(out.text), images: out.images.map((image, i) => ({ id: `pending:${id}#${i}`, seq: 0, role: "user", kind: "image", image })) } };
+      const p: Pending = { id, at: Date.now(), posting: true, rawText: out.text, rawImages: out.images, launcher, model, echoExcluded: outgoingEchoBoundary(mid, sid), msg: { id: `pending:${id}`, ...parseUserText(out.text), images: out.images.map((image, i) => ({ id: `pending:${id}#${i}`, seq: 0, role: "user", kind: "image", image })) } };
       // a new try: an earlier failure's card no longer applies (its bubble stays, with Retry)
       setSendFailure(null);
       noteWritten(id, p.at);
       setPending((ps) => [...ps.filter((x) => x.id !== id), p]);
       // Quote replies keep an earlier reader's place; at the end, every own message still follows (#10346).
       if (!out.quoteReply || atEnd.current) follow(true);
-      const key = outboxKey(mid, sid);
-      const launcher = assistant ? pickedLauncher(conversationKey(mid, sid)) : undefined;
-      const model = assistant ? pickedModel(conversationKey(mid, sid)) : undefined;
       keepOutgoing(key, { id, text: out.text, images: out.images, at: p.at, echoExcluded: p.echoExcluded, launcher, model });
       try {
         // the bubble stays as sending while a gap (a hub restart) is waited out; the id is the op id too
@@ -1347,6 +1374,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
         if (isKept(reply)) {
           // it did not go in, and the assistant keeps it and sends it by itself: the row's bubble shows it from now on
           flight.finish("failed");
+          discardOutbox(mid, sid, id);
           forgetOutgoing(key, id);
           setPending((ps) => ps.filter((x) => x.id !== id));
           showKept(mid, sid, reply?.undelivered);
@@ -1391,6 +1419,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
         // So does a message that was to carry out a switch to another launcher first (#5035, `switch_*`: the launcher
         // went, the agent did not come up there…): the switch is dropped, and sending again sends it where the agent runs
         if ((keepInBox || switchRefused(e)) && e instanceof ApiError && e.body.delivered === "none") {
+          discardOutbox(mid, sid, id);
           forgetOutgoing(key, id);
           toast(errorText(e), "error");
           return false;
