@@ -680,3 +680,165 @@ test('desktop reads pbtxt last_user_view_time when RPC omits annotations after d
     return rows.find(s => s.session_id === 'desktop-agy-' + personaSeenId)?.status === 'idle'
   })
 })
+
+test('desktop supports native conversation-only rewind, immediate cut sync, edit-resend, step-0 config recovery, and guards', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'desktop-agy-rewind-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const key = '77777777-7777-4777-8777-777777777777'
+  const sid = 'desktop-agy-' + key
+  const folder = join(dir, 'brain', key, '.system_generated', 'logs')
+  mkdirSync(folder, { recursive: true })
+  const logFile = join(folder, 'transcript.jsonl')
+  writeFileSync(logFile, [
+    JSON.stringify({ step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-15T10:00:00Z', content: '<USER_REQUEST>\nfirst prompt\n</USER_REQUEST>' }),
+    JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-15T10:00:05Z', content: 'first reply' }),
+    JSON.stringify({ step_index: 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-15T10:01:00Z', content: '<USER_REQUEST>\nsecond typo\n</USER_REQUEST>' }),
+    JSON.stringify({ step_index: 3, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-15T10:01:05Z', content: 'second reply' }),
+  ].join('\n') + '\n')
+
+  const savedConfig = { plannerConfig: { planModel: 'MODEL_PLACEHOLDER_M535', requestedModel: { model: 'MODEL_PLACEHOLDER_M535' } } }
+  const savedAgentSpec = { builtinAgent: true }
+  let trajStatus = 'CASCADE_RUN_STATUS_IDLE'
+  let runState = 'RUN_STATE_IDLE'
+  let nativeSteps = [
+    { type: 'CORTEX_STEP_TYPE_USER_INPUT', metadata: { source: 'CORTEX_STEP_SOURCE_USER_EXPLICIT' }, userInput: { items: [{ text: 'first prompt' }], userConfig: savedConfig, userAgentSpec: savedAgentSpec } },
+    { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' },
+    { type: 'CORTEX_STEP_TYPE_USER_INPUT', metadata: { source: 'CORTEX_STEP_SOURCE_USER_EXPLICIT' }, userInput: { items: [{ text: 'second typo' }], userConfig: savedConfig, userAgentSpec: savedAgentSpec } },
+    { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' },
+  ]
+  const revertCalls = []
+  const sendCalls = []
+  let busyPollsLeft = 0
+
+  const node = await startFakeNode(t)
+  const runtime = createDesktopRuntime({
+    dir,
+    socketPath: node.path,
+    pollMs: 60_000, // prove rewind pushes immediately without waiting on pollMs
+    workingPollMs: 0,
+    usageWindowsEveryMs: 0,
+    interruptPollMs: 10,
+    interruptTimeoutMs: 500,
+    discover: async () => ({ httpPort: 55558, csrfToken: 'tok' }),
+    call: async (_, method, params) => {
+      assert.notEqual(method, 'GetCascadeTrajectory', 'desktop rewind must use bounded GetCascadeTrajectorySteps, never full GetCascadeTrajectory')
+      if (method === 'GetAllCascadeTrajectories') {
+        const lastInput = nativeSteps.findLastIndex(s => s.type === 'CORTEX_STEP_TYPE_USER_INPUT')
+        return {
+          trajectorySummaries: {
+            [key]: {
+              summary: 'Rewind Chat',
+              status: trajStatus,
+              lastModifiedTime: new Date().toISOString(),
+              stepCount: nativeSteps.length,
+              lastUserInputStepIndex: lastInput,
+            },
+          },
+        }
+      }
+      if (method === 'GetCascadeTrajectorySteps') {
+        return { steps: nativeSteps.slice(params.stepOffset) }
+      }
+      if (method === 'RevertToCascadeStep') {
+        revertCalls.push(params)
+        nativeSteps = nativeSteps.slice(0, params.stepIndex + 1)
+        return {}
+      }
+      if (method === 'CancelCascadeInvocation') {
+        return {}
+      }
+      if (method === 'SendUserCascadeMessage') {
+        sendCalls.push(params)
+        return {}
+      }
+      if (method === 'GetCascadeModelConfigData') return {}
+      return {}
+    },
+    conversationCall: async (_, method) => {
+      if (method === 'ListConversations') {
+        return { conversations: [{ id: key, annotations: { title: 'Rewind Chat' }, state: { runState, updateTime: new Date().toISOString() } }] }
+      }
+      if (method === 'GetConversation') {
+        if (busyPollsLeft > 0) {
+          busyPollsLeft--
+          if (busyPollsLeft === 0) {
+            runState = 'RUN_STATE_IDLE'
+            trajStatus = 'CASCADE_RUN_STATUS_IDLE'
+          }
+        }
+        return { conversation: { id: key, state: { runState } } }
+      }
+      return {}
+    },
+  })
+  t.after(() => runtime.stop())
+  await runtime.start()
+  await node.ready
+
+  const until = async fn => {
+    for (let i = 0; i < 120 && !fn(); i++) await delay(25)
+    assert.ok(fn())
+  }
+  assert.equal(node.hello.caps.rewind, true, 'runtime hello advertises rewind capability')
+  await until(() => node.last('runtime.sessions'))
+  await node.peer.call('session.watch', { session_id: sid })
+
+  // Guard checks before mutating anything.
+  await assert.rejects(
+    node.peer.call('session.rewind', { session_id: sid, prompt: 'second typo', occurrence: 1, prompts_after: 0, restore: 'code_and_conversation' }),
+    { code: 'rewind_unsupported' },
+  )
+  await assert.rejects(
+    node.peer.call('session.rewind', { session_id: sid, prompt: 'second typo', occurrence: 1, prompts_after: 1, restore: 'conversation' }),
+    { code: 'rewind_mismatch' },
+  )
+  trajStatus = 'CASCADE_RUN_STATUS_RUNNING'
+  runState = 'RUN_STATE_RUNNING'
+  await assert.rejects(
+    node.peer.call('session.rewind', { session_id: sid, prompt: 'second typo', occurrence: 1, prompts_after: 0, restore: 'conversation' }),
+    { code: 'rewind_busy' },
+  )
+  assert.equal(revertCalls.length, 0)
+
+  // Interrupt + brief settle tolerance during edit-last while working.
+  busyPollsLeft = 2
+  await node.peer.call('session.interrupt', { session_id: sid })
+  const res1 = await node.peer.call('session.rewind', {
+    session_id: sid, prompt: 'second typo', occurrence: 1, prompts_after: 0, restore: 'conversation',
+  })
+  assert.deepEqual(res1, { prompt: 'second typo', restore: 'conversation', code_restored: false, input_cleared: true })
+  assert.deepEqual(revertCalls, [{ cascadeId: key, stepIndex: 1, conversationOnly: true, suppressErrorStep: true }])
+
+  // Watcher receives immediate truncated transcript push (:cut:2) without waiting for pollMs.
+  await until(() => node.last('session.items')?.history?.endsWith(':cut:2'))
+  const afterCut = await node.peer.call('session.items', { session_id: sid })
+  assert.deepEqual(afterCut.items.map(it => it.text), ['first prompt', 'first reply'])
+
+  // Edit-resend records client_msg_id against the cut ordinal (2, not 3), and new branch clears :cut:2.
+  await node.peer.call('session.send', { session_id: sid, text: 'second fixed', client_msg_id: 'edit-2' })
+  assert.equal(sendCalls.length, 1)
+  assert.deepEqual(sendCalls[0].cascadeConfig, savedConfig)
+  appendFileSync(logFile, JSON.stringify({
+    step_index: 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-15T10:02:00Z', content: '<USER_REQUEST>\nsecond fixed\n</USER_REQUEST>',
+  }) + '\n')
+  nativeSteps.push({
+    type: 'CORTEX_STEP_TYPE_USER_INPUT', metadata: { source: 'CORTEX_STEP_SOURCE_USER_EXPLICIT' },
+    userInput: { items: [{ text: 'second fixed' }], userConfig: savedConfig, userAgentSpec: savedAgentSpec },
+  })
+  const afterEdit = await node.peer.call('session.items', { session_id: sid })
+  assert.equal(afterEdit.history.includes(':cut:'), false)
+  assert.deepEqual(afterEdit.items.map(it => it.text), ['first prompt', 'first reply', 'second fixed'])
+  assert.equal(afterEdit.items[2].client_msg_id, 'edit-2')
+
+  // Rewind all the way to step 0 and resend: recovers cascadeConfig & customAgentSpec from rewoundConfigs.
+  const res0 = await node.peer.call('session.rewind', {
+    session_id: sid, prompt: 'first prompt', occurrence: 1, prompts_after: 1, restore: 'conversation',
+  })
+  assert.deepEqual(res0, { prompt: 'first prompt', restore: 'conversation', code_restored: false, input_cleared: true })
+  assert.deepEqual(revertCalls.at(-1), { cascadeId: key, stepIndex: -1, conversationOnly: true, suppressErrorStep: true })
+  assert.equal((await node.peer.call('session.items', { session_id: sid })).items.length, 0)
+  await node.peer.call('session.send', { session_id: sid, text: 'brand new first', client_msg_id: 'edit-0' })
+  assert.equal(sendCalls.length, 2)
+  assert.deepEqual(sendCalls[1].cascadeConfig, savedConfig)
+  assert.deepEqual(sendCalls[1].customAgentSpec, savedAgentSpec)
+})

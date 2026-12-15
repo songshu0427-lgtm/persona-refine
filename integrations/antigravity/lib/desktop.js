@@ -201,6 +201,17 @@ const isViewedOnDesktop = (viewTime, updatedAt) => {
 }
 
 const explicitInputCount = steps => steps.filter(s => s?.type === 'USER_INPUT' && (!s.source || s.source === 'USER_EXPLICIT')).length
+const stepIndexOf = (step, index) => (typeof step?.step_index === 'number' ? step.step_index : index)
+const squash = text => String(text || '').replace(/\s+/g, '')
+const isNativeExplicitInput = step =>
+  step?.type === 'CORTEX_STEP_TYPE_USER_INPUT' &&
+  (!step.metadata?.source || step.metadata.source === 'CORTEX_STEP_SOURCE_USER_EXPLICIT')
+const nativeStepText = step => {
+  const itemsText = Array.isArray(step?.userInput?.items)
+    ? step.userInput.items.map(item => item?.text || '').filter(Boolean).join('\n')
+    : ''
+  return cleanUserText(itemsText || step?.userInput?.userResponse || '')
+}
 
 export function createDesktopRuntime({
   dir = join(homedir(), '.gemini', 'antigravity'),
@@ -246,6 +257,10 @@ export function createDesktopRuntime({
   const listSummaryCache = new Map()
   const annotationViewCache = new Map() // rawId -> { fileMeta, viewMs }
   const localSeenMs = new Map() // rawId -> epoch ms marked seen via Persona session.seen
+  const rewinding = new Set()
+  const nativeCuts = new Map() // rawId -> { branch, limit, next }
+  const rewoundConfigs = new Map() // rawId -> { userConfig, userAgentSpec?, limit }
+  const recentInterrupts = new Map() // rawId -> epoch ms
   const subagentCaches = createSubagentCaches()
   let sentMsgVersion = 0
   let cachedHub
@@ -296,10 +311,43 @@ export function createDesktopRuntime({
 
   const rememberMeta = (rawId, patch) => setBounded(sessionMeta, rawId, { ...sessionMeta.get(rawId), ...patch, updatedAt: Date.now() }, 500)
 
+  const cutMatches = (cut, rawTr) =>
+    Boolean(cut) && cut.branch === rawTr.branch &&
+    cut.next === JSON.stringify(rawTr.steps.find((step, index) => stepIndexOf(step, index) >= cut.limit))
+
+  const rememberCut = (rawId, rawTr, limit) => {
+    const nextStep = rawTr.steps.find((step, index) => stepIndexOf(step, index) >= limit)
+    if (!nextStep) {
+      nativeCuts.delete(rawId)
+      return
+    }
+    nativeCuts.set(rawId, { branch: rawTr.branch, limit, next: JSON.stringify(nextStep) })
+  }
+
+  function visibleTranscript(rawId) {
+    const brainDir = join(dir, 'brain', rawId)
+    const rawTr = readTranscript(brainDir, true)
+    const cut = nativeCuts.get(rawId)
+    let steps = rawTr.steps
+    let cutSuffix = ''
+    if (cut) {
+      if (cutMatches(cut, rawTr)) {
+        const filtered = rawTr.steps.filter((step, index) => stepIndexOf(step, index) < cut.limit)
+        if (filtered.length < rawTr.steps.length) {
+          steps = filtered
+          cutSuffix = `:cut:${cut.limit}`
+        }
+      } else {
+        nativeCuts.delete(rawId)
+        listSummaryCache.delete(rawId)
+      }
+    }
+    return { brainDir, rawTr, steps, cutSuffix }
+  }
+
   function transcript(id, full = false) {
     const rawId = raw(id)
-    const brainDir = join(dir, 'brain', rawId)
-    const { steps, branch, revision } = readTranscript(brainDir, true)
+    const { brainDir, rawTr, steps, cutSuffix } = visibleTranscript(rawId)
     const mapped = stepsToItems(steps, {
       brainDir, full,
       clientMsgIdFor: clientMsgIdFor(rawId),
@@ -307,9 +355,9 @@ export function createDesktopRuntime({
       userImage: media => userImage(media, brainDir),
       userImageKey: 'desktop-v1',
     })
-    const branchSuffix = branch ? `:branch:${branch}` : ''
-    const revisionSuffix = revision ? `:revision:${revision}` : ''
-    return { ...mapped, steps, history: `${id}:user-media-v1:wake-v1${branchSuffix}${revisionSuffix}` }
+    const branchSuffix = rawTr.branch ? `:branch:${rawTr.branch}` : ''
+    const revisionSuffix = rawTr.revision ? `:revision:${rawTr.revision}` : ''
+    return { ...mapped, steps, history: `${id}:user-media-v1:wake-v1${branchSuffix}${revisionSuffix}${cutSuffix}` }
   }
 
   function listSummary(id) {
@@ -808,8 +856,7 @@ export function createDesktopRuntime({
     },
 
     async image(params) {
-      const brainDir = join(dir, 'brain', raw(params.session_id))
-      const { steps } = readTranscript(brainDir, true)
+      const { brainDir, steps } = visibleTranscript(raw(params.session_id))
       const item = stepsToItems(steps, { userImage: media => userImage(media, brainDir), userImageKey: 'desktop-v1' }).items
         .find(it => it.id === params.item_id && it.kind === 'image')
       if (!item) throw mediaError('missing', 'not_found')
@@ -819,21 +866,34 @@ export function createDesktopRuntime({
     },
 
     watchChanged(id, on, options) {
-      clearInterval(watched.get(id))
+      clearInterval(watched.get(id)?.timer)
       watched.delete(id)
       if (!on || options?.transcript) return
       let previous = transcript(id)
-      const timer = setInterval(() => {
+      const sync = () => {
         const current = transcript(id)
-        const fromSeq = current.history === previous.history ? previous.toSeq : 0
-        if (current.history !== previous.history || current.toSeq !== previous.toSeq) {
-          rt.append(id, { ...current, fromSeq, items: current.items.filter(it => it.seq > fromSeq) })
+        const rewritten = current.history !== previous.history
+        if (rewritten || current.toSeq !== previous.toSeq) {
+          let deltaItems = []
+          let fromSeq = previous.toSeq
+          if (rewritten) {
+            if (current.toSeq === 0 || current.items.length <= 40) {
+              deltaItems = current.items
+              fromSeq = 0
+            } else {
+              fromSeq = current.toSeq
+            }
+          } else {
+            deltaItems = current.items.filter(it => it.seq > previous.toSeq)
+          }
+          rt.append(id, { items: deltaItems, fromSeq, toSeq: current.toSeq, history: current.history })
           previous = current
           rt.sessionsChanged()
         }
-      }, pollMs)
+      }
+      const timer = setInterval(sync, pollMs)
       timer.unref?.()
-      watched.set(id, timer)
+      watched.set(id, { timer, sync })
     },
 
     async start(params = {}) {
@@ -904,10 +964,11 @@ export function createDesktopRuntime({
       await withHub(async hub => {
         const summary = (await loadTrajs(hub))[cascadeId]
         const meta = sessionMeta.get(cascadeId)
+        const savedRewind = rewoundConfigs.get(cascadeId)
         if (summary) {
           const index = lastInputIndex(summary)
+          let gotConfig = false
           if (index >= 0) {
-            let gotConfig = false
             try {
               const tail = await call(hub, 'GetCascadeTrajectorySteps', { cascadeId, stepOffset: index })
               const previous = tail.steps?.[0]?.userInput
@@ -917,14 +978,20 @@ export function createDesktopRuntime({
                 gotConfig = true
               }
             } catch (err) {
-              if (!meta?.createdViaConv && (!convFn || RETRY_CODES.has(err?.code))) throw err
+              if (!meta?.createdViaConv && !savedRewind && (!convFn || RETRY_CODES.has(err?.code))) throw err
             }
-            if (!gotConfig && !meta?.createdViaConv) {
-              if (!convFn) throw new Error('Send a message in Antigravity Desktop to initialize the session configuration')
-              await confirmExists(hub, cascadeId)
+          }
+          if (!gotConfig && savedRewind?.userConfig?.plannerConfig) {
+            fields.cascadeConfig = structuredClone(savedRewind.userConfig)
+            if (savedRewind.userAgentSpec) fields.customAgentSpec = savedRewind.userAgentSpec
+            gotConfig = true
+          }
+          if (!gotConfig && !meta?.createdViaConv) {
+            if (!convFn) {
+              throw new Error(index >= 0
+                ? 'Send a message in Antigravity Desktop to initialize the session configuration'
+                : 'Send the first message in Antigravity Desktop')
             }
-          } else if (!meta?.createdViaConv) {
-            if (!convFn) throw new Error('Send the first message in Antigravity Desktop')
             await confirmExists(hub, cascadeId)
           }
         } else {
@@ -952,9 +1019,10 @@ export function createDesktopRuntime({
           checkModelMedia(model, fields.media)
         }
         if (params.client_msg_id) {
-          recordClientMsgId(cascadeId, explicitInputCount(readTranscript(join(dir, 'brain', cascadeId), false).steps) + 1, params.text, params.client_msg_id)
+          recordClientMsgId(cascadeId, explicitInputCount(visibleTranscript(cascadeId).steps) + 1, params.text, params.client_msg_id)
         }
         await call(hub, 'SendUserCascadeMessage', { cascadeId, ...fields })
+        rewoundConfigs.delete(cascadeId)
       })
       ensureWorkingPoll()
       rt.sessionsChanged()
@@ -973,10 +1041,14 @@ export function createDesktopRuntime({
               const res = await convFn(hub, 'GetConversation', { conversationId: cascadeId })
               const state = (res?.conversation ?? res)?.state?.runState
               if (state === 'RUN_STATE_IDLE') {
-                settled = true
+                const traj = (await loadTrajs(hub))[cascadeId]
+                if (traj?.status !== 'CASCADE_RUN_STATUS_RUNNING') {
+                  settled = true
+                  break
+                }
+              } else if (!state) {
                 break
               }
-              if (!state) break
             } catch {
               break
             }
@@ -985,8 +1057,125 @@ export function createDesktopRuntime({
           }
         }
       })
-      rt.sessionsChanged()
+      setBounded(recentInterrupts, cascadeId, Date.now(), 128)
+      rt.sessionsChanged(0)
       return settled ? { ok: true, settled: true } : { ok: true }
+    },
+
+    async rewind(params) {
+      const rawId = raw(params.session_id)
+      const sid = prefix + rawId
+      if (params.restore !== 'conversation') {
+        throw new RpcError('This session supports conversation rewind', 'rewind_unsupported')
+      }
+      if (typeof params.prompt !== 'string' || !params.prompt.trim() || !Number.isInteger(params.occurrence) || params.occurrence < 1 ||
+          (params.prompts_after !== undefined && (!Number.isInteger(params.prompts_after) || params.prompts_after < 0))) {
+        throw new RpcError('A rewind needs the message and its current position', 'bad_params')
+      }
+      if (archivedIds.has(rawId)) throw new RpcError('The session is closed', 'rewind_unsupported')
+      if (rewinding.has(rawId)) {
+        throw new RpcError('Wait for the current turn to finish before rewinding', 'rewind_busy')
+      }
+      const { brainDir, steps } = visibleTranscript(rawId)
+      const exportedInputs = steps.flatMap((step, i) =>
+        step?.type === 'USER_INPUT' && (!step.source || step.source === 'USER_EXPLICIT') &&
+          (cleanUserText(step.content) || (Array.isArray(step.media) && step.media.some(m => userImage(m, brainDir))))
+          ? [{ index: stepIndexOf(step, i), shown: cleanUserText(step.content) }]
+          : []
+      )
+      const want = squash(params.prompt)
+      const matches = exportedInputs.filter(input => squash(input.shown) === want)
+      const target = matches.at(-params.occurrence)
+      if (!target || (params.prompts_after !== undefined && exportedInputs.length - 1 - exportedInputs.indexOf(target) !== params.prompts_after)) {
+        throw new RpcError('The selected message moved. Reload the conversation before rewinding', 'rewind_mismatch')
+      }
+      rewinding.add(rawId)
+      try {
+        return await withHub(async hub => {
+          const checkIdle = async () => {
+            const [trajs, convRes] = await Promise.all([
+              loadTrajs(hub),
+              convFn ? convFn(hub, 'GetConversation', { conversationId: rawId }).catch(() => null) : Promise.resolve(null),
+            ])
+            const traj = trajs[rawId]
+            const conv = convRes?.conversation ?? convRes
+            if (!traj && !conv) throw new RpcError('Desktop session no longer listed', 'not_found')
+            const convState = conv?.state?.runState
+            const trajStatus = traj?.status
+            return !(convState === 'RUN_STATE_RUNNING' || convState === 'RUN_STATE_CANCELLING' || trajStatus === 'CASCADE_RUN_STATUS_RUNNING')
+          }
+          let idleNow = await checkIdle()
+          const interruptedAt = recentInterrupts.get(rawId) || 0
+          if (!idleNow && interruptedAt && Date.now() - interruptedAt < 10_000 && interruptTimeoutMs > 0) {
+            const deadline = Date.now() + Math.min(interruptTimeoutMs, 3000)
+            while (!idleNow && Date.now() < deadline) {
+              await delay(Math.min(interruptPollMs, 150, Math.max(1, deadline - Date.now())))
+              idleNow = await checkIdle()
+            }
+          }
+          if (!idleNow) {
+            throw new RpcError('Wait for the current turn to finish before rewinding', 'rewind_busy')
+          }
+
+          // Bounded tail fetch avoids >16MB GetCascadeTrajectory responses on long Desktop conversations.
+          const tail = await call(hub, 'GetCascadeTrajectorySteps', {
+            cascadeId: rawId,
+            stepOffset: target.index,
+            disableRehydration: true,
+          })
+          const tailSteps = Array.isArray(tail?.steps) ? tail.steps : []
+          const first = tailSteps[0]
+          if (!isNativeExplicitInput(first)) {
+            throw new RpcError('The selected message moved. Reload the conversation before rewinding', 'rewind_mismatch')
+          }
+          const nativeText = nativeStepText(first)
+          if (!nativeText || (squash(target.shown.replace(/^\/plan\s+/, '')) !== squash(nativeText) && squash(target.shown) !== squash(nativeText))) {
+            throw new RpcError('The selected message moved. Reload the conversation before rewinding', 'rewind_mismatch')
+          }
+          const nativeAfter = tailSteps.slice(1).filter(isNativeExplicitInput).length
+          if (params.prompts_after !== undefined && nativeAfter !== params.prompts_after) {
+            throw new RpcError('The selected message moved. Reload the conversation before rewinding', 'rewind_mismatch')
+          }
+          if (first.userInput?.userConfig?.plannerConfig) {
+            setBounded(rewoundConfigs, rawId, {
+              userConfig: structuredClone(first.userInput.userConfig),
+              ...(first.userInput.userAgentSpec ? { userAgentSpec: first.userInput.userAgentSpec } : {}),
+              limit: target.index,
+            }, 128)
+          }
+
+          await call(hub, 'RevertToCascadeStep', {
+            cascadeId: rawId,
+            stepIndex: target.index - 1,
+            conversationOnly: true,
+            suppressErrorStep: true,
+          })
+
+          const afterOffset = target.index > 0 ? target.index - 1 : 0
+          const after = await call(hub, 'GetCascadeTrajectorySteps', {
+            cascadeId: rawId,
+            stepOffset: afterOffset,
+            disableRehydration: true,
+          })
+          const afterSteps = Array.isArray(after?.steps) ? after.steps : []
+          const afterExact = target.index === 0 ? afterSteps.length === 0 : afterSteps.length === 1
+          if (!afterExact) {
+            throw new RpcError('The native conversation changed during rewind. Reload its history', 'rewind_failed')
+          }
+
+          for (const k of sentMsgIds.keys()) if (k.startsWith(`${rawId}:`)) sentMsgIds.delete(k)
+          sentMsgVersion++
+          listSummaryCache.delete(rawId)
+          stepModels.delete(rawId)
+          recentInterrupts.delete(rawId)
+          rememberCut(rawId, readTranscript(brainDir, true), target.index)
+          watched.get(sid)?.sync()
+          rt.sessionsChanged(0)
+          return { prompt: nativeText || target.shown, restore: 'conversation', code_restored: false, input_cleared: true }
+        })
+      } finally {
+        rewinding.delete(rawId)
+      }
     },
 
     async rename(params) {
@@ -1082,7 +1271,7 @@ export function createDesktopRuntime({
     stopAnnotationsWatch()
     clearInterval(usageTimer)
     usageTimer = undefined
-    for (const timer of watched.values()) clearInterval(timer)
+    for (const entry of watched.values()) clearInterval(entry.timer)
     watched.clear()
     return baseStop()
   }
