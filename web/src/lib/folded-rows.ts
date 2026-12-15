@@ -11,20 +11,31 @@ import type { Interaction, Session } from "./types";
 // One folded copy per row object: selectors and memoized rows compare by identity, so the same row gives back the same
 // copy until the hub sends a new one.
 const copies = new WeakMap<Session, Session>();
+// The original pre-fold row for each folded copy: re-folding with fresher local side rows always derives from the row's
+// own state rather than a previously folded state, and callers can tell own unread apart from side-only unread.
+const baseRow = new WeakMap<Session, Session>();
 // The rows foldRows gave out, in their folded state already (their side part from the side rows the list held): drawn
 // again, they keep it, and are not folded a second time from the hub's rollup alone.
 const settled = new WeakSet<Session>();
+
+/** The row's own pre-fold copy (before foldRows/foldedRow replaced `state`); `s` itself when unfolded. */
+export function ownRow(s: Session): Session {
+  return baseRow.get(s) ?? s;
+}
 
 /** A row as the lists draw and count it: in its folded state, `s` itself when that is its own state. `sides`: the
  *  rollup of its side rows the caller holds (else the hub's, `children.sides*`). */
 export function foldedRow(s: Session, sides?: SideRollup): Session {
   if (!s.children || (!sides && settled.has(s))) return s;
-  const state = sides ? foldedStateWith(s, sides) : foldedState(s);
+  const raw = baseRow.get(s) ?? s;
+  const state = sides ? foldedStateWith(raw, sides) : foldedState(raw);
+  if (state === stateOf(raw)) return raw;
   if (state === stateOf(s)) return s;
-  let copy = copies.get(s);
+  let copy = copies.get(raw);
   if (copy?.state !== state) {
-    copy = { ...s, state };
-    copies.set(s, copy);
+    copy = { ...raw, state };
+    copies.set(raw, copy);
+    baseRow.set(copy, raw);
   }
   return copy;
 }

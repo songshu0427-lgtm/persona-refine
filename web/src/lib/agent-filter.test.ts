@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { applyFilter, arrangeSpaces, botmuxAndFilter, isBotmux, withoutBotmux, filterCounts, matchesFilter, matchingKeys, shownFilters, agentFilter, unreadOf, type SpaceLike } from "./agent-filter";
+import { applyFilter, arrangeSpaces, botmuxAndFilter, isBotmux, withoutBotmux, filterCounts, matchesFilter, matchingKeys, shownFilters, agentFilter, unreadOf, unreadWithSides, type SpaceLike } from "./agent-filter";
+import { foldRows } from "./folded-rows";
+import { setSideFold } from "./side-fold";
 import { isQuiet, type AgentMutes } from "./agent-groups";
 import { NO_PINS } from "./pins";
 import type { AgentState, Session } from "./types";
@@ -62,6 +64,25 @@ describe("快速筛选（iOS AgentFilter）", () => {
     const finished = { ...session("e", "idle"), work: { phase: "done" as const, just_finished: true } };
     const done = { ...session("f", "idle"), work: { phase: "done" as const } };
     expect(ids(unreadOf([session("a", "unread"), finished, done]))).toEqual(["a", "e"]);
+  });
+
+  it("expands side-only unread parents to their unread side sessions for Mark all as seen", () => {
+    setSideFold(true);
+    try {
+      const parentIdle = session("parent", "idle", { children: { total: 1, sides: 1, sides_unread: 1 } });
+      const unreadSide = session("side-1", "unread", { folded_under: "parent", folded_as: "side" });
+      const parentAlsoUnread = session("both", "unread", { children: { total: 1, sides: 1, sides_unread: 1 } });
+      const sideTwo = session("side-2", "unread", { folded_under: "both", folded_as: "side" });
+      const folded = foldRows([parentIdle, unreadSide, parentAlsoUnread, sideTwo]);
+      const sideChildren = new Map<string, Session[]>([
+        ["m/parent", [unreadSide]],
+        ["m/both", [sideTwo]],
+      ]);
+      // Side-only unread parent expands to just the unread side; parent unread on its own includes both.
+      expect(ids(unreadWithSides(folded, sideChildren))).toEqual(["side-1", "both", "side-2"]);
+    } finally {
+      setSideFold(false);
+    }
   });
 });
 

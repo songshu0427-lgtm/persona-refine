@@ -64,14 +64,20 @@ describe("Header", () => {
     expect(html).not.toContain("data-side-sessions");
   });
 
-  it("has a Side sessions button with their count while the session has some, and the dot while one needs you (#7944)", () => {
+  it("has a Side sessions button with their count while the session has some, and the dot while one needs you or is unread (#7944)", () => {
     const quiet = header({ sides: { count: 2, open: false, needs: false, onToggle: () => {} } });
     expect(quiet).toMatch(/<button type="button" aria-label="分支会话（2）" title="分支会话（2）" aria-expanded="false" data-side-sessions="2"[^>]*>.*<span>2<\/span><\/button>/);
     expect(quiet).not.toContain("data-side-sessions-needs");
-    const waiting = header({ sides: { count: 3, open: true, needs: true, onToggle: () => {} } });
+    expect(quiet).not.toContain("data-side-sessions-unread");
+    const unread = header({ sides: { count: 2, open: false, needs: false, unread: true, onToggle: () => {} } });
+    expect(unread).toContain('aria-label="分支会话（2） · 有分支会话完成未看"');
+    expect(unread).toContain("data-side-sessions-unread");
+    expect(unread).not.toContain("data-side-sessions-needs");
+    const waiting = header({ sides: { count: 3, open: true, needs: true, unread: true, onToggle: () => {} } });
     expect(waiting).toContain('aria-label="分支会话（3） · 有分支会话需要你"');
     expect(waiting).toContain('aria-expanded="true"');
     expect(waiting).toContain("data-side-sessions-needs");
+    expect(waiting).not.toContain("data-side-sessions-unread");
   });
 
   it("is cindy's one line: the Agent's mark, the title, then ⋯ (#5421)", () => {

@@ -3,7 +3,8 @@
 // offers (mark all seen, rename, link to a todo, pin, mute, then "New agent" / Git / copy the path). Reached from a space's
 // name on the machine page and from "Open space page" in a space's menu of the Agents list.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { isSpaceMuted, unreadOf } from "../lib/agent-filter";
+import { isSpaceMuted, unreadWithSides } from "../lib/agent-filter";
+import { sidebarSessionChildren } from "../lib/side-sessions";
 import { machineWithHub } from "../lib/mesh";
 import { openNewAgent } from "../lib/new-agent";
 import { isSpacePinned } from "../lib/pins";
@@ -135,7 +136,7 @@ export function SpacePage({ mid, space, onToggleSidebar }: { mid: string; space:
     view.counts.working && stateCount("working", view.counts.working),
     view.counts.unread && stateCount("unread", view.counts.unread),
   ].filter(Boolean).join(" · ");
-  const unread = unreadOf(view.live);
+  const unread = unreadWithSides(view.live, sidebarSessionChildren(view.live, full.unfolded ?? []).children);
 
   return (
     <div className="flex h-full flex-col">

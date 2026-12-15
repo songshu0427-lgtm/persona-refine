@@ -4,11 +4,11 @@
 // where it is read, answered, written to and stopped. The lead stays the page's chat.
 // A session's Side sessions panel (#7944, lib/side-panel.ts) is the same layout over its side sessions: their strip in the
 // panel's order, and the chosen side's own conversation, landed at a search hit's message when a link asked for one.
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { sessionTitle, stateOf } from "../../lib/format";
 import { agentLabel } from "../../lib/mentions";
 import { STATE_LABEL, stateName } from "../../lib/state-labels";
-import { getSession, useStore } from "../../lib/store";
+import { getSession, rememberSessionRow, useStore } from "../../lib/store";
 import { awaitsReply, justFinished } from "../../lib/agent-groups";
 import { shownWorker, showWorker, teamWorkers, workerCount } from "../../lib/team";
 import { sidesAmong } from "../../lib/side-fold";
@@ -56,6 +56,9 @@ export function TeamPanel({ mid, sid, worker, onClose }: { mid: string; sid: str
   const kids = useChildSessions(mid, sid, workerCount(lead) > 0 || Boolean(worker));
   const workers = useMemo(() => teamWorkers(kids.rows), [kids.rows]);
   const shown = shownWorker(workers, mid, sid, worker);
+  useLayoutEffect(() => {
+    if (shown) rememberSessionRow(shown);
+  }, [shown]);
   const running = workers.filter((w) => stateOf(w) === "working").length;
   const body = useId();
   return (
@@ -64,7 +67,7 @@ export function TeamPanel({ mid, sid, worker, onClose }: { mid: string; sid: str
       title={t("sidepanel.team")}
       subtitle={workers.length ? t("chat-teampanel.summary", { count: workers.length, running }) : undefined}
       onClose={onClose}
-      strip={workers.length > 0 && <SessionStrip members={workers} shown={shown?.session_id} controls={body} onPick={(w) => showWorker(mid, sid, w.session_id)} words={WORKER_WORDS} hint={workerHint} />}
+      strip={workers.length > 0 && <SessionStrip members={workers} shown={shown?.session_id} controls={body} onPick={(w) => { rememberSessionRow(w); showWorker(mid, sid, w.session_id); }} words={WORKER_WORDS} hint={workerHint} />}
       body={body}
       shown={shown}
     >
@@ -91,6 +94,11 @@ export function SidesPanel({ mid, sid, side, at, onClose }: { mid: string; sid: 
   const kids = useChildSessions(mid, sid, Boolean(parent?.children?.total) || Boolean(side));
   const sides = useMemo(() => sidesAmong(kids.rows), [kids.rows]);
   const shown = shownSide(sides, mid, sid, side);
+  // Seed rowHints before embedded ChatView's viewSession effect runs so paging hubs put the side row in the seen
+  // outbox immediately instead of waiting for a detail fetch.
+  useLayoutEffect(() => {
+    if (shown) rememberSessionRow(shown);
+  }, [shown]);
   const body = useId();
   return (
     <StripPanel
@@ -98,7 +106,7 @@ export function SidesPanel({ mid, sid, side, at, onClose }: { mid: string; sid: 
       title={t("chat-teampanel.side_sessions")}
       subtitle={shown ? sessionTitle(shown) : undefined}
       onClose={onClose}
-      strip={sides.length > 0 && <SessionStrip members={sides} shown={shown?.session_id} controls={body} onPick={(w) => showSide(mid, sid, w.session_id)} words={SIDE_WORDS} hint={sideHint} named />}
+      strip={sides.length > 0 && <SessionStrip members={sides} shown={shown?.session_id} controls={body} onPick={(w) => { rememberSessionRow(w); showSide(mid, sid, w.session_id); }} words={SIDE_WORDS} hint={sideHint} named />}
       body={body}
       shown={shown}
     >

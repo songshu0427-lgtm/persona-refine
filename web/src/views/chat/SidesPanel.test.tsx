@@ -16,7 +16,7 @@ vi.mock("./ChatView", () => ({
     return <div data-side-chat={sid} />;
   },
 }));
-import { applyCompleteSessions, reset } from "../../lib/store";
+import { applyCompleteSessions, getSession, reset } from "../../lib/store";
 import { getPanel, openPanel } from "../../lib/panel";
 import { setSideFold } from "../../lib/side-fold";
 import type { Session } from "../../lib/types";
@@ -85,5 +85,16 @@ describe("SidesPanel", () => {
 
   it("names a side's state, not its engine", () => {
     expect(sideHint(side("r", { agent: "codex", title: "Review", state: "unread" }), false)).toBe("Review · 完成未看");
+  });
+
+  it("opens on an unread side when none needs you and seeds rowHints for immediate seen tracking", () => {
+    act(() => applyCompleteSessions([
+      parent(2),
+      side("working-side", { title: "Running", state: "working", status: "working", updated_at: "2026-11-15T10:10:00Z" }),
+      side("unread-side", { title: "Finished", state: "unread", status: "done", updated_at: "2026-11-15T10:05:00Z" }),
+    ]));
+    act(() => root.render(<SidesPanel mid="mac" sid="review" onClose={() => {}} />));
+    expect(shown.sid).toBe("unread-side");
+    expect(getSession("mac", "unread-side")?.state).toBe("unread");
   });
 });

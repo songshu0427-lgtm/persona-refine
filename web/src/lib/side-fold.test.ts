@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { requestRoute } from "./card-focus";
 import { foldedChildren, foldedState, isFoldedIn, listedKeys, requestHome } from "./child-sessions";
-import { childCards, foldedRow, foldRows, homeKey } from "./folded-rows";
+import { childCards, foldedRow, foldRows, homeKey, ownRow } from "./folded-rows";
 import { countSides, foldedStateWith, foldHome, foldsUnder, hubSides, isSide, searchHitSide, setSideFold, sideOrder, sidesAmong } from "./side-fold";
 import type { Interaction, Session } from "./types";
 
@@ -113,5 +113,18 @@ describe("with sessions_side_fold", () => {
   it("keeps a row that works itself working beside an unread side", () => {
     setSideFold(true);
     expect(foldedState(row("p", { state: "working", status: "working", children: { total: 1, sides: 1, sides_unread: 1 } }))).toBe("working");
+  });
+
+  it("remembers the pre-fold own row so fresher side rows clear a folded unread parent immediately", () => {
+    setSideFold(true);
+    const p = row("review", { state: "idle", children: { total: 1, sides: 1, sides_unread: 1 } });
+    const unread = row("side-1", { folded_under: "review", folded_as: "side", state: "unread" });
+    const [folded] = foldRows([p, unread]);
+    expect(folded!.state).toBe("unread");
+    expect(ownRow(folded!)).toBe(p);
+    // Re-folding the already-folded copy with local side rows showing it seen reverts back to idle.
+    const cleared = foldedRow(folded!, countSides([{ ...unread, state: "idle" }]));
+    expect(cleared).toBe(p);
+    expect(cleared.state).toBe("idle");
   });
 });

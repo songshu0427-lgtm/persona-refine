@@ -2404,13 +2404,14 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
     openPanel({ kind: "team", mid, sid });
   }, [mid, sid]);
   const team = useMemo(() => (teamCount > 0 ? { open: teamOpen, needs: teamNeeds, onToggle: toggleTeam } : undefined), [teamCount, teamOpen, teamNeeds, toggleTeam]);
-  // the header's Side sessions button (#7944): while it has sides, with their count and a dot while one needs you, both
-  // from the side rows held here (a side seen here shows at once), else the hub's rollup for them
+  // the header's Side sessions button (#7944): while it has sides, with their count and a dot while one needs you or
+  // is unread, both from the side rows held here (a side seen here shows at once), else the hub's rollup for them
   const hubSide = sidesHere && session ? hubSides(session) : undefined;
   const sideCount = kids.loaded ? sides.length : Math.max(sides.length, hubSide?.sides ?? 0);
   const sideNeeds = sides.some((w) => stateOf(w) === "needs_you") || (!kids.loaded && (hubSide?.needs_you ?? 0) > 0);
+  const sideUnread = sides.some((w) => stateOf(w) === "unread") || (!kids.loaded && (hubSide?.unread ?? 0) > 0);
   const toggleSide = useCallback(() => toggleSides(mid, sid, Boolean(sidesPanelOf(getPanel(), mid, sid))), [mid, sid]);
-  const sideControl = useMemo(() => (sideCount > 0 ? { count: sideCount, open: sidesOpen, needs: sideNeeds, onToggle: toggleSide } : undefined), [sideCount, sidesOpen, sideNeeds, toggleSide]);
+  const sideControl = useMemo(() => (sideCount > 0 ? { count: sideCount, open: sidesOpen, needs: sideNeeds, unread: sideUnread, onToggle: toggleSide } : undefined), [sideCount, sidesOpen, sideNeeds, sideUnread, toggleSide]);
   const elsewhere = (ix: Interaction) => (Boolean(teamShown) && ix.session_id === teamShown) || (Boolean(sideShown) && (ix.session_id === sideShown || ix.folded_side === sideShown));
   // a worker's own cards in its conversation (the Team panel, embedded) are its own there, not "From worker"
   const docked = useMemo(() => {
@@ -3009,8 +3010,8 @@ export const Header = memo(function Header({
   actions?: React.ReactNode;
   /** A lead with workers (#5180): its Team panel's button, whether the panel is open, and whether a worker needs you. */
   team?: { open: boolean; needs: boolean; onToggle: () => void };
-  /** A session with side sessions (#7944): how many, whether its Side sessions panel is open, whether one needs you. */
-  sides?: { count: number; open: boolean; needs: boolean; onToggle: () => void };
+  /** A session with side sessions (#7944): how many, whether its Side sessions panel is open, whether one needs you or is unread. */
+  sides?: { count: number; open: boolean; needs: boolean; unread?: boolean; onToggle: () => void };
   panel?: PanelChrome;
 }) {
   const identity = useAssistantIdentity();
@@ -3203,7 +3204,12 @@ export const Header = memo(function Header({
     );
   const branch = !assistant ? session?.branch?.trim() : "";
   const titleClass = "min-w-0 text-[14px] font-medium text-ink";
-  const sideLabel = sides ? [t("chat-chatview.side_sessions_count", { count: sides.count }), sides.needs ? t("chat-chatview.side_sessions_needs_you") : ""].filter(Boolean).join(" · ") : "";
+  const sideLabel = sides
+    ? [
+        t("chat-chatview.side_sessions_count", { count: sides.count }),
+        sides.needs ? t("chat-chatview.side_sessions_needs_you") : sides.unread ? t("chat-chatview.side_sessions_unread") : "",
+      ].filter(Boolean).join(" · ")
+    : "";
 
   return (
     <header className="@container flex h-14 shrink-0 items-center gap-2 border-b border-line bg-page px-3 sm:px-4">
@@ -3287,7 +3293,11 @@ export const Header = memo(function Header({
             <Icon name="sideSessions" size={15} />
             <span>{sides.count}</span>
           </button>
-          {sides.needs && <span aria-hidden data-side-sessions-needs className="pointer-events-none absolute top-0.5 right-0.5 size-2 rounded-full bg-attention shadow-[0_0_0_2px_var(--page)]" />}
+          {sides.needs ? (
+            <span aria-hidden data-side-sessions-needs className="pointer-events-none absolute top-0.5 right-0.5 size-2 rounded-full bg-attention shadow-[0_0_0_2px_var(--page)]" />
+          ) : sides.unread ? (
+            <span aria-hidden data-side-sessions-unread className="pointer-events-none absolute top-0.5 right-0.5 size-2 rounded-full bg-green shadow-[0_0_0_2px_var(--page)]" />
+          ) : null}
         </span>
       )}
       {showFiles && <IconButton icon="folder" label={t("chat-chatview.files")} onClick={openFiles} active={here(panel, "files") || here(panel, "git")} className="hidden sm:flex" />}

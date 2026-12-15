@@ -6,6 +6,7 @@ import { sessionHost, sessionSource, type AgentMutes } from "./agent-groups";
 import { backgroundWaiting, stateOf } from "./format";
 import { agentKey, isSpacePinned, type AgentPins } from "./pins";
 import { isMuted } from "./session-actions";
+import { ownRow } from "./folded-rows";
 import { unseen } from "./seen-outbox";
 import type { AgentState, Session } from "./types";
 import { byTime, timeMs } from "./times";
@@ -90,6 +91,38 @@ export function matchingKeys(sessions: Session[], f: AgentFilter, mutes: AgentMu
 /** The finished ones nobody has seen among these, Unread or Just finished (what "Mark all as seen" marks). */
 export function unreadOf(sessions: Session[]): Session[] {
   return sessions.filter(unseen);
+}
+
+/** Expands listed rows that appear unread (either on their own or via folded side sessions) into the concrete unseen
+ *  sessions to mark seen: parents whose own state is already idle are skipped while their unseen side sessions are
+ *  included, so "Mark all as seen" clears side-only unread items too. */
+export function unreadWithSides(sessions: readonly Session[], sideChildren?: ReadonlyMap<string, Session[]>): Session[] {
+  if (!sideChildren || !sideChildren.size) return unreadOf([...sessions]);
+  const out: Session[] = [];
+  const added = new Set<string>();
+  const push = (s: Session) => {
+    const k = agentKey(s);
+    if (added.has(k)) return;
+    added.add(k);
+    out.push(s);
+  };
+  for (const s of sessions) {
+    const own = ownRow(s);
+    const kids = (sideChildren.get(agentKey(s)) ?? []).filter(unseen);
+    let any = false;
+    if (unseen(own)) {
+      push(own);
+      any = true;
+    }
+    for (const k of kids) {
+      push(k);
+      any = true;
+    }
+    if (!any && unseen(s)) {
+      push(s);
+    }
+  }
+  return out;
 }
 
 // ── the spaces' order (iOS ChatsView) ──

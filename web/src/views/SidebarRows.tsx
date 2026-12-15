@@ -36,7 +36,7 @@ import { PagedSessionList } from "./agents/PagedSessionList";
 import { runtimeIdentity } from "../lib/runtime-list";
 import { heldSeen } from "../lib/seen-outbox";
 import { runningChildren } from "../lib/child-sessions";
-import { childCards, foldedRow } from "../lib/folded-rows";
+import { childCards, foldedRow, ownRow } from "../lib/folded-rows";
 import { countSides } from "../lib/side-fold";
 import { useHeldSides } from "../lib/use-child-sessions";
 import { backgroundWork } from "../lib/background-work";
@@ -223,7 +223,7 @@ function SecondLine({ line, draft }: { line: { lead?: string; text: string; tone
 }
 
 // `prefix`: a word before the title (a tab's name, a pane's agent), in `prefixClass`
-type SessionRowProps = { menuLabel?: string; /** The mark at the start when the state is not shown (a Persona conversation's; pinned: the pin). */ icon?: IconName; s: Session; k: string; reg: RegFn; hover: (k: string | null) => void; active: boolean; to: Route; go: GoFn; tab?: boolean; label?: string; prefix?: string; prefixClass?: string; hint?: string; /** The hint is whole, never cut (a lead's counts). */ hintFull?: boolean; host?: string; showState?: boolean; showTodoTag?: boolean; hideDispatchedBadge?: boolean; onMenu?: RowMenuFn; endRoom?: boolean; /** A lead row whose own conversation is idle while something under it runs (the direction tree's `running`, #6626): draw the working arc anyway (#6230). An own needs-you / unread state still takes precedence. */ workingMark?: boolean;
+type SessionRowProps = { menuLabel?: string; /** The mark at the start when the state is not shown (a Persona conversation's; pinned: the pin). */ icon?: IconName; s: Session; /** Nested side sessions of this parent (when known in the sidebar), used to identify which side session holds an unread result. */ sides?: readonly Session[]; k: string; reg: RegFn; hover: (k: string | null) => void; active: boolean; to: Route; go: GoFn; tab?: boolean; label?: string; prefix?: string; prefixClass?: string; hint?: string; /** The hint is whole, never cut (a lead's counts). */ hintFull?: boolean; host?: string; showState?: boolean; showTodoTag?: boolean; hideDispatchedBadge?: boolean; onMenu?: RowMenuFn; endRoom?: boolean; /** A lead row whose own conversation is idle while something under it runs (the direction tree's `running`, #6626): draw the working arc anyway (#6230). An own needs-you / unread state still takes precedence. */ workingMark?: boolean;
   /** 常驻 rows (#6214): the "在做 N · 等你 N" counts never fade on hover and the ⋯ sits in a reserved end slot instead
    * of covering them, so hovering removes no information. */
   keepTrailing?: boolean };
@@ -237,12 +237,14 @@ function sameProps<P extends { to: Route }>(a: P, b: P): boolean {
   return keys.every((key) => (key === "to" ? routePath(a.to) === routePath(b.to) : Object.is(a[key], b[key])));
 }
 
-export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, active, to, go, tab, label, prefix, prefixClass, hint, hintFull, host, showState = true, showTodoTag, hideDispatchedBadge, onMenu, menuLabel = t("sidebar.agent_actions"), endRoom, icon = "chat", workingMark = false, keepTrailing = false }: SessionRowProps) {
+export const SessionRow = memo(function SessionRow({ s: row, sides: nestedSides, k, reg, hover, active, to, go, tab, label, prefix, prefixClass, hint, hintFull, host, showState = true, showTodoTag, hideDispatchedBadge, onMenu, menuLabel = t("sidebar.agent_actions"), endRoom, icon = "chat", workingMark = false, keepTrailing = false }: SessionRowProps) {
   // a parent of child sessions in its folded state (#5120): one of them waiting makes it need you, one working makes it
   // work; the rows of the paged list come as the hub sends them, the other lists' folded already (lib/folded-rows.ts)
   // its side sessions' part from their rows when an open chat holds them (#7944): a side seen here shows at once
-  const sides = useHeldSides(row.machine_id, row.session_id, Boolean(row.children?.sides));
-  const given = foldedRow(row, sides && countSides(sides));
+  const heldSideRows = useHeldSides(row.machine_id, row.session_id, Boolean(row.children?.sides));
+  const given = foldedRow(row, heldSideRows && countSides(heldSideRows));
+  const ownState = stateOf(ownRow(row));
+  const sideRows = heldSideRows ?? nestedSides;
   // what it asks you, or what it did, under its title (#3195): no hover or click needed to see why it is red or green;
   // its own card first, else what one of its child sessions asks (the card's home is this row's page)
   const own = useStore((st) => st.interactions.find((i) => i.machine_id === given.machine_id && i.session_id === given.session_id));
@@ -324,7 +326,19 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
   const regRow = useMemo(() => reg(k), [reg, k]);
   // words left unsent in its box, once you are not in it (#5568): in place of what it asks or did
   const draft = draftLine(useLeftDraft(`${given.machine_id}/${given.session_id}`));
-  const line = draft ?? (showState && !s.assistant ? rowLine(s, ix, awaiting, finished) : undefined);
+  // When a parent itself is already seen and only a folded side session is unread, tell the user which side session
+  // holds the unread reply instead of repeating the parent's older preview as if it were new.
+  const unreadSide = !draft && showState && !s.assistant && st === "unread" && ownState !== "unread" && !usageLimitLabel(s)
+    ? sideRows?.find((c) => stateOf(c) === "unread")
+    : undefined;
+  const sideUnreadLine = !draft && showState && !s.assistant && st === "unread" && ownState !== "unread" && !usageLimitLabel(s) && (unreadSide || (s.children?.sides_unread ?? 0) > 0)
+    ? {
+        lead: t("todos.kicker_line", { kicker: t("chat-teampanel.side_sessions") }),
+        text: unreadSide ? sessionTitle(unreadSide) : t("chat-chatview.side_sessions_unread"),
+        tone: "reply" as const,
+      }
+    : undefined;
+  const line = draft ?? sideUnreadLine ?? (showState && !s.assistant ? rowLine(s, ix, awaiting, finished) : undefined);
   // ultracode on (#3428): the workflow mark in the AI colour right after the title; a row without it is drawn as before.
   // Not on an offline row: the node keeps the last value it saw after the process is gone, and a resume starts it off.
   const ultra = showState && ultracodeMarkShown(s);

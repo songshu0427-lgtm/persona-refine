@@ -10,9 +10,11 @@ import { machineWithHub } from "../lib/mesh";
 import { agentLabel } from "../lib/mentions";
 import { baseName, stateOf } from "../lib/format";
 import { openNewAgent } from "../lib/new-agent";
+import { usePanel } from "../lib/panel";
 import { firstAndCurrent } from "../lib/persona-nav";
 import { href, navigate, useRoute, type Route } from "../lib/router";
 import { terminalTarget } from "../lib/session-view";
+import { shownSide, sidesPanelOf } from "../lib/side-panel";
 import { useStore } from "../lib/store";
 import { treeStateLabel, type LooseGroup, type TodoTree, type TreeProject, type TreeAgent, type TreeState, type TreeTodo } from "../lib/todo-tree";
 import { findTodoForSpace, openTodoFromTag } from "../lib/todos";
@@ -300,7 +302,7 @@ function preferredNativeLauncher(...groups: (readonly Session[] | undefined)[]):
   return undefined;
 }
 
-export const SidebarSessionItem = memo(function SidebarSessionItem({ s, sides, hint, host, showTodoTag, hideDispatchedBadge = false, reg, hover, activeKey, go, onRowMenu }: {
+type SidebarSessionItemProps = {
   s: Session;
   sides?: readonly Session[];
   hint?: string;
@@ -312,42 +314,74 @@ export const SidebarSessionItem = memo(function SidebarSessionItem({ s, sides, h
   activeKey: string;
   go: GoFn;
   onRowMenu: RowMenuFn;
-}) {
+};
+
+const SidebarSessionWithSides = memo(function SidebarSessionWithSides({ s, sides, hint, host, showTodoTag, hideDispatchedBadge = false, reg, hover, activeKey, go, onRowMenu }: SidebarSessionItemProps & { sides: readonly Session[] }) {
   const key = `s:${s.machine_id}/${s.session_id}`;
-  const hasSides = Boolean(sides && sides.length > 0);
-  const allOffline = stateOf(s) === "offline" && (!sides || sides.every((c) => stateOf(c) === "offline"));
-  const [folded, toggle] = useFolded(`sides:${s.machine_id}/${s.session_id}`, allOffline, { follow: true, holds: Boolean(sides && holdsRow(sides, activeKey)) });
-  if (!hasSides) {
-    return <SessionRow s={s} k={key} reg={reg} hover={hover} active={activeKey === key} to={{ name: "session", mid: s.machine_id, sid: s.session_id }} go={go} hint={hint} host={host} showTodoTag={showTodoTag} hideDispatchedBadge={hideDispatchedBadge} onMenu={onRowMenu} />;
-  }
+  const allOffline = stateOf(s) === "offline" && sides.every((c) => stateOf(c) === "offline");
+  const sideAttention: AgentState | undefined =
+    sides.some((c) => stateOf(c) === "needs_you") ? "needs_you"
+    : sides.some((c) => stateOf(c) === "unread") ? "unread"
+    : sides.some((c) => stateOf(c) === "working") ? "working"
+    : undefined;
+  const panel = usePanel();
+  const sidesPanel = sidesPanelOf(panel, s.machine_id, s.session_id);
+  const openSideId = sidesPanel ? shownSide(sides, s.machine_id, s.session_id, sidesPanel.side)?.session_id : undefined;
+  const sideActiveKey = openSideId ? `s:${s.machine_id}/${openSideId}` : activeKey;
+  const hasUrgentSide = sideAttention === "needs_you" || sideAttention === "unread";
+  const [folded, toggle] = useFolded(
+    `sides:${s.machine_id}/${s.session_id}`,
+    allOffline,
+    { follow: true, holds: holdsRow(sides, sideActiveKey) || hasUrgentSide },
+  );
   return (
     <div data-sidebar-session={`${s.machine_id}/${s.session_id}`}>
       <div className="flex items-center">
         <div className="min-w-0 flex-1">
-          <SessionRow s={s} k={key} reg={reg} hover={hover} active={activeKey === key} to={{ name: "session", mid: s.machine_id, sid: s.session_id }} go={go} hint={hint} host={host} showTodoTag={showTodoTag} hideDispatchedBadge={hideDispatchedBadge} onMenu={onRowMenu} />
+          <SessionRow s={s} sides={sides} k={key} reg={reg} hover={hover} active={activeKey === key} to={{ name: "session", mid: s.machine_id, sid: s.session_id }} go={go} hint={hint} host={host} showTodoTag={showTodoTag} hideDispatchedBadge={hideDispatchedBadge} onMenu={onRowMenu} />
         </div>
         <button
           type="button"
           aria-expanded={!folded}
-          aria-label={t("lib-todo-tree.spawned_agents", { count: sides!.length })}
-          title={`${sides!.length}`}
+          aria-label={t("lib-todo-tree.spawned_agents", { count: sides.length })}
+          title={`${sides.length}`}
+          data-sides-toggle
+          data-sides-attention={folded && sideAttention ? sideAttention : undefined}
           onClick={(e) => { e.stopPropagation(); toggle(); }}
           className="touch-hit relative z-20 mr-1 flex h-5 shrink-0 items-center gap-0.5 rounded-[5px] px-1 text-[10.5px] text-ink-3 hover:bg-hover hover:text-ink tabular-nums"
         >
-          {folded && <span>{sides!.length}</span>}
+          {folded && sideAttention && (
+            <span
+              aria-hidden
+              className={cx(
+                "size-1.5 shrink-0 rounded-full",
+                sideAttention === "needs_you" ? "bg-attention" : sideAttention === "unread" ? "bg-green" : "bg-orange",
+              )}
+            />
+          )}
+          {folded && <span>{sides.length}</span>}
           <Icon name="chevron" size={9} stroke={2.4} className="shrink-0 opacity-75 transition-transform" style={{ ...sidebarFoldMotion(!folded), transform: folded ? "rotate(-90deg)" : "none" }} />
         </button>
       </div>
       <Collapse open={!folded} sidebarFold>
         <div className="ml-4 flex flex-col gap-px border-l border-line pl-1.5" inert={folded || undefined}>
-          {sides!.map((c) => {
+          {sides.map((c) => {
             const ck = `s:${c.machine_id}/${c.session_id}`;
-            return <SessionRow key={ck} s={c} k={ck} reg={reg} hover={hover} active={activeKey === ck} to={{ name: "session", mid: c.machine_id, sid: c.session_id }} go={go} hideDispatchedBadge onMenu={onRowMenu} />;
+            return <SessionRow key={ck} s={c} k={ck} reg={reg} hover={hover} active={activeKey === ck || openSideId === c.session_id} to={{ name: "session", mid: c.machine_id, sid: c.session_id }} go={go} hideDispatchedBadge onMenu={onRowMenu} />;
           })}
         </div>
       </Collapse>
     </div>
   );
+});
+
+export const SidebarSessionItem = memo(function SidebarSessionItem(props: SidebarSessionItemProps) {
+  if (!props.sides || props.sides.length === 0) {
+    const { s, hint, host, showTodoTag, hideDispatchedBadge = false, reg, hover, activeKey, go, onRowMenu } = props;
+    const key = `s:${s.machine_id}/${s.session_id}`;
+    return <SessionRow s={s} k={key} reg={reg} hover={hover} active={activeKey === key} to={{ name: "session", mid: s.machine_id, sid: s.session_id }} go={go} hint={hint} host={host} showTodoTag={showTodoTag} hideDispatchedBadge={hideDispatchedBadge} onMenu={onRowMenu} />;
+  }
+  return <SidebarSessionWithSides {...props} sides={props.sides} />;
 });
 
 /** One computer in the repository tree (#2108 / #2126): header folds the whole computer; flat when only one computer has agents. */

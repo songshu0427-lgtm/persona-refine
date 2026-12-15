@@ -130,5 +130,6 @@
   "todo_completed_label": "To-do（完了）：{title}",
   "export": "会話を書き出す…",
   "side_sessions_count": "子セッション（{count}）",
-  "side_sessions_needs_you": "子セッションが対応を待っています"
+  "side_sessions_needs_you": "子セッションが対応を待っています",
+  "side_sessions_unread": "未読の子セッションがあります"
 }

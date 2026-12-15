@@ -4,9 +4,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "./types";
+import type { SeenMarks } from "./seen-outbox";
+import { newMark } from "./seen-outbox";
+import { setSideFold } from "./side-fold";
 
 const fixture = vi.hoisted(() => ({
-  state: { sessions: {} as Record<string, Session[]>, features: [] as string[], loaded: false },
+  state: { sessions: {} as Record<string, Session[]>, seen: {} as SeenMarks | undefined, features: [] as string[], loaded: false } as { sessions: Record<string, Session[]>; seen?: SeenMarks; features: string[]; loaded: boolean },
   listeners: new Set<() => void>(),
   events: new Map<string, Set<(msg?: Record<string, unknown>) => void>>(),
   api: vi.fn(),
@@ -68,7 +71,7 @@ const resolve = async (request: ReturnType<typeof deferred>, sessions: Session[]
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
-  fixture.state = { sessions: {}, features: ["sessions_list", "sessions_lookup"], loaded: true };
+  fixture.state = { sessions: {}, seen: {}, features: ["sessions_list", "sessions_lookup"], loaded: true };
   fixture.owner = "first-login";
   fixture.api.mockReset();
   host = document.createElement("div");
@@ -310,6 +313,35 @@ describe("complete session snapshots for the sidebar fallback", () => {
     expect(host.querySelector("output")!.dataset.titles).toBe("Current title,tail");
     await act(async () => { publish({ sessions: { demo: [cached, row("tail", { state: "idle", title: "Renamed" })] } }); });
     expect(host.querySelector("output")!.dataset.titles).toBe("Current title,Renamed");
+  });
+
+  it("applies optimistic seen marks immediately to standalone rows and folded parent side rollups", async () => {
+    setSideFold(true);
+    try {
+      fixture.state.features = ["sessions_list", "sessions_lookup", "sessions_side_fold"];
+      const standalone = row("solo", { status: "done", state: "unread", updated_at: "2025-12-31T23:59:00Z" });
+      const parent = row("parent", { status: "idle", state: "idle", children: { total: 1, sides: 1, sides_unread: 1 } });
+      const side = row("side-1", { status: "done", state: "unread", folded_under: "parent", folded_as: "side", updated_at: "2025-12-31T23:59:00Z" });
+      fixture.api.mockResolvedValue({ sessions: [standalone, parent, side] });
+      await mount();
+      expect(host.textContent).toBe("solo,parent");
+      expect(host.querySelector("output")!.dataset.states).toBe("unread,unread");
+
+      const now = Date.now();
+      await act(async () => {
+        publish({
+          seen: {
+            [JSON.stringify(["demo", "solo"])]: newMark(standalone, now)!,
+            [JSON.stringify(["demo", "side-1"])]: newMark(side, now)!,
+          },
+        });
+      });
+      // Both standalone and folded parent clear immediately without waiting for the 3s HTTP refresh.
+      expect(host.querySelector("output")!.dataset.states).toBe("idle,idle");
+      expect(fixture.api).toHaveBeenCalledTimes(1);
+    } finally {
+      setSideFold(false);
+    }
   });
 
   it("waits for initial hub loading before requesting the fallback snapshot", async () => {

@@ -18,6 +18,9 @@ vi.mock("../lib/store", async (importOriginal) => {
 });
 
 const { SessionRow } = await import("./Sidebar");
+const { SidebarSessionItem } = await import("./SidebarTree");
+const { foldRows } = await import("../lib/folded-rows");
+const { setSideFold } = await import("../lib/side-fold");
 
 const parent: Session = { machine_id: "mac", session_id: "lead", title: "Migrate the tests", cwd: "/code", status: "idle", state: "idle" };
 const props = { k: "s:mac/lead", reg: () => () => {}, hover: () => {}, active: false, to: { name: "session", mid: "mac", sid: "lead" } as const, go: () => () => {} };
@@ -66,5 +69,45 @@ describe("a parent's sidebar row (#5120)", () => {
     expect(badge(html)).toBe("2");
     expect(line(html)).not.toContain("Which test runner?");
     expect(html).not.toContain("Not this one");
+  });
+
+  it("identifies the unread side session on the parent's second line and auto-expands the side disclosure", () => {
+    setSideFold(true);
+    try {
+      const side: Session = {
+        machine_id: "mac",
+        session_id: "side-1",
+        title: "Architecture Diagram Color Adjustment",
+        cwd: "/code",
+        status: "done",
+        state: "unread",
+        last_text: "全部修好了",
+        folded_under: "lead",
+        folded_as: "side",
+      };
+      const rawParent: Session = {
+        ...parent,
+        last_text: "一小时前的旧回复",
+        children: { total: 1, sides: 1, sides_unread: 1 },
+      };
+      const [foldedParent] = foldRows([rawParent, side]);
+      const html = renderToStaticMarkup(
+        <SidebarSessionItem
+          s={foldedParent!}
+          sides={[side]}
+          reg={() => () => {}}
+          hover={() => {}}
+          activeKey=""
+          go={() => () => {}}
+          onRowMenu={() => {}}
+        />,
+      );
+      expect(line(html)).toBe("分支会话：Architecture Diagram Color Adjustment");
+      expect(html).toContain('data-sides-toggle="true"');
+      expect(html).toContain('aria-expanded="true"');
+      expect(html).toContain("全部修好了");
+    } finally {
+      setSideFold(false);
+    }
   });
 });

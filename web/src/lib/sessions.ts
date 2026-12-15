@@ -5,6 +5,8 @@ import { CompleteSessions } from "./complete-sessions";
 import { stateOf } from "./format";
 import { foldedState } from "./child-sessions";
 import { foldRows } from "./folded-rows";
+import { heldRows } from "./seen-outbox";
+import { SESSIONS_SIDE_FOLD_FEATURE, sideFoldOn } from "./side-fold";
 import { getState, onHubEvent, subscribe, useStore } from "./store";
 import { SESSIONS_LIST_FEATURE } from "./session-list";
 import { runtimeAgents, runtimeSessions, supportsPagedAgents } from "./runtime-list";
@@ -24,7 +26,7 @@ export function useAgentSessions(): Session[] {
  *  few seconds, or now with retryFullAgentSessions), "" while it loads or once it has. `unfolded` retains raw non-assistant
  *  rows so project trees can expand nested side conversations under their parent row. */
 export interface FullAgentSessions { sessions: Session[]; unfolded: Session[]; loaded: boolean; error: string }
-const EMPTY_FULL_LIST = { sessions: [] as Session[], unfolded: [] as Session[], loaded: false, error: "", base: {} as Record<string, Session[]> };
+const EMPTY_FULL_LIST = { raw: [] as Session[], sessions: [] as Session[], unfolded: [] as Session[], sideFold: false, loaded: false, error: "", base: {} as Record<string, Session[]> };
 const FULL_LIST_RETRY_MS = 5_000;
 // Working agents emit list hints for every display update. Space reads from their completion so hints that keep
 // arriving share one read. The complete list is read once; later reads ask only for what changed (complete-sessions.ts).
@@ -75,8 +77,9 @@ function createFullCache(owner: string, agentsOnly: boolean) {
       const result = await complete.read(controller.signal);
       // An unchanged delta leaves the published snapshot (and its older base, which only widens the overlay) as it is.
       if (valid() && (result.changed || !fullSnapshot.loaded)) {
-        const unfolded = result.sessions.filter((s) => !s.assistant);
-        fullSnapshot = { sessions: foldRows(result.sessions).filter((s) => !s.assistant), unfolded, loaded: true, error: "", base, epoch: fullSnapshot.epoch };
+        const raw = result.sessions;
+        const unfolded = raw.filter((s) => !s.assistant);
+        fullSnapshot = { raw, sessions: foldRows(raw).filter((s) => !s.assistant), unfolded, sideFold: sideFoldOn(), loaded: true, error: "", base, epoch: fullSnapshot.epoch };
         fullChanged();
       }
     } catch (e) {
@@ -167,16 +170,14 @@ export function retryFullAgentSessions() {
  * Consumers share a scoped snapshot and request, released shortly after the last one leaves. Folded like
  * useAgentSessions: no child session folded under a listed one, each parent in its folded state. */
 export function useFullAgentSessions(on = true): FullAgentSessions {
-  const full = useCompleteAgentSessions(on);
-  return useMemo(() => {
-    const sessions = foldRows(full.sessions);
-    return sessions === full.sessions ? full : { sessions, unfolded: full.unfolded, loaded: full.loaded, error: full.error };
-  }, [full]);
+  return useCompleteAgentSessions(on);
 }
 
 function useCompleteAgentSessions(on: boolean): FullAgentSessions {
   const by = useStore((s) => s.sessions);
+  const seen = useStore((s) => s.seen);
   const bounded = useStore((s) => s.features.includes(SESSIONS_LIST_FEATURE));
+  const sideFold = useStore((s) => s.features.includes(SESSIONS_SIDE_FOLD_FEATURE));
   const agentsOnly = useStore((s) => supportsPagedAgents(s.features));
   const loaded = useStore((s) => s.loaded);
   const snapshot = useSyncExternalStore(subscribeFull, getFullSnapshot, getFullSnapshot);
@@ -191,23 +192,35 @@ function useCompleteAgentSessions(on: boolean): FullAgentSessions {
   return useMemo(() => {
     // `on` false: the caller has no use for the list now and asks the hub for nothing
     if (!on) return EMPTY_FULL_LIST;
+    const hasSeen = Boolean(seen && Object.keys(seen).length);
     if (!bounded) {
-      const raw = Object.values(by).flat();
+      const baseRaw = Object.values(by).flat();
+      const raw = hasSeen ? heldRows(baseRaw, seen!, Date.now()) : baseRaw;
       return { sessions: foldRows(raw).filter((s) => !s.assistant), unfolded: raw.filter((s) => !s.assistant), loaded, error: "" };
     }
     if (!loaded) return EMPTY_FULL_LIST;
-    if (by === full.base) return full;
-    // Reflect actions on retained details (rename, mark seen) without copying the complete list into the store.
-    // Unchanged cached details may predate this HTTP snapshot, so only apply rows changed since its request.
-    const key = (s: Session) => JSON.stringify([s.machine_id, s.session_id]);
-    const before = new Map(Object.values(full.base).flat().map((s) => [key(s), s]));
-    const current = new Map(Object.values(by).flat().map((s) => [key(s), s]));
-    const overlay = (rows: Session[]) => rows.filter((s) => !before.has(key(s)) || current.has(key(s))).map((s) => {
-      const next = current.get(key(s));
-      return next && next !== before.get(key(s)) ? next : s;
-    });
-    return { sessions: overlay(full.sessions), unfolded: overlay(full.unfolded), loaded: full.loaded, error: full.error };
-  }, [on, bounded, loaded, full, by]);
+    const overlayChanged = by !== full.base;
+    if (!overlayChanged && !hasSeen && full.sideFold === sideFoldOn()) return full;
+    // Reflect actions on retained details (rename, mark seen, delete) and optimistic seen marks without copying the
+    // complete list into the store. Overlay + heldRows run on `raw` BEFORE foldRows so individual rows and parent
+    // folded states (including children.sides_unread) update in the exact same frame.
+    let raw = full.raw;
+    if (overlayChanged) {
+      const key = (s: Session) => JSON.stringify([s.machine_id, s.session_id]);
+      const before = new Map(Object.values(full.base).flat().map((s) => [key(s), s]));
+      const current = new Map(Object.values(by).flat().map((s) => [key(s), s]));
+      raw = raw.filter((s) => !before.has(key(s)) || current.has(key(s))).map((s) => {
+        const next = current.get(key(s));
+        return next && next !== before.get(key(s)) ? next : s;
+      });
+    }
+    if (hasSeen) {
+      raw = heldRows(raw, seen!, Date.now());
+    }
+    const unfolded = raw.filter((s) => !s.assistant);
+    const sessions = foldRows(raw).filter((s) => !s.assistant);
+    return { sessions, unfolded, loaded: full.loaded, error: full.error };
+  }, [on, bounded, sideFold, loaded, full, by, seen]);
 }
 
 /** The agents by state. `badge` is the sidebar's "Needs you" count: without quiet tasks' agents, which the main conversation

@@ -6,7 +6,7 @@ import { storedValue, storeValue } from "../lib/compatibility";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../i18n";
 import { NARROW, useMedia } from "../lib/viewport";
-import { AGENT_FILTERS, agentFilter, applyFilter, BOTMUX_HIDDEN_KEY, botmuxAndFilter, filterCounts, isBotmux, matchingKeys, shownFilters, unreadOf, withoutBotmux, type AgentFilter, type FilterCounts } from "../lib/agent-filter";
+import { AGENT_FILTERS, agentFilter, applyFilter, BOTMUX_HIDDEN_KEY, botmuxAndFilter, filterCounts, isBotmux, matchingKeys, shownFilters, unreadWithSides, withoutBotmux, type AgentFilter, type FilterCounts } from "../lib/agent-filter";
 import { applyDimensionFilters, buildAgentFacets, DEFAULT_DIMENSION_FILTERS, hasActiveDimensionFilters } from "../lib/agent-chatlist-filter";
 import { setAgentListFilters, useAgentListFilters } from "../lib/agent-list-filters";
 import { AGENT_SORT_KEY, AGENT_SORTS, agentSort, byUpdated, repoMachinesByUpdate, type AgentSort } from "../lib/agent-sort";
@@ -585,7 +585,7 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
     const built = buildRepoMachineTree(unpinned, machines, { ...catalog, hiddenSources: botmuxHidden ? ["botmux"] : undefined, navigationSessions: [...shown, ...pinnedAgents.filter((p) => !shown.includes(p))], hideEmpty: filtered, compareSessions: byUpdate ? byUpdated : byRepoActivity });
     return byUpdate ? repoMachinesByUpdate(built) : built;
   }, [unpinned, machines, shownGrouping, filter, recentActive, mainActive, byUpdate, catalog, shown, pinnedAgents, filtered, botmuxHidden]);
-  const unreadShown = filter === "unread" ? unreadOf(shown) : [];
+  const unreadShown = filter === "unread" ? unreadWithSides(shown, sideChildren) : [];
   // Stable event handlers read the last committed list, including pushes received since the bar last rendered.
   const filterInputs = useRef({ live, mutes });
   useLayoutEffect(() => { filterInputs.current = { live, mutes }; }, [live, mutes]);
@@ -881,7 +881,7 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
               onRowMenu={onRowMenu}
               onNavigate={onNavigate}
               onMarkSeen={group.key === "recent:unread" ? () => {
-                const items = unreadOf(group.sessions);
+                const items = unreadWithSides(group.sessions, sideChildren);
                 if (items.length > 0) setConfirmSeen(items);
               } : undefined}
             />

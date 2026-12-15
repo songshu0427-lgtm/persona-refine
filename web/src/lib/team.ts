@@ -41,10 +41,10 @@ export function shownWorker(workers: readonly Session[], mid: string, lead: stri
 }
 
 /** The one of a strip's sessions a panel shows (the Team panel's workers, the Side sessions panel's sides): `asked`, else
- *  `last` (picked last), else the first that needs you, else the first; undefined for none. */
+ *  `last` (picked last), else the first that needs you, else the first unread, else the first; undefined for none. */
 export function shownMember(members: readonly Session[], last: string | undefined, asked?: string): Session | undefined {
   const find = (id: string | undefined) => (id ? members.find((w) => w.session_id === id) : undefined);
-  return find(asked) ?? find(last) ?? members.find((w) => stateOf(w) === "needs_you") ?? members[0];
+  return find(asked) ?? find(last) ?? members.find((w) => stateOf(w) === "needs_you") ?? members.find((w) => stateOf(w) === "unread") ?? members[0];
 }
 
 /** Shows `worker` in its lead's Team panel (a pill picked on the strip), opening the panel if it is not. */
