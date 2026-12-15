@@ -184,21 +184,38 @@ export class AgyAcpClient extends EventEmitter {
     }
   }
 
-  _rawCall(method, params, timeoutMs = 60_000) {
+  _rawCall(method, params, timeoutMs = 60_000, signal = undefined) {
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason instanceof Error ? signal.reason : new Error(`agy acp ${method} aborted`))
+    }
     const id = this.nextId++
     return new Promise((resolve, reject) => {
-      const timer = timeoutMs > 0 ? setTimeout(() => {
-        this.pending.delete(id)
-        reject(new Error(`agy acp ${method} timed out after ${timeoutMs}ms`))
-      }, timeoutMs) : null
+      let timer = null
+      const onAbort = () => {
+        if (!this.pending.delete(id)) return
+        clearTimeout(timer)
+        reject(signal.reason instanceof Error ? signal.reason : new Error(`agy acp ${method} aborted`))
+      }
+      const cleanup = () => {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', onAbort)
+      }
+      if (timeoutMs > 0) {
+        timer = setTimeout(() => {
+          if (!this.pending.delete(id)) return
+          cleanup()
+          reject(new Error(`agy acp ${method} timed out after ${timeoutMs}ms`))
+        }, timeoutMs)
+      }
+      signal?.addEventListener('abort', onAbort, { once: true })
       this.pending.set(id, {
-        resolve: (res) => { clearTimeout(timer); resolve(res) },
-        reject: (err) => { clearTimeout(timer); reject(err) },
+        resolve: (res) => { cleanup(); resolve(res) },
+        reject: (err) => { cleanup(); reject(err) },
       })
       try {
         this._send({ jsonrpc: '2.0', id, method, params })
       } catch (err) {
-        clearTimeout(timer)
+        cleanup()
         this.pending.delete(id)
         reject(err)
       }
@@ -217,9 +234,9 @@ export class AgyAcpClient extends EventEmitter {
     }
   }
 
-  async call(method, params, timeoutMs = 60_000) {
+  async call(method, params, timeoutMs = 60_000, signal = undefined) {
     await this.ensureStarted()
-    return this._rawCall(method, params, timeoutMs)
+    return this._rawCall(method, params, timeoutMs, signal)
   }
 
   _onMessage(msg, child) {
@@ -376,9 +393,9 @@ export class AgyAcpClient extends EventEmitter {
     return this.call('session/set_config_option', { sessionId, configId, value }, 15_000)
   }
 
-  async prompt(sessionId, promptBlocks) {
+  async prompt(sessionId, promptBlocks, options = {}) {
     // Turn execution can take minutes
-    return this.call('session/prompt', { sessionId, prompt: promptBlocks }, 0)
+    return this.call('session/prompt', { sessionId, prompt: promptBlocks }, 0, options?.signal)
   }
 
   // ACP's session/cancel is a notification: the agent ends the running session/prompt with stopReason 'cancelled' and

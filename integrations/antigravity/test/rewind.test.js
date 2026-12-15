@@ -214,3 +214,20 @@ test('lagging conversation_summaries step_count verifies once via bounded step p
   assert.equal(calls().filter((c) => c.method === 'GetCascadeTrajectory').length, 0)
   assert.equal(calls().filter((c) => c.method === 'GetCascadeTrajectorySteps').length, 1, 'negative cut check is cached until transcript or summary changes')
 })
+
+test('rewind closes the stale ACP session binding so the next send performs a fresh session/resume', async (t) => {
+  const { node, rewind, calls } = await fixture(t)
+  // First send loads the session into agy acp's loadedSessions cache.
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Before rewind' })
+  await until('first prompt settled', () => calls().some((c) => c.method === 'session/prompt'))
+  const resumesBefore = calls().filter((c) => c.method === 'session/resume').length
+  assert.equal(resumesBefore, 1)
+
+  await rewind()
+  assert.equal(calls().filter((c) => c.method === 'session/close').length, 1, 'rewind tears down the pre-rewind ACP session binding')
+
+  // Next send after rewind must issue a fresh session/resume on the new native trajectory before prompting.
+  await node.peer.call('session.send', { session_id: SESSION, text: 'After rewind' })
+  await until('second prompt settled', () => calls().filter((c) => c.method === 'session/prompt').length === 2)
+  assert.equal(calls().filter((c) => c.method === 'session/resume').length, 2)
+})

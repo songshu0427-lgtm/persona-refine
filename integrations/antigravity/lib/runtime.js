@@ -58,6 +58,10 @@ export function createAgyRuntime(options = {}) {
   const interruptSettleMs = options.interruptSettleMs ?? 2_000
   const cancelPollMs = options.cancelPollMs ?? 150
   const cancelSettleTimeoutMs = options.cancelSettleTimeoutMs ?? 15_000
+  const turnPollMs = options.turnPollMs ?? 400
+  const staleTurnIdleMs = options.staleTurnIdleMs ?? 12_000
+  const staleConfirmMs = options.staleConfirmMs ?? 3_000
+  const cancelForceSettleMs = options.cancelForceSettleMs ?? 4_000
 
   const activeTurns = new Map() // personaId -> active turn
   const promptTurns = new Map() // the prompt executing, before any queued successor
@@ -422,6 +426,8 @@ export function createAgyRuntime(options = {}) {
         const chunk = upd.content?.text
         const turn = promptTurns.get(pid)
         if (typeof chunk === 'string' && chunk && turn) {
+          turn.lastActivityAt = Date.now()
+          turn.staleIdleSince = 0
           turn.liveThinking += chunk
           turn.liveRev++
           if (!turn.thoughtTimer) {
@@ -441,6 +447,8 @@ export function createAgyRuntime(options = {}) {
           if (probe) probe.text += chunk
           const turn = promptTurns.get(pid)
           if (turn) {
+            turn.lastActivityAt = Date.now()
+            turn.staleIdleSince = 0
             if (turn.newMessage) turn.streamingText = ''
             turn.newMessage = false
             turn.streamingText += chunk
@@ -452,6 +460,8 @@ export function createAgyRuntime(options = {}) {
       case 'tool_call': {
         const turn = promptTurns.get(pid)
         if (turn) {
+          turn.lastActivityAt = Date.now()
+          turn.staleIdleSince = 0
           turn.newMessage = true
           const id = upd.toolCallId || `live-${turn.liveTools.length}`
           const rawName = upd._meta?.toolName || upd.name || upd.title || 'tool'
@@ -471,6 +481,10 @@ export function createAgyRuntime(options = {}) {
       case 'tool_call_update': {
         const turn = promptTurns.get(pid)
         let changed = !turn
+        if (turn) {
+          turn.lastActivityAt = Date.now()
+          turn.staleIdleSince = 0
+        }
         if (turn && upd.toolCallId) {
           const existing = turn.liveTools.find((t) => t.id === upd.toolCallId)
           if (existing && ['completed', 'failed'].includes(upd.status)) {
@@ -691,6 +705,25 @@ export function createAgyRuntime(options = {}) {
       if (step?.type === 'ERROR_MESSAGE') return true
       return step?.type === 'PLANNER_RESPONSE' && typeof step.content === 'string' && step.content.trim().length > 0
     })
+  }
+
+  /**
+   * Independent ground-truth check that the current turn has completed on disk and in native conversation_summaries.db
+   * (used to self-heal when `agy acp`'s session/prompt RPC hangs after the cascade has already transitioned to IDLE,
+   * e.g. prompt.go waiting on stale user-input counters after a trajectory change).
+   */
+  function exportedTurnSettled(steps, baseMaxIndex, native) {
+    if (!native || native.status !== 'CASCADE_RUN_STATUS_IDLE' || nativeWorking(native)) return false
+    const last = steps.findLast((step) => ['USER_INPUT', 'PLANNER_RESPONSE', 'GENERIC', 'ERROR_MESSAGE'].includes(step?.type))
+    if (!last) return false
+    const lastIdx = typeof last.step_index === 'number' ? last.step_index : steps.indexOf(last)
+    if (lastIdx <= baseMaxIndex) return false
+    if (!Number.isInteger(native.step_count) || native.step_count <= lastIdx) return false
+    if (last.type === 'ERROR_MESSAGE') return true
+    if (last.type !== 'PLANNER_RESPONSE') return false
+    if (!['DONE', 'ERROR', 'CANCELLED', 'CANCELED'].includes(last.status)) return false
+    if (Array.isArray(last.tool_calls) && last.tool_calls.length > 0) return false
+    return typeof last.content === 'string' && last.content.trim().length > 0
   }
 
   function pendingReplaced(pending, steps, curMax = maxStepIndex(steps)) {
@@ -1560,10 +1593,11 @@ export function createAgyRuntime(options = {}) {
     }
   }
 
-  function launchTurn(rawId, pid, entry, { applyOptions = false } = {}) {
+  function launchTurn(rawId, pid, entry, { applyOptions = false, ensureLoaded = false } = {}) {
     clearCancelSettlePoll(rawId)
-    const pollTimer = setInterval(() => syncTranscriptAppend(rawId), 400)
     const turnToken = Symbol('turn')
+    const abortController = new AbortController()
+    const startedAt = Date.now()
     const turn = {
       seq: nextTurnSeq++,
       userText: entry.userText,
@@ -1579,11 +1613,71 @@ export function createAgyRuntime(options = {}) {
       baseMaxIndex: undefined,
       startedIso: '',
       failed: false,
+      staleSettled: false,
       newMessage: false,
-      startedAt: Date.now(),
-      pollTimer,
+      startedAt,
+      lastActivityAt: startedAt,
+      staleIdleSince: 0,
+      pollTimer: undefined,
       token: turnToken,
+      forceSettle(reason, { cancelled = false } = {}) {
+        if (turn.staleSettled || activeTurns.get(pid)?.token !== turnToken) return
+        turn.staleSettled = true
+        if (cancelled) cancelling.add(rawId)
+        log(`agy stale turn settled (${pid}): ${reason}; releasing hung session/prompt`)
+        void acp.cancel(rawId)
+        const err = new Error(`stale turn settled: ${reason}`)
+        err.staleSettled = true
+        abortController.abort(err)
+      },
     }
+    const checkStaleTurn = () => {
+      if (stopped || archived.has(rawId) || turn.staleSettled || activeTurns.get(pid)?.token !== turnToken || promptTurns.get(pid) !== turn) {
+        return
+      }
+      if (turn.exportedBaseMax === undefined) return
+      const native = readConversationStates().get(rawId)
+      if (!native || native.status !== 'CASCADE_RUN_STATUS_IDLE' || nativeWorking(native)) {
+        turn.staleIdleSince = 0
+        return
+      }
+      const now = Date.now()
+      if (cancelling.has(rawId)) {
+        if (now - turn.lastActivityAt >= cancelForceSettleMs) {
+          turn.forceSettle('cancelled prompt hung after native IDLE', { cancelled: true })
+        }
+        return
+      }
+      if (permissionAsks.get(rawId)?.size || turn.liveTools.some((t) => !t.done)) {
+        turn.staleIdleSince = 0
+        return
+      }
+      if (now - turn.lastActivityAt < staleTurnIdleMs) {
+        turn.staleIdleSince = 0
+        return
+      }
+      const exported = exportedTranscriptOf(rawId, native)
+      const hasExportedEnd = exportedTurnSettled(exported.steps, turn.exportedBaseMax, native)
+      const hasStreamedEnd = Boolean(turn.streamingText.trim()) && !turn.newMessage &&
+        Number.isInteger(native.step_count) && native.step_count >= (turn.baseMaxIndex ?? turn.exportedBaseMax) + 2
+      if (!hasExportedEnd && !hasStreamedEnd) {
+        turn.staleIdleSince = 0
+        return
+      }
+      if (!turn.staleIdleSince) {
+        turn.staleIdleSince = now
+        return
+      }
+      if (now - turn.staleIdleSince >= staleConfirmMs) {
+        turn.forceSettle(hasExportedEnd ? 'native state is IDLE with completed exported reply' : 'native state is IDLE after streamed reply')
+      }
+    }
+    const pollTimer = setInterval(() => {
+      syncTranscriptAppend(rawId)
+      checkStaleTurn()
+    }, turnPollMs)
+    pollTimer.unref?.()
+    turn.pollTimer = pollTimer
     activeTurns.set(pid, turn)
     if (!archived.has(rawId)) {
       beginLiveTurn(rawId, pid, turn)
@@ -1592,6 +1686,16 @@ export function createAgyRuntime(options = {}) {
     const promise = Promise.resolve()
       .then(async () => {
         if (archived.has(rawId)) return
+        if (ensureLoaded && !acp.loadedSessions.has(rawId)) {
+          const cwd = sessionCwds.get(rawId) || home
+          const isAsst = entry.assistant || assistants.has(pid) || isAssistantDir(cwd)
+          await acp.ensureStarted()
+          await loadSession(rawId, cwd, mcpServersFor(pid, isAsst), extraDirsFor(rawId), {
+            model: entry.model,
+            permission_mode: entry.mode,
+            effort: entry.effort,
+          })
+        }
         if (applyOptions && (entry.model || entry.mode || entry.effort)) {
           await applySessionOptions(rawId, {
             model: entry.model,
@@ -1601,9 +1705,10 @@ export function createAgyRuntime(options = {}) {
         }
         if (archived.has(rawId)) return
         if (promptTurns.get(pid) !== turn) beginLiveTurn(rawId, pid, turn)
-        return acp.prompt(rawId, entry.blocks)
+        return acp.prompt(rawId, entry.blocks, { signal: abortController.signal })
       })
       .catch((err) => {
+        if (turn.staleSettled || err?.staleSettled) return
         turn.failed = true
         if (!stopped && !cancelling.has(rawId)) {
           promptFailures.set(rawId, { input: inputKey(rawId), fields: {
@@ -1620,6 +1725,10 @@ export function createAgyRuntime(options = {}) {
           const wasCancelled = cancelling.has(rawId)
           cancelling.delete(rawId)
           withdrawPermissionAsks(rawId, 'the turn ended')
+          if (turn.staleSettled && !stopped) {
+            // Reset the desynced ACP session handle so the next turn resumes cleanly on the current trajectory.
+            await acp.closeSession(rawId)
+          }
           if (!stopped && !wasCancelled) await readNativeError(rawId)
           const expectReply = Boolean(turn.streamingText.trim())
           let awaitExport = false
@@ -1671,7 +1780,7 @@ export function createAgyRuntime(options = {}) {
                 nextEntry = queue.shift()
               }
               if (queue.length === 0) queuedTurns.delete(pid)
-              launchTurn(rawId, pid, nextEntry, { applyOptions: true })
+              launchTurn(rawId, pid, nextEntry, { applyOptions: true, ensureLoaded: true })
             } else {
               completedTurns.add(pid)
               syncTranscriptAppend(rawId)
@@ -1860,6 +1969,18 @@ export function createAgyRuntime(options = {}) {
           new Promise((r) => setTimeout(r, Math.max(1, deadline - Date.now()))),
         ])
       }
+      // If `agy acp` ignored session/cancel on a desynced stream even though native DB is already IDLE, force-release
+      // the hung prompt so the user and queued messages are never permanently wedged.
+      if (turn && activeTurns.get(pid) === turn && !turn.staleSettled) {
+        const native = readConversationStates().get(rawId)
+        if (native && native.status === 'CASCADE_RUN_STATUS_IDLE' && !nativeWorking(native)) {
+          turn.forceSettle('interrupt force-settled hung prompt after native IDLE', { cancelled: true })
+          await Promise.race([
+            turn.promise.catch(() => {}),
+            new Promise((r) => setTimeout(r, Math.max(200, interruptSettleMs))),
+          ])
+        }
+      }
       let settled = false
       for (;;) {
         if (stopped || archived.has(rawId) || activeTurns.has(pid) || (queuedTurns.get(pid)?.length ?? 0) > 0) break
@@ -1978,6 +2099,9 @@ export function createAgyRuntime(options = {}) {
         if (Date.now() >= deadline) throw new RpcError('The native rewind completed and its history is still synchronizing', 'rewind_failed')
         await new Promise((resolve) => setTimeout(resolve, 50))
       }
+      // RevertToCascadeStep starts a new native trajectory_id; tear down agy acp's stale session subscription so the
+      // next send() performs a fresh session/resume on the new trajectory instead of hanging in prompt.go.
+      await acp.closeSession(rawId)
       rt.streamEnd(pid)
       syncTranscriptAppend(rawId)
       rt.sessionsChanged()
