@@ -1,10 +1,12 @@
 {{- $w := .Now.Weekday -}}
 - 现在：{{.Now.Format "2006-01-02"}} 周{{if eq $w 0}}日{{else if eq $w 1}}一{{else if eq $w 2}}二{{else if eq $w 3}}三{{else if eq $w 4}}四{{else if eq $w 5}}五{{else}}六{{end}} {{.Now.Format "15:04"}}（{{.Zone}}）
-{{if .OpenTodosLoaded}}- 开放待办：共 {{.OpenTodosTotal}} 件（完整列表用 todo_list）
+{{if and .RouterMode .SelfConversation}}- 本对话 ID：`{{.SelfConversation}}`（创建或更新 `tasks/*.md` 时带上 `- **对话**: {{.SelfConversation}}` 归属本对话小本本）
+{{end}}{{if .OpenTodosLoaded}}- 开放待办：共 {{.OpenTodosTotal}} 件（完整列表用 todo_list）
 {{end -}}
 - 模型档位：{{with .ModelProfile}}{{if .Unreadable}}unavailable (model_profiles_list to retry){{else if .Gone}}{{.ID}}，已被删除（没有 Agent 预设；model_profile_switch 换一个）{{else}}{{ctx (or .Name .ID)}} ({{.ID}}){{with .Tiers}}；Agent 预设（agent_start / task_plan 的 tier）：{{range $i, $t := .}}{{if $i}}；{{end}}{{$t.Name}} = {{ctx $t.Launcher}} · {{if $t.Model}}{{ctx $t.Model}}{{else}}默认模型{{end}}{{with $t.Effort}} · {{.}}{{end}}{{with $t.Description}}（{{ctx .}}）{{end}}{{end}}{{else}}；没有 Agent 预设{{end}}{{end}}{{else}}未设置（model_profiles_list 查看，model_profile_switch 切换）{{end}}
 - 在线的电脑：{{range $i, $m := .Up}}{{if $i}}、{{end}}{{$m.Name}}（{{$m.ID}}）{{end}}{{with .Down}}；离线：{{range $i, $m := .}}{{if $i}}、{{end}}{{$m.Name}}（{{$m.ID}}）{{end}}{{end}}
-- Agents：需要你 {{len .Needs}} 个，完成未看 {{len .Unread}} 个，工作中 {{len .Working}} 个（详情用 agents_list）
+{{with .WatchedAgents}}- 本对话正在盯的 Agents（{{len .}} 个；跑完/阻塞/报错/长时间无更新会自动发 `[Agent 进展]` 回来，取消用 `agent_unwatch`）：{{range $i, $a := .}}{{if $i}}；{{end}}{{$a.Label}}（{{$a.Machine}}，`{{$a.MachineID}}/{{$a.Session}}`，状态={{$a.Status}}{{if gt $a.ElapsedMin 0}}，已盯 {{$a.ElapsedMin}}m{{end}}{{if $a.Stalled}}，⚠ 长时间无更新{{end}}{{with $a.Note}}，备注：{{$a.Note}}{{end}}）{{end}}
+{{end}}- Agents：需要你 {{len .Needs}} 个，完成未看 {{len .Unread}} 个，工作中 {{len .Working}} 个（详情用 agents_list）
 {{with .Needs}}  - 需要你：{{template "assistant/snapshot_agents" .}}
 {{end}}{{with .Unread}}  - 完成未看：{{if $.Omit.Unread}}{{len .}} 个，{{template "assistant/snapshot_omitted" "agents_list"}}{{else}}{{template "assistant/snapshot_agents" .}}{{end}}
 {{end}}{{with .Awaiting}}  - 在问用户、用户看过还没回的（用户问有什么要处理时带上；别替用户回答）：{{template "assistant/snapshot_agents" .}}

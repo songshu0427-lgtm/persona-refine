@@ -22,7 +22,7 @@ import (
 // mail account, ask_escalate with no leader). The Lark tools are listed under both of their names: the Lark extension's
 // and the lark-cli connector's (connector/larkcli). Any other tool, a new one too, is deferred until it is added here.
 var coreTools = []string{
-	"agent_archive", "agent_interrupt", "agent_read", "agent_send", "agent_start", "agent_supervise", "agents_list",
+	"agent_archive", "agent_interrupt", "agent_read", "agent_send", "agent_start", "agent_supervise", "agent_unwatch", "agent_watch", "agents_list",
 	"ask_user", "cancel_followup", "conversation_read", "conversation_send", "conversations_list", "interaction_answer",
 	"kb_get", "kb_list", "kb_search", "kb_update", "lark_chats", "lark_messages", "lark_search", "larkcli_chats",
 	"larkcli_messages", "larkcli_search", "list_followups", "machines_list", "model_profiles_list", "notify_user",

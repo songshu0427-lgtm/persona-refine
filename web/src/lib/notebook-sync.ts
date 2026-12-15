@@ -678,6 +678,47 @@ export async function flushNotebookSync(): Promise<void> {
   }
 }
 
+/** Migrates synced conversation agent links and active pins from oldSid to newSid during conversation handover. */
+export function migrateNotebookConversation(oldSid: string, newSid: string, now = Date.now()): boolean {
+  if (!oldSid || !newSid || oldSid === newSid) return false;
+  const st = ensureLoaded();
+  let changed = false;
+  let nextConvAgents = st.convAgents;
+  let nextPins = st.pins;
+
+  const oldAgents = st.convAgents[oldSid];
+  if (oldAgents && Object.keys(oldAgents).length > 0) {
+    const target = { ...(st.convAgents[newSid] ?? {}) };
+    for (const [k, ts] of Object.entries(oldAgents)) {
+      if ((target[k] ?? 0) < ts) {
+        target[k] = ts;
+        changed = true;
+      }
+    }
+    nextConvAgents = { ...st.convAgents, [newSid]: target };
+  }
+
+  const oldPins = st.pins[oldSid];
+  if (oldPins && Object.keys(oldPins).length > 0) {
+    const target = { ...(st.pins[newSid] ?? {}) };
+    for (const [id, entry] of Object.entries(oldPins)) {
+      if (entry.deleted || !entry.pin) continue;
+      if (!target[id] || target[id].deleted) {
+        target[id] = { pin: { ...entry.pin }, at: now };
+        changed = true;
+      }
+    }
+    nextPins = { ...st.pins, [newSid]: trimPinBucket(target) };
+  }
+
+  if (!changed) return false;
+  return commitLocalMutation({
+    ...st,
+    convAgents: nextConvAgents,
+    pins: nextPins,
+  });
+}
+
 /** Test helper: resets all in-memory sync state (does not clear localStorage). */
 export function resetNotebookSyncForTests(): void {
   if (pushTimer !== null) {

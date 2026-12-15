@@ -25,9 +25,10 @@ import {
   restoreArchivedTaskFile,
   restoreDismissedNotebookAgents,
   toggleNotebookPhase,
+  unwatchNotebookAgent,
   type ArchivedTaskFile,
 } from "../../lib/use-notebook";
-import type { Item } from "../../lib/types";
+import type { Item, RouterWatch } from "../../lib/types";
 import { Button, cx, IconButton, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 
@@ -109,6 +110,7 @@ export interface NotebookCardProps {
   draftKey: string;
   tasks: NotebookTask[];
   convAgentIds?: ReadonlySet<string>;
+  watchedMap?: ReadonlyMap<string, RouterWatch>;
   archivedFiles?: ArchivedTaskFile[];
   timers: NotebookTimer[];
   items: readonly Item[];
@@ -127,6 +129,7 @@ export const NotebookCard = memo(function NotebookCard({
   draftKey,
   tasks,
   convAgentIds,
+  watchedMap,
   archivedFiles = [],
   timers,
   items,
@@ -256,6 +259,15 @@ export const NotebookCard = memo(function NotebookCard({
       toast(e instanceof Error ? e.message : "归档失败", "error");
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleUnwatch = async (machineId: string, sessionId: string, title: string) => {
+    try {
+      await unwatchNotebookAgent(machineId, sessionId, sid);
+      toast(`已停止监听「${title}」（原 Agent 不受影响）`, "ok");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "取消监听失败", "error");
     }
   };
 
@@ -503,6 +515,10 @@ export const NotebookCard = memo(function NotebookCard({
             ) : (
               visibleTasks.map((task) => {
                 const lead = task.agents[0];
+                const watch =
+                  lead && watchedMap
+                    ? watchedMap.get(`${lead.machineId}/${lead.sessionId}`) ?? watchedMap.get(lead.sessionId)
+                    : undefined;
                 const canArchive = task.source === "markdown" || task.source === "todo";
                 return (
                   <div
@@ -555,6 +571,23 @@ export const NotebookCard = memo(function NotebookCard({
                                 {lead.machineName}
                               </span>
                             )}
+                            {watch && (
+                              <span
+                                className={cx(
+                                  "shrink-0 rounded px-1 py-px text-[10px] font-medium",
+                                  (watch.stall_stage ?? 0) > 0
+                                    ? "bg-attention/15 text-attention"
+                                    : "bg-accent/12 text-accent",
+                                )}
+                                title={
+                                  (watch.stall_stage ?? 0) > 0
+                                    ? "持续运行但长时间无更新，将自动提醒检查"
+                                    : "本对话正在自动监听进展，跑完或卡住会自动回调"
+                                }
+                              >
+                                {(watch.stall_stage ?? 0) > 0 ? "无更新" : "盯住"}
+                              </span>
+                            )}
                             <span className="min-w-0 truncate">
                               {task.note || (lead?.state === "working" ? "工作中…" : lead?.state === "needs_you" ? "等你处理" : "最近活跃")}
                             </span>
@@ -598,6 +631,20 @@ export const NotebookCard = memo(function NotebookCard({
                           </>
                         ) : (
                           <>
+                            {watch && lead && lead.machineId && (
+                              <button
+                                type="button"
+                                title="停止监听（不影响原 Agent）"
+                                aria-label={`停止监听：${lead.title}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleUnwatch(lead.machineId, lead.sessionId, lead.title || task.title);
+                                }}
+                                className="flex size-6 items-center justify-center rounded-[6px] text-accent hover:bg-hover-2 hover:text-ink"
+                              >
+                                <Icon name="bell" size={12.5} />
+                              </button>
+                            )}
                             {lead && lead.machineId && (
                               <button
                                 type="button"

@@ -46,6 +46,7 @@ func (s *Service) Tools(ctx context.Context) []proto.Tool {
 	tools := toolsNamed(toolNames)
 	if s.routerMode() {
 		tools = routerFilterTools(tools, false)
+		tools = append(tools, routerExtraTools()...)
 	}
 	if s.urgentOn(ctx) {
 		tools = append(tools, toolsNamed([]string{"urgent_call"})...)
@@ -336,6 +337,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				return "", stoppedRefusal(c)
 			}
 			resume = cleanWhy(a.ResumeWhy)
+			if resume == "" && s.routerMode() {
+				resume = "Router follow-up"
+			}
 			if err := s.resumeAllowed(ctx, self, am, c, resume, a.Task); err != nil {
 				return "", err
 			}
@@ -362,7 +366,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			}
 		}
 		text := a.Text
-		if a.Task == nil {
+		if a.Task == nil && !s.routerMode() {
 			if t, theirs, err := s.supervisedElsewhere(ctx, self, am, c); err != nil {
 				return "", err // Unknown task ownership must not strip message provenance.
 			} else if theirs {
@@ -461,6 +465,10 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		return s.toolAgentsSwitch(ctx, machine, self, args)
 	case "agent_interrupt":
 		return s.toolAgentInterrupt(ctx, machine, self, args) // agent_control.go
+	case "agent_watch":
+		return s.toolAgentWatch(ctx, self, args)
+	case "agent_unwatch":
+		return s.toolAgentUnwatch(ctx, self, args)
 	case "agent_supervise":
 		return s.toolAgentSupervise(ctx, self, args)
 	case "agent_transfer":
@@ -595,10 +603,15 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		// conversation's turn and given agentStartTimeout instead of the old 100s.
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentStartTimeout)
 		defer cancel()
-		// The tab is named from the prompt as written; the agent gets its project's background before it (#2820).
+		// The tab is named from the prompt as written; in Router mode send the raw prompt untouched
+		// so independent Agents never receive injected closeout or project-context wrappers.
 		params := map[string]any{"cwd": a.Cwd, "launcher": a.Launcher, "model": a.Model, "effort": a.Effort, "tab_name": s.tabName(sctx, a.Prompt)}
-		prompt := s.withCloseoutBrief(sctx, a.Prompt, false)
-		params["prompt"] = s.withProjectContext(sctx, am.ID, a.Cwd, self, prompt)
+		if s.routerMode() {
+			params["prompt"] = a.Prompt
+		} else {
+			prompt := s.withCloseoutBrief(sctx, a.Prompt, false)
+			params["prompt"] = s.withProjectContext(sctx, am.ID, a.Cwd, self, prompt)
+		}
 		if a.Ultracode {
 			params["ultracode"] = true
 		}

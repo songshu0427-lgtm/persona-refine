@@ -153,3 +153,44 @@ export function InjectedHint({ msg, sid }: { msg: UserMessage; sid: string }) {
     </div>
   );
 }
+
+const ROUTER_PROGRESS_PREFIX = "[Agent 进展]";
+const ROUTER_HANDOVER_PREFIX = "[上下文换班]";
+
+/** Returns true for Collie-style Router auto-progress callbacks and handover openings. */
+export function isRouterEventMessage(msg: UserMessage): boolean {
+  const t = msg.text.trimStart();
+  return t.startsWith(ROUTER_PROGRESS_PREFIX) || t.startsWith(ROUTER_HANDOVER_PREFIX);
+}
+
+/** Compact centered Collie-style event pill for `[Agent 进展]` and `[上下文换班]`, expandable on click. */
+export function RouterEventHint({ msg }: { msg: UserMessage }) {
+  const [open, setOpen] = useState(false);
+  const trimmed = msg.text.trimStart();
+  const isHandover = trimmed.startsWith(ROUTER_HANDOVER_PREFIX);
+  const firstLine = (trimmed.split("\n")[0] ?? trimmed)
+    .replace(isHandover ? ROUTER_HANDOVER_PREFIX : ROUTER_PROGRESS_PREFIX, "")
+    .trim();
+  const isWarn = /出错|中断|长时间无更新|等待你确认/.test(firstLine);
+  const icon: IconName = isHandover ? "loop" : isWarn ? "warning" : "activity";
+  const tone = isHandover ? "text-accent" : isWarn ? "text-attention" : "text-green";
+  const label = isHandover ? "上下文换班" : "Agent 进展";
+  const summary = firstLine.length > 72 ? `${firstLine.slice(0, 72)}…` : firstLine;
+  const pill = "flex max-w-full min-w-0 items-center gap-1.5 rounded-full bg-inset px-3 py-1 text-[12px] text-ink-2 shadow-hairline hover:bg-hover";
+  return (
+    <div className="flex flex-col items-center gap-2" data-router-event={isHandover ? "handover" : "progress"}>
+      <button type="button" className={pill} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        <Icon name={icon} size={12} className={cx("shrink-0", tone)} />
+        <span className="shrink-0 font-medium text-ink">{label}</span>
+        {summary && <span className="min-w-0 truncate text-ink-3">{summary}</span>}
+        {msg.ts && <span className="shrink-0 text-ink-3 tabular-nums">{clock(msg.ts)}</span>}
+        <Icon name={open ? "up" : "chevron"} size={11} className="shrink-0 text-ink-3" />
+      </button>
+      {open && (
+        <div className="w-full max-w-[560px] rounded-card bg-inset px-3 py-2 text-[12.5px] leading-relaxed text-ink-2 shadow-hairline">
+          <Markdown text={keepLineBreaks(trimmed)} small />
+        </div>
+      )}
+    </div>
+  );
+}

@@ -20,7 +20,11 @@ import (
 // handOverMainTasks moves the open tasks of conversation from, a main conversation that was replaced, to conversation
 // to, the main one now; it answers how many moved. Nothing moves when from is a leader now (it supervises its tasks).
 func (s *Service) handOverMainTasks(ctx context.Context, from, to string) int {
-	if from == "" || to == "" || from == to || s.isLeaderRef(from) || s.isLeader(ctx, from) {
+	if from == "" || to == "" || from == to {
+		return 0
+	}
+	s.handOverRouterWatches(ctx, from, to)
+	if s.isLeaderRef(from) || s.isLeader(ctx, from) {
 		return 0
 	}
 	moved := 0

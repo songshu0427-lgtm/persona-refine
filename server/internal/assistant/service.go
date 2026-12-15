@@ -349,6 +349,7 @@ func New(o Options) *Service {
 	s.launcherHealthRoutes()
 	s.remoteImageRoutes()
 	s.translateRoutes()
+	s.routerRoutes()
 	return s
 }
 

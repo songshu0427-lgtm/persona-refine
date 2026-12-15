@@ -31,7 +31,7 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 	background := s.isBackground(ctx, p.SessionID)
 	snapshot := ""
 	if !s.cleanRoundSession(p.SessionID) { // a granted schedule's round reads nothing from outside (schedule_grant.go)
-		snapshot = s.contextSnapshot(ctx, s.snapshotScope(ctx, p.SessionID), background)
+		snapshot = s.contextSnapshot(ctx, p.SessionID, s.snapshotScope(ctx, p.SessionID), background)
 	}
 	c := prompts.AssistantContext{Snapshot: snapshot, Owner: s.owner(ctx),
 		Main: s.isMain(ctx, p.SessionID), Leader: s.isLeader(ctx, p.SessionID), Background: background}
@@ -76,7 +76,7 @@ type contextState struct {
 // anyway, and is there for the next message (#8948). Each source has a short deadline; a slow one is left out. The
 // sources are read once for every conversation: scope ("" for all of them, snapshotScope) picks the tasks this one's
 // lists show, and background leaves out what only the main conversation acts on (backgroundSnapshot).
-func (s *Service) contextSnapshot(ctx context.Context, scope string, background bool) string {
+func (s *Service) contextSnapshot(ctx context.Context, self, scope string, background bool) string {
 	cs := &s.live
 	cs.mu.Lock()
 	snap, at, took := cs.snap, cs.at, cs.took
@@ -117,6 +117,9 @@ func (s *Service) contextSnapshot(ctx context.Context, scope string, background 
 	out = scopeSnapshot(out, scope)
 	if s.routerMode() {
 		out = routerSnapshot(out)
+		out.RouterMode = true
+		out.SelfConversation = self
+		out.WatchedAgents = s.snapshotWatchedAgents(ctx, self)
 	}
 	if background {
 		out = backgroundSnapshot(out)

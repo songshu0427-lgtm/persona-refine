@@ -83,6 +83,9 @@ func (s *Service) resumeAllowed(ctx context.Context, self string, am Device, c p
 	if task != nil {
 		return nil // sendTaskAllowed checks it next, as for any hand-off
 	}
+	if s.routerMode() {
+		return nil // Router mode decouples resuming independent agents from todos/supervision.
+	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return err
 	}
@@ -146,15 +149,17 @@ func (s *Service) resumeAndSend(ctx context.Context, self string, am Device, c p
 		said = task.sent(sctx, s, told)
 		s.noteResume(sctx, self, task.todo.ID, am.ID, c.SessionID, note)
 		s.ensureSupervisor(sctx, task.todo.ID) // made or kept by adoptAgent; never left without a supervisor
-	} else if t, ok := s.openTodoOfAgent(am.ID, c.SessionID); ok {
-		s.ensureSupervisor(sctx, t.ID) // its task goes on with a supervisor, as a successor's does (tasks_successor.go)
-		s.releaseHold(sctx, t.ID)      // its supervisor sent it on: follow-ups go again (decision.go)
-		if _, err := s.appendFeed(sctx, self, feedRouted, t.ID, map[string]string{"text": told, "from": routedFromAssistant,
-			"machine_id": am.ID, "session_id": c.SessionID}); err != nil {
-			s.logf("task %s: routed feed: %v", t.ID, err)
+	} else if !s.routerMode() {
+		if t, ok := s.openTodoOfAgent(am.ID, c.SessionID); ok {
+			s.ensureSupervisor(sctx, t.ID) // its task goes on with a supervisor, as a successor's does (tasks_successor.go)
+			s.releaseHold(sctx, t.ID)      // its supervisor sent it on: follow-ups go again (decision.go)
+			if _, err := s.appendFeed(sctx, self, feedRouted, t.ID, map[string]string{"text": told, "from": routedFromAssistant,
+				"machine_id": am.ID, "session_id": c.SessionID}); err != nil {
+				s.logf("task %s: routed feed: %v", t.ID, err)
+			}
+			s.noteResume(sctx, self, t.ID, am.ID, c.SessionID, note)
+			said = fmt.Sprintf(" It works for your task %s (%q).", t.ID, t.Title)
 		}
-		s.noteResume(sctx, self, t.ID, am.ID, c.SessionID, note)
-		said = fmt.Sprintf(" It works for your task %s (%q).", t.ID, t.Title)
 	}
 	return fmt.Sprintf("Resumed %s on %s (same session, with its context, on its own launcher and permission mode) and sent.",
 		agentLabel(c), am.Name) + handed + said, nil

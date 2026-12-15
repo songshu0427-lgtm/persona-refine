@@ -28,9 +28,9 @@ import {
   setSyncedDismissed,
   subscribeNotebookSyncedState,
 } from "./notebook-sync";
-import { dropTodo, putTodo, refreshTodos, useStore } from "./store";
+import { dropTodo, putTodo, refreshAssistant, refreshTodos, useStore } from "./store";
 import { updateTodo } from "./todos";
-import type { Item, Session } from "./types";
+import type { Item, RouterWatch, Session } from "./types";
 
 interface CachedMd {
   mtime: string;
@@ -415,6 +415,14 @@ export function undismissNotebookAgent(machineId: string, sessionId: string, sco
   setSyncedDismissed(scope, `${machineId}/${sessionId}`, false);
 }
 
+/** Stops watching an independent Agent for conversation `scope` without touching the Agent itself. */
+export async function unwatchNotebookAgent(machineId: string, sessionId: string, scope = ""): Promise<void> {
+  if (!machineId || !sessionId) return;
+  const q = scope ? `?conversation=${enc(scope)}` : "";
+  await api(`/assistant/router/watches/${enc(machineId)}/${enc(sessionId)}${q}`, { method: "DELETE" });
+  await refreshAssistant();
+}
+
 /** Restores all previously hidden unbound Agent rows back into the Notebook. */
 export function restoreDismissedNotebookAgents(scope = ""): void {
   ensureSyncedStateBound();
@@ -544,7 +552,28 @@ export function useNotebookData(opts: { mid?: string; assistantCwd?: string; mai
   }, [active, mid, scope, allSessions.length]);
 
   const dismissed = useMemo(() => getDismissedAgents(scope), [scope, snap.revision]);
-  const convAgentIds = useMemo(() => new Set<string>(getConvAgents(scope).keys()), [scope, snap.revision]);
+  const watchedMap = useMemo(() => {
+    const out = new Map<string, RouterWatch>();
+    const list = assistant?.router_watches;
+    if (!list?.length || !scope) return out;
+    for (const w of list) {
+      if (w.conversation_id !== scope) continue;
+      if (w.machine_id && w.session_id) out.set(`${w.machine_id}/${w.session_id}`, w);
+      if (w.session_id) out.set(w.session_id, w);
+    }
+    return out;
+  }, [assistant?.router_watches, scope]);
+
+  const convAgentIds = useMemo(() => {
+    const ids = new Set<string>(getConvAgents(scope).keys());
+    const list = assistant?.router_watches;
+    if (list?.length && scope) {
+      for (const w of list) {
+        if (w.conversation_id === scope && w.session_id) ids.add(w.session_id);
+      }
+    }
+    return ids;
+  }, [scope, snap.revision, assistant?.router_watches]);
 
   const tasks = useMemo(
     () =>
@@ -586,6 +615,7 @@ export function useNotebookData(opts: { mid?: string; assistantCwd?: string; mai
     tasksDir: snap.tasksDir || (cwd ? joinPath(cwd, "tasks") : ""),
     machineId: mid,
     convAgentIds,
+    watchedMap,
     dismissedCount: activeDismissedCount,
     refresh: () => void refreshNotebook(mid, cwd, true),
   };

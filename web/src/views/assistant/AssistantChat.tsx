@@ -3,7 +3,7 @@
 // conversation's "Compact context", the main conversation's "New main chat", and the strip while it compacts (#1727). Its
 // model is the composer's model pill (views/chat/ModelPill.tsx AssistantModelPill, #5033).
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { api, errorText } from "../../lib/api";
+import { api, enc, errorText } from "../../lib/api";
 import { assistantInfoText, conversationKey, effectiveLauncher, shortModel, usePickedLauncher } from "../../lib/assistant-chat";
 import { isBackgroundSupervisor } from "../../lib/background-supervisor";
 import { COMPACT_FEATURE, compactBody, compactionView, compactPath, NEW_MAIN_FEATURE, type CompactionView } from "../../lib/compaction";
@@ -14,7 +14,8 @@ import { lazyPage } from "../../lib/lazy-page";
 import { CLEAR_MAIN_FEATURE, clearMainContext } from "../../lib/main-clear";
 import { shownManager } from "../../lib/manager-choice";
 import { navigate } from "../../lib/router";
-import { hubHas, useStore } from "../../lib/store";
+import { hubHas, refreshAssistant, useStore } from "../../lib/store";
+import { migrateNotebookConversation } from "../../lib/notebook-sync";
 import type { Item, Session } from "../../lib/types";
 import { copyText, IconButton, Spinner, toast, type MenuItem } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -51,8 +52,10 @@ export function useAssistantMenu(session: Session | undefined): { items: MenuIte
   const canClear = useStore((s) => hubHas(s.features, CLEAR_MAIN_FEATURE));
   const picked = usePickedLauncher(session ? conversationKey(session.machine_id, session.session_id) : "");
   const [newMain, setNewMain] = useState(false);
+  const [handingOver, setHandingOver] = useState(false);
   if (!session) return { items: [], dialogs: null };
   const isMain = assistant?.main === session.session_id;
+  const canHandover = Boolean(assistant?.router_mode) && !isBackgroundSupervisor(assistant, session.session_id);
   const launcher = effectiveLauncher({ isMain, picked: session.model_pick?.launcher || picked, session: session.launcher, config: assistant?.launcher });
   const cwd = session.cwd || assistant?.cwd || "~/.persona/assistant";
   const title = !isMain && session.title && session.title !== "Claude Code" ? session.title : undefined;
@@ -67,6 +70,21 @@ export function useAssistantMenu(session: Session | undefined): { items: MenuIte
     // as /clear (#5095): no confirmation, the old conversation is archived, not deleted
     ...(isMain && canClear ? [{ key: "clear", label: t("assistant-assistantchat.clear"), icon: "retry" as const, onSelect: () => void clearMainContext(session.session_id) }] : []),
     ...(isMain && canNewMain ? [{ key: "newmain", label: t("assistant-assistantchat.new_main_ellipsis"), icon: "compose" as const, onSelect: () => setNewMain(true) }] : []),
+    ...(canHandover
+      ? [
+          {
+            key: "handover",
+            label: handingOver ? "正在换班…" : "换班（续接上下文）",
+            icon: "loop" as const,
+            disabled: handingOver || session.status === "working" || compacting,
+            onSelect: () => {
+              if (handingOver) return;
+              setHandingOver(true);
+              void handoverAssistantConversation(session).finally(() => setHandingOver(false));
+            },
+          },
+        ]
+      : []),
     {
       key: "copyinfo",
       label: t("assistant-assistantchat.copy_info"),
@@ -79,6 +97,40 @@ export function useAssistantMenu(session: Session | undefined): { items: MenuIte
 }
 
 // ── Compact context ─────────────────────────────────────
+
+interface HandoverResponse {
+  ok: boolean;
+  from_id: string;
+  to_id: string;
+  machine_id: string;
+  is_main: boolean;
+  watches_moved: number;
+  tasks_moved: number;
+}
+
+/** Collie-style seamless conversation handover: opens a fresh conversation inheriting active watches and tasks. */
+export async function handoverAssistantConversation(session: Session): Promise<boolean> {
+  try {
+    const res = await api<HandoverResponse>(`/assistant/conversations/${enc(session.session_id)}/handover`, {
+      method: "POST",
+      json: { carry: "summary" },
+    });
+    if (res?.from_id && res?.to_id) {
+      migrateNotebookConversation(res.from_id, res.to_id);
+      await refreshAssistant();
+      const parts: string[] = ["已换班到新对话"];
+      if (res.watches_moved > 0) parts.push(`接管 ${res.watches_moved} 个监听中的 Agent`);
+      if (res.tasks_moved > 0) parts.push(`迁移 ${res.tasks_moved} 张任务卡`);
+      toast(parts.join("，"), "ok");
+      navigate(conversationPage(res.to_id, res.machine_id || session.machine_id, shownManager()));
+      return true;
+    }
+    return false;
+  } catch (e) {
+    toast(`换班失败：${errorText(e)}`, "error");
+    return false;
+  }
+}
 
 const COMPACT_REQUESTED = "persona:compact-requested";
 

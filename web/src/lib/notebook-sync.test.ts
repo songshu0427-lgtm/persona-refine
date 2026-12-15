@@ -26,6 +26,7 @@ import {
   getConvAgentsMap,
   getSyncedPins,
   mergeNotebookState,
+  migrateNotebookConversation,
   parseNotebookState,
   pullNotebookState,
   recordSyncedConvAgents,
@@ -190,5 +191,18 @@ describe("notebook-sync", () => {
     expect(getActiveDismissedMap("conv-1").size).toBe(0);
     expect(getSyncedPins("conv-1").map((p) => p.id)).toEqual(["p-mac"]);
     expect(emptyNotebookState().version).toBe(1);
+  });
+
+  it("migrates convAgents and active pins cleanly to a handed-over conversation without copying deleted pins", () => {
+    const now = Date.now();
+    recordSyncedConvAgents("old-conv", ["agent-a", "agent-b"], now - 2000);
+    upsertSyncedPin("old-conv", { id: "p-live", summary: "重要结论", isUser: false, pinnedAt: new Date(now - 2000).toISOString() }, now - 2000);
+    upsertSyncedPin("old-conv", { id: "p-del", summary: "已删书签", isUser: false, pinnedAt: new Date(now - 3000).toISOString() }, now - 3000);
+    deleteSyncedPin("old-conv", "p-del", now - 1000);
+
+    const moved = migrateNotebookConversation("old-conv", "new-conv", now);
+    expect(moved).toBe(true);
+    expect(Array.from(getConvAgentsMap("new-conv").keys()).sort()).toEqual(["agent-a", "agent-b"]);
+    expect(getSyncedPins("new-conv").map((p) => p.id)).toEqual(["p-live"]);
   });
 });

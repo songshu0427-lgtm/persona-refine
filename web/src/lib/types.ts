@@ -989,6 +989,21 @@ export interface LauncherHealth {
   checked_at?: string;
 }
 
+/** Active non-intrusive Agent watch owned by a Super Agent conversation in Router mode. */
+export interface RouterWatch {
+  conversation_id: string;
+  machine_id: string;
+  machine_name?: string;
+  session_id: string;
+  label?: string;
+  note?: string;
+  dispatched_at: string;
+  last_progress_at?: string;
+  saw_working?: boolean;
+  stall_stage?: number;
+  stalled_at?: string;
+}
+
 export interface AssistantInfo {
   machine_id: string;
   main_machine_id?: string;
@@ -998,6 +1013,8 @@ export interface AssistantInfo {
   timezone?: string;
   notes?: string;
   notes_effective?: string;
+  router_mode?: boolean;
+  router_watches?: RouterWatch[];
   /** The side conversations the user made leaders (docs/assistant/unified-entry.md "Leader conversations"): absent
    *  when there are none or from an older hub. The sidebar shows them first among the Persona chats, as pinned. */
   leaders?: string[];

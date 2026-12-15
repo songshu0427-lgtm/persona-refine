@@ -589,6 +589,9 @@ type assistantView struct {
 	// MainSupervisesOwnTasks is in effect, like DoneNeedsDelivery: false means the background supervisor follows up
 	// the tasks no leader supervises.
 	MainSupervisesOwnTasks bool `json:"main_supervises_own_tasks"`
+	// RouterMode & RouterWatches expose active non-intrusive per-conversation agent watches to web/mobile Notebooks.
+	RouterMode    bool              `json:"router_mode,omitempty"`
+	RouterWatches []RouterWatchView `json:"router_watches,omitempty"`
 }
 
 // view is GET /api/v1/assistant; withArchived lists archived conversations too (flagged `archived`). It lists the
@@ -648,6 +651,10 @@ func (s *Service) view(ctx context.Context, withArchived bool, space ...string) 
 		if c, ok := s.session(ctx, v.MainMachineID, v.Main); ok && c.Assistant && spaceOf(c) == "" {
 			out.Conversations = append(out.Conversations, c)
 		}
+	}
+	if s.routerMode() {
+		out.RouterMode = true
+		out.RouterWatches = s.routerWatchesView(ctx, "")
 	}
 	return out
 }

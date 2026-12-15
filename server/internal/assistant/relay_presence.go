@@ -53,6 +53,8 @@ func (msg relayMsg) decisionWaiting() bool {
 		return msg.Urgent
 	case noticeTool:
 		return msg.State == "needs" || msg.State == "interrupted" || msg.State == "failed"
+	case routerNoticeTool:
+		return msg.State == "needs" || msg.State == "error" || msg.State == "stalled"
 	}
 	return false
 }
@@ -63,7 +65,7 @@ func (msg relayMsg) rank() int {
 		return relayRankAnswer
 	case msg.decisionWaiting():
 		return relayRankDecision
-	case msg.Tool == noticeTool:
+	case msg.Tool == noticeTool || msg.Tool == routerNoticeTool:
 		return relayRankReport
 	}
 	return relayRankOther

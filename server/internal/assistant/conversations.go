@@ -699,6 +699,16 @@ func (s *Service) queueRelay(to string, msg relayMsg) int {
 		return 0
 	}
 	msg.QueuedAt, msg.Depth = time.Now().UTC(), len(b.st.Queue[to])+1
+	if msg.Tool == routerNoticeTool {
+		if idx := slices.IndexFunc(b.st.Queue[to], func(q relayMsg) bool { return q.Tool == routerNoticeTool }); idx >= 0 {
+			b.st.Queue[to][idx] = mergeRouterRelayMsg(b.st.Queue[to][idx], msg)
+			s.saveRelayLocked()
+			n := len(b.st.Queue[to])
+			b.mu.Unlock()
+			go s.releaseHeldAsks(to)
+			return n
+		}
+	}
 	b.st.Queue[to] = append(b.st.Queue[to], msg)
 	s.saveRelayLocked()
 	n := len(b.st.Queue[to])

@@ -306,9 +306,18 @@ type SnapshotTier struct {
 	Name, Launcher, Model, Effort, Description string
 }
 
+type SnapshotWatchedAgent struct {
+	Machine, MachineID, Session, Label, Status, Note string
+	Stalled                                          bool
+	ElapsedMin                                       int
+}
+
 // Snapshot is the live context a starting assistant gets in its system prompt.
 type Snapshot struct {
-	ModelProfile  *SnapshotProfile // nil: none in use; always refreshed outside the cached sources
+	RouterMode       bool                   // Collie-style Router mode active
+	SelfConversation string                 // current Super Agent conversation id (for per-conversation tasks/*.md & watch scoping)
+	WatchedAgents    []SnapshotWatchedAgent // independent Agents currently watched by SelfConversation
+	ModelProfile     *SnapshotProfile       // nil: none in use; always refreshed outside the cached sources
 	Now           time.Time        // in the user's zone
 	Zone          string
 	Machines      []SnapshotMachine
