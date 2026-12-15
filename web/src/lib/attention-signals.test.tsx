@@ -479,4 +479,32 @@ describe("the hub's notify events: the assistant's conversations (#8145)", () =>
     await notify({ kind: "assistant", machine_id: "server", session_id: "work-chat", title: "Work", body: "muted" });
     expect(posted).toEqual([]);
   });
+
+  it("suppresses false finished notifications across hub restart and for stale historical sessions", async () => {
+    hubPrefs = { input: true, done: "always" };
+    localStorage.setItem("persona.notifyPrefs", JSON.stringify({ input: true, done: "always" }));
+    const oldUpdated = new Date(T0 - 4 * 24 * 60 * 60_000).toISOString();
+    await open([session("restarted", "working"), session("gcp-old", "working")]);
+
+    // Hub restarts (non-resumed hello) and sessions come back unread: no false popup
+    await act(async () => {
+      hubListeners.get("hello")?.forEach((l) => l({ type: "hello", resumed: false }));
+    });
+    await show([session("restarted", "unread"), { ...session("gcp-old", "unread"), updated_at: oldUpdated }]);
+    await act(async () => void vi.advanceTimersByTime(SETTLE_MS + BATCH_QUIET_MS + 100));
+    expect(posted).toEqual([]);
+
+    // Even without restart, a stale 4-day-old session resurfacing as unread must not pop "finished"
+    await show([session("gcp-old", "working")]);
+    await show([{ ...session("gcp-old", "unread"), updated_at: oldUpdated }]);
+    await act(async () => void vi.advanceTimersByTime(SETTLE_MS + BATCH_QUIET_MS + 100));
+    expect(posted).toEqual([]);
+
+    // A genuinely fresh turn finishing after restart still pops normally
+    const freshUpdated = new Date(Date.now()).toISOString();
+    await show([session("fresh", "working")]);
+    await show([{ ...session("fresh", "unread"), updated_at: freshUpdated }]);
+    await act(async () => void vi.advanceTimersByTime(SETTLE_MS + BATCH_QUIET_MS + 100));
+    expect(posted.map((p) => p.tag)).toEqual(["m/fresh#finished"]);
+  });
 });

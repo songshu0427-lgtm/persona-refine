@@ -189,6 +189,8 @@ function inFront(): boolean {
 /** How long after the hello that starts asking for the hub's `notify` events they are taken as what the hub kept, not
  *  news (it sends those right after that hello). */
 const HUB_REPLAY_MS = 3_000;
+/** A finished turn older than this (by `updated_at`) is historical state resurfacing after reconnect/restart, not a fresh completion. */
+const FINISHED_STALE_MS = 10 * 60_000;
 
 const ASK_TITLE = {
   question: "notify.question_title",
@@ -359,6 +361,9 @@ export function useAttentionSignals(label: string, pane: { mid: string; sid: str
   // finished turns gathering for one notification (#4945), and the agents the finished notification on screen names
   const batch = useRef<{ keys: string[]; firstAt: number; timer?: ReturnType<typeof setTimeout> }>({ keys: [], firstAt: 0 });
   const batched = useRef<string[]>([]);
+  // After a hub restart or non-resumed reconnect, re-baseline the next snapshot silently so stale pre-restart
+  // state never fires false "finished" popups as machines reconnect and replay their session lists.
+  const rebaselineNext = useRef(false);
 
   useEffect(() => {
     if (!loaded) return;
@@ -387,6 +392,11 @@ export function useAttentionSignals(label: string, pane: { mid: string; sid: str
       void import("./web-push").then((m) => m.settlePushed(next, pending));
     }
     prev.current = next;
+    if (rebaselineNext.current) {
+      rebaselineNext.current = false;
+      turns.current = trackTurns(new Map(), sessions, now);
+      return;
+    }
     turns.current = trackTurns(turns.current, sessions, now);
     const prefs = notifyPrefs();
     const ran = (k: string) => {
@@ -457,6 +467,8 @@ export function useAttentionSignals(label: string, pane: { mid: string; sid: str
         timers.current.delete(t);
         const s = find(done.key);
         if (!s || stateOf(s) !== "unread") return;
+        const updMs = s.updated_at ? Date.parse(s.updated_at) : NaN;
+        if (Number.isFinite(updMs) && Date.now() - updMs > FINISHED_STALE_MS) return;
         if (!first) speak("finished", done.key);
         gather(done.key);
       }, SETTLE_MS);
@@ -485,6 +497,17 @@ export function useAttentionSignals(label: string, pane: { mid: string; sid: str
     follow();
     const offSound = onAttentionSoundChange(follow);
     const offSystem = onSystemNotifyChange(follow);
+    const onHubRestart = () => {
+      rebaselineNext.current = true;
+      quietUntil.current = Date.now() + HUB_REPLAY_MS;
+      timers.current.forEach(clearTimeout);
+      timers.current.clear();
+      batch.current = { keys: [], firstAt: 0 };
+    };
+    const offRestarting = onHubEvent("hub_restarting", onHubRestart);
+    const offHelloEvent = onHubEvent("hello", (msg) => {
+      if (!msg.resumed) onHubRestart();
+    });
     const offNotify = onHubEvent("notify", (msg) => {
       if (Date.now() < quietUntil.current) return;
       const state = getState();
@@ -512,6 +535,8 @@ export function useAttentionSignals(label: string, pane: { mid: string; sid: str
     return () => {
       offSound();
       offSystem();
+      offRestarting();
+      offHelloEvent();
       offNotify();
       setHelloExtras(() => []);
     };

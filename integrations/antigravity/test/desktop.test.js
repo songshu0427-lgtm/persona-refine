@@ -601,11 +601,82 @@ test('desktop syncs read state from lastUserViewTime, excludes archived trajecto
   assert.equal(first.get('desktop-agy-' + unreadId)?.status, 'done')
   assert.equal(first.has('desktop-agy-' + archivedId), false)
 
-  // Viewing the unread chat on Mac updates its annotation pbtxt and advances lastUserViewTime.
-  unreadViewTime = new Date(now).toISOString()
-  writeFileSync(join(annDir, `${unreadId}.pbtxt`), `title:"Unread Chat"\nlast_user_view_time:{seconds:${Math.floor(now / 1000)}}\n`)
+  // Viewing the unread chat on Mac updates its annotation pbtxt even when RPC omits/lags lastUserViewTime.
+  writeFileSync(join(annDir, `${unreadId}.pbtxt`), `title:"Unread Chat"  last_user_view_time:{seconds:${Math.floor(now / 1000)}  nanos:50000000}\n`)
   await until(() => {
     const rows = node.last('runtime.sessions')?.sessions || []
     return rows.find(s => s.session_id === 'desktop-agy-' + unreadId)?.status === 'idle'
+  })
+})
+
+test('desktop reads pbtxt last_user_view_time when RPC omits annotations after desktop restart and honors session.seen', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'desktop-agy-pbtxt-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const annDir = join(dir, 'annotations')
+  mkdirSync(annDir, { recursive: true })
+
+  const diskViewedId = '55555555-5555-4555-8555-555555555555'
+  const personaSeenId = '66666666-6666-4666-8666-666666666666'
+  for (const id of [diskViewedId, personaSeenId]) {
+    const folder = join(dir, 'brain', id, '.system_generated', 'logs')
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, 'transcript.jsonl'),
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'hi' }) + '\n' +
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', content: 'done' }) + '\n')
+  }
+
+  const now = Date.now()
+  const modIso = new Date(now - 60_000).toISOString()
+  // Double-space pbtxt as Antigravity Desktop writes on disk before restart; RPC omits lastUserViewTime.
+  writeFileSync(join(annDir, `${diskViewedId}.pbtxt`), `title:"Gcp"  last_user_view_time:{seconds:${Math.floor((now - 10_000) / 1000)}  nanos:50000000}\n`)
+
+  const node = await startFakeNode(t)
+  const runtime = createDesktopRuntime({
+    dir,
+    socketPath: node.path,
+    usageWindowsEveryMs: 0,
+    workingPollMs: 0,
+    annotationsDebounceMs: 40,
+    discover: async () => ({ httpPort: 55557, csrfToken: 'tok' }),
+    call: async (_, method) => {
+      if (method === 'GetAllCascadeTrajectories') {
+        return {
+          trajectorySummaries: {
+            [diskViewedId]: { summary: 'Gcp', status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: modIso },
+            [personaSeenId]: { summary: 'Needs Seen', status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: modIso },
+          },
+        }
+      }
+      return {}
+    },
+    conversationCall: async (_, method) => {
+      if (method === 'ListConversations') {
+        return {
+          conversations: [
+            { id: diskViewedId, annotations: { title: 'Gcp' }, state: { runState: 'RUN_STATE_IDLE', updateTime: modIso } },
+            { id: personaSeenId, annotations: { title: 'Needs Seen' }, state: { runState: 'RUN_STATE_IDLE', updateTime: modIso } },
+          ],
+        }
+      }
+      return {}
+    },
+  })
+  t.after(() => runtime.stop())
+  await runtime.start()
+  await node.ready
+
+  const until = async fn => {
+    for (let i = 0; i < 120 && !fn(); i++) await delay(25)
+    assert.ok(fn())
+  }
+  await until(() => node.last('runtime.sessions'))
+  const first = new Map(node.last('runtime.sessions').sessions.map(s => [s.session_id, s]))
+  assert.equal(first.get('desktop-agy-' + diskViewedId)?.status, 'idle')
+  assert.equal(first.get('desktop-agy-' + personaSeenId)?.status, 'done')
+
+  await node.peer.call('session.seen', { session_id: 'desktop-agy-' + personaSeenId })
+  await until(() => {
+    const rows = node.last('runtime.sessions')?.sessions || []
+    return rows.find(s => s.session_id === 'desktop-agy-' + personaSeenId)?.status === 'idle'
   })
 })

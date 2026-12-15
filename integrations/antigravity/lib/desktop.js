@@ -162,17 +162,41 @@ function deriveStatus(convState, trajStatus, stepsOrDone) {
   return done ? 'done' : 'idle'
 }
 
-const parseIsoMs = v => {
-  if (typeof v !== 'string' || !v) return 0
-  const ms = Date.parse(v)
-  return Number.isFinite(ms) ? ms : 0
+const parseTimestampMs = v => {
+  if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v > 1e12 ? v : v * 1000
+  if (typeof v === 'string' && v) {
+    const ms = Date.parse(v)
+    return Number.isFinite(ms) ? ms : 0
+  }
+  if (v && typeof v === 'object') {
+    const sec = Number(v.seconds)
+    if (Number.isFinite(sec) && sec > 0) {
+      const nanos = Number(v.nanos || 0)
+      return sec * 1000 + Math.floor((Number.isFinite(nanos) ? nanos : 0) / 1e6)
+    }
+  }
+  return 0
 }
 
-const latestIsoTime = (a, b) => (parseIsoMs(a) >= parseIsoMs(b) ? (a || '') : (b || ''))
+const parseAnnotationViewTimeMs = text => {
+  if (typeof text !== 'string' || !text) return 0
+  const block = text.match(/last_user_view_time\s*:\s*\{([^}]*)\}/)
+  if (block) {
+    const secMatch = block[1].match(/seconds\s*:\s*(\d+)/)
+    if (secMatch) {
+      const sec = Number(secMatch[1])
+      const nanosMatch = block[1].match(/nanos\s*:\s*(\d+)/)
+      const nanos = nanosMatch ? Number(nanosMatch[1]) : 0
+      if (Number.isFinite(sec) && sec > 0) return sec * 1000 + Math.floor((Number.isFinite(nanos) ? nanos : 0) / 1e6)
+    }
+  }
+  const isoMatch = text.match(/last_user_view_time\s*:\s*"([^"]+)"/)
+  return isoMatch ? parseTimestampMs(isoMatch[1]) : 0
+}
 
 const isViewedOnDesktop = (viewTime, updatedAt) => {
-  const viewMs = parseIsoMs(viewTime)
-  const updMs = parseIsoMs(updatedAt)
+  const viewMs = parseTimestampMs(viewTime)
+  const updMs = parseTimestampMs(updatedAt)
   return viewMs > 0 && updMs > 0 && viewMs >= updMs - 2000
 }
 
@@ -220,6 +244,8 @@ export function createDesktopRuntime({
   const archivedIds = new Set()
   const sentMsgIds = new Map()
   const listSummaryCache = new Map()
+  const annotationViewCache = new Map() // rawId -> { fileMeta, viewMs }
+  const localSeenMs = new Map() // rawId -> epoch ms marked seen via Persona session.seen
   const subagentCaches = createSubagentCaches()
   let sentMsgVersion = 0
   let cachedHub
@@ -313,6 +339,28 @@ export function createDesktopRuntime({
     const entry = { fileMeta, toSeq: t.toSeq, lastText: t.lastText, turnError: t.turnError, stepDone: isStepDone(t.steps) }
     setBounded(listSummaryCache, rawId, entry, 512)
     return entry
+  }
+
+  function readAnnotationViewTimeMs(rawId) {
+    const file = join(dir, 'annotations', `${rawId}.pbtxt`)
+    let fileMeta = ''
+    try {
+      const info = statSync(file, { bigint: true })
+      fileMeta = [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':')
+    } catch {
+      annotationViewCache.delete(rawId)
+      return 0
+    }
+    const cached = annotationViewCache.get(rawId)
+    if (cached && cached.fileMeta === fileMeta) return cached.viewMs
+    let viewMs = 0
+    try {
+      viewMs = parseAnnotationViewTimeMs(readFileSync(file, 'utf8'))
+    } catch {
+      viewMs = 0
+    }
+    setBounded(annotationViewCache, rawId, { fileMeta, viewMs }, 1000)
+    return viewMs
   }
 
   async function getHub(force = false) {
@@ -672,9 +720,14 @@ export function createDesktopRuntime({
         const session_id = prefix + key
         const t = listSummary(session_id)
         const updated_at = conv?.state?.updateTime || traj?.lastModifiedTime || traj?.createdTime || conv?.metadata?.createTime || (meta.createdAt ? new Date(meta.createdAt).toISOString() : undefined)
-        const viewTime = latestIsoTime(conv?.annotations?.lastUserViewTime, traj?.annotations?.lastUserViewTime)
+        const viewMs = Math.max(
+          parseTimestampMs(conv?.annotations?.lastUserViewTime),
+          parseTimestampMs(traj?.annotations?.lastUserViewTime),
+          readAnnotationViewTimeMs(key),
+          localSeenMs.get(key) || 0,
+        )
         let status = deriveStatus(conv?.state?.runState, traj?.status, t.stepDone)
-        if (status === 'done' && isViewedOnDesktop(viewTime, updated_at)) {
+        if (status === 'done' && isViewedOnDesktop(viewMs, updated_at)) {
           status = 'idle'
         }
         if (status === 'working') anyWorking = true
@@ -686,7 +739,7 @@ export function createDesktopRuntime({
           if (projectId && !projectCwds.has(projectId)) setBounded(projectCwds, projectId, cwd, 500)
         }
         const title = trim(conv?.annotations?.title) || trim(meta.title) || trim(conv?.state?.summary) || trim(traj?.summary) || (cwd ? basename(cwd) : '') || displayName
-        bySession.set(session_id, { key, value: traj, viewTime })
+        bySession.set(session_id, { key, value: traj, viewMs })
         rows.push({
           session_id,
           title,
@@ -718,7 +771,7 @@ export function createDesktopRuntime({
           continue
         }
         if (row.parent_agent_id) {
-          const parentView = bySession.get(row.parent_agent_id)?.viewTime
+          const parentView = bySession.get(row.parent_agent_id)?.viewMs
           if (isViewedOnDesktop(parentView, row.updated_at)) {
             row.status = 'idle'
           }
@@ -960,6 +1013,12 @@ export function createDesktopRuntime({
       await updateConversation(rawId, { archived: false })
       archivedIds.delete(rawId)
       rt.sessionsChanged()
+    },
+
+    seen(params) {
+      const rawId = raw(params.session_id)
+      setBounded(localSeenMs, rawId, Date.now(), 1000)
+      rt.sessionsChanged(0)
     },
 
     async models(params = {}) {

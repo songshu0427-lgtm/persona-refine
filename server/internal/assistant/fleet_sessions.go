@@ -394,6 +394,9 @@ func (s *Service) decoratedUnarchived(machine string) []proto.Session {
 // decorateInventory owns list. A subset gets the same live fields as the full
 // inventory, but must not forget state marks belonging to rows it did not read.
 func (s *Service) decorateInventory(machine string, list []proto.Session, complete bool) []proto.Session {
+	// Hydrate persisted seen_times before decorating the first post-restart session list so already-viewed
+	// sessions never briefly flash as StateUnread while nodes reconnect ahead of FleetUp.
+	s.loadSeen(context.Background())
 	m, _ := s.fleetMachine(machine)
 	s.fleet.mu.Lock()
 	counts := map[string]int{}
