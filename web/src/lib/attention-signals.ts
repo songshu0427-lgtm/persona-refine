@@ -1,9 +1,12 @@
 // The DOM side of the attention signals (#2332, logic in lib/attention.ts): the tab title, the favicon's badge, and the
 // optional sounds, and the system notifications (#2971, lib/notify.ts). `<AttentionSignals>` is what App renders for them.
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { attentionReason, interactionCanAnswer, sessionTitle, stateOf } from "./format";
 import { agentKey } from "./pins";
 import { homeKey } from "./folded-rows";
+import { isBackgroundSupervisor } from "./background-supervisor";
+import { recentConversations } from "./conversation-origins";
+import { conversationPage } from "./conversation-page";
 import { useCounts, useAgentSessions } from "./sessions";
 import { getState, useStore, onHello, onHubEvent, send, sayHello, setHelloExtras, appSocketReady, connect, disconnect, DESKTOP_UNREGISTER_FEATURE } from "./store";
 import { answeredTags, attentionSoundEnabled, onAttentionSoundChange, badgeText, batchDue, finishedBatch, detectNewCards, detectTransitions, pickEvent, rateLimiter, SETTLE_MS, settledTags, suppressed, tabTitle, trackTurns, type Turn } from "./attention";
@@ -228,7 +231,11 @@ function notify(s: Session | undefined, kind: "needs" | "finished", card?: Inter
     },
     waiting,
   );
-  const route = card ? requestRoute(card) : { name: "session", mid: s!.machine_id, sid: s!.session_id } as const;
+  const route = card
+    ? requestRoute(card)
+    : s!.assistant
+      ? conversationPage(s!.session_id, s!.machine_id, s!.manager)
+      : ({ name: "session", mid: s!.machine_id, sid: s!.session_id } as const);
   const icon = document.querySelector<HTMLLinkElement>(ICONS)?.dataset.original ?? document.querySelector<HTMLLinkElement>(ICONS)?.href;
   // a permission card's gets Allow / Deny (#4464), when the session can be answered from here and nothing has to be
   // filled in first (fields: as the hub's push and the overview's quick answers); the rest need the conversation
@@ -335,7 +342,25 @@ export function useAttentionSignals(label: string, pane: { mid: string; sid: str
     };
   }, []);
 
-  const sessions = useAgentSessions();
+  const agentSessions = useAgentSessions();
+  const assistant = useStore((s) => s.assistant);
+  const sessions = useMemo(() => {
+    if (!assistant?.conversations?.length) return agentSessions;
+    const leaders = (assistant.leaders ?? []).filter((id) => id !== assistant.main && !isBackgroundSupervisor(assistant, id));
+    const main = assistant.main ? assistant.conversations.find((c) => c.session_id === assistant.main) : undefined;
+    const dirs = leaders.map((id) => assistant.conversations.find((c) => c.session_id === id)).filter((c): c is Session => Boolean(c));
+    const recent = recentConversations(assistant.conversations, assistant.main, leaders, assistant.background_supervisor, false);
+    const seen = new Set<string>();
+    const extras: Session[] = [];
+    for (const c of [main, ...dirs, ...recent]) {
+      if (!c) continue;
+      const k = agentKey(c);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      extras.push(c);
+    }
+    return extras.length ? [...agentSessions, ...extras] : agentSessions;
+  }, [agentSessions, assistant]);
   const loaded = useStore((s) => s.loaded);
   const interactions = useStore((s) => s.interactions);
   useEffect(() => {
@@ -407,8 +432,18 @@ export function useAttentionSignals(label: string, pane: { mid: string; sid: str
     const ownMuted = (e: { key: string; card?: Interaction }) => managerMuted(prefs, e.card?.manager ?? latest.current.find((x) => agentKey(x) === e.key)?.manager, defaultManager());
     const wanted = [...events, ...fresh.events].filter((e) => wants(e.kind, prefs, e.kind === "finished" ? ran(e.key) : undefined) && !ownMuted(e));
     const sound = attentionSoundEnabled();
+    const viewingKey = () => {
+      if (viewing.current) return viewing.current;
+      if (typeof parse !== "function") return undefined;
+      const on = parse(stripBase(location.pathname), location.search);
+      if (on.name !== "persona") return undefined;
+      const a = getState().assistant;
+      const sid = on.sid ?? a?.main;
+      const mid = on.mid ?? a?.machine_id;
+      return mid && sid ? agentKey({ machine_id: mid, session_id: sid }) : undefined;
+    };
     const speak = (kind: "needs" | "finished", k: string) => {
-      if (!sound || inQuietHours(prefs) || suppressed(k, { key: viewing.current, focused: inFront() })) return;
+      if (!sound || inQuietHours(prefs) || suppressed(k, { key: viewingKey(), focused: inFront() })) return;
       if (allow.current(Date.now())) play(kind);
     };
     const find = (k: string) => latest.current.find((x) => agentKey(x) === k);

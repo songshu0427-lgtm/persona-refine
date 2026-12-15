@@ -17,7 +17,7 @@ import { useWorkspaceCatalog } from "../lib/workspace-catalog";
 import { keyedRefs } from "../lib/keyed-refs";
 import { selectSidebarMachines } from "../lib/sidebar-machines";
 import { machineWithHub } from "../lib/mesh";
-import { baseName, sessionTitle } from "../lib/format";
+import { baseName, sessionTitle, stateOf } from "../lib/format";
 import { cardState } from "../lib/card-focus";
 import { agentKey, pinnedSessions } from "../lib/pins";
 import { firstAndCurrent } from "../lib/persona-nav";
@@ -33,7 +33,7 @@ import { useHubUnreachable, useStore } from "../lib/store";
 import { conversationTitle, mergeConversations } from "./assistant/conversations";
 import { useShownManager } from "../lib/manager-choice";
 import { openTodoFromTag, TODO_STATUS_INFO, type TodoStatus } from "../lib/todos";
-import type { Machine, Session } from "../lib/types";
+import type { AgentState, Machine, Session } from "../lib/types";
 import { Collapse, cx, Kbd, Menu, sidebarFoldMotion, useMenu, useNow, type MenuItem } from "../ui/atoms";
 import { StatusMark } from "../ui/StatusMark";
 import { Icon } from "../ui/icons";
@@ -665,6 +665,18 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
     </div>
   );
 
+  const mainList = mainChats ? [mainChats.main, ...mainChats.directions, ...mainChats.ownChats].filter((c): c is Session => Boolean(c)) : [];
+  const mainTabState: AgentState | undefined =
+    mainList.some((c) => stateOf(c) === "needs_you") ? "needs_you"
+    : mainList.some((c) => stateOf(c) === "unread") ? "unread"
+    : !mainActive && mainList.some((c) => stateOf(c) === "working") ? "working"
+    : undefined;
+  const agentsTabState: AgentState | undefined = !mainActive ? undefined
+    : filterTotals.needs > 0 ? "needs_you"
+    : filterTotals.unread > 0 ? "unread"
+    : filterTotals.working > 0 ? "working"
+    : undefined;
+
   return (
     <div data-sidebar-agents ref={groupsRef}>
     <SidebarGroup sticky className="mt-2.5" heading={
@@ -675,9 +687,11 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
           <div role="tablist" aria-label={t("sidebar.main_chat")} data-testid="sidebar-primary-tabs" className="grid grid-cols-2 gap-0.5 rounded-[9px] bg-inset p-0.5">
             <button type="button" role="tab" aria-selected={mainActive} onClick={chooseMain} className={primaryTabClass(mainActive)}>
               {t("sidebar.main_chat")}
+              {mainTabState && <StatusMark state={mainTabState} size="sm" />}
             </button>
             <button type="button" role="tab" aria-selected={!mainActive} onClick={chooseAgentsTab} className={primaryTabClass(!mainActive)}>
               Agents
+              {agentsTabState && <StatusMark state={agentsTabState} size="sm" />}
             </button>
           </div>
           {!mainActive && (

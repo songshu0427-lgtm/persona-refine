@@ -441,4 +441,30 @@ describe("the main conversation: the column's first row, Main chat with its home
     expect(host.querySelector("[data-sidebar-rows] a")).toBe(mainRow());
     expect(host.querySelector("[data-persona-divider]")).not.toBeNull();
   });
+
+  it("shows unread dot on 主对话 tab and on finished unread secondary Persona chats", async () => {
+    const unreadAssistant: AssistantInfo = {
+      machine_id: "hub",
+      main: "main",
+      conversations: [
+        conv("main", "Persona"),
+        { ...conv("c-unread", "webparse业务逻辑定位"), status: "done", state: "unread" },
+        { ...conv("c-idle", "迁移会话"), status: "done", state: "idle" },
+      ],
+    };
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      const body = new URL(url, "http://x").pathname === "/api/v1/assistant" ? unreadAssistant : {};
+      return Promise.resolve(new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } }));
+    }));
+    await act(() => refresh());
+    act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    await flush();
+    expect(mainTabButton()?.querySelector('[data-state="unread"]')).not.toBeNull();
+    act(() => mainTabButton()!.click());
+    await flush();
+    const unreadLink = host.querySelector<HTMLAnchorElement>('a[href="/persona/c-unread"]')!;
+    const idleLink = host.querySelector<HTMLAnchorElement>('a[href="/persona/c-idle"]')!;
+    expect(unreadLink.querySelector('[data-shape="glow"][data-state="unread"]')).not.toBeNull();
+    expect(idleLink.querySelector('[data-state]')).toBeNull();
+  });
 });

@@ -15,9 +15,10 @@ const hubListeners = new Map<string, Set<(msg: Record<string, unknown>) => void>
 let helloExtras: () => string[] = () => [];
 const hellos: string[][] = [];
 let assistantRows: Session[] = [];
+let assistantInfo: { machine_id: string; main: string; leaders?: string[]; background_supervisor?: string; conversations: Session[] } = { machine_id: "server", main: "main", conversations: [] };
 vi.mock("./store", () => ({
-  useStore: (select: (s: { loaded: boolean; interactions: Interaction[] }) => unknown) => select({ loaded: true, interactions }),
-  getState: () => ({ mutes, interactions, sessions: { server: assistantRows }, assistant: { machine_id: "server", main: "main", conversations: [] } }),
+  useStore: (select: (s: { loaded: boolean; interactions: Interaction[]; assistant: typeof assistantInfo }) => unknown) => select({ loaded: true, interactions, assistant: assistantInfo }),
+  getState: () => ({ mutes, interactions, sessions: { server: assistantRows }, assistant: assistantInfo }),
   onHubEvent: (type: string, l: (msg: Record<string, unknown>) => void) => {
     if (!hubListeners.has(type)) hubListeners.set(type, new Set());
     hubListeners.get(type)!.add(l);
@@ -86,6 +87,7 @@ beforeEach(() => {
   mutes = { spaces: [], sessions: [], allowed: [] };
   hellos.length = 0;
   assistantRows = [];
+  assistantInfo = { machine_id: "server", main: "main", conversations: [] };
   hubPrefs = {};
   _setTabId("tab-me");
   root = createRoot(document.createElement("div"));
@@ -506,5 +508,30 @@ describe("the hub's notify events: the assistant's conversations (#8145)", () =>
     await show([{ ...session("fresh", "unread"), updated_at: freshUpdated }]);
     await act(async () => void vi.advanceTimersByTime(SETTLE_MS + BATCH_QUIET_MS + 100));
     expect(posted.map((p) => p.tag)).toEqual(["m/fresh#finished"]);
+  });
+
+  it("announces finished user Persona conversations and opens their /persona route, while skipping scheduled task runs", async () => {
+    hubPrefs = { input: true, done: "always" };
+    localStorage.setItem("persona.notifyPrefs", JSON.stringify({ input: true, done: "always" }));
+    const chat = (id: string, title: string, state: AgentState, origin = "user"): Session => ({
+      machine_id: "server", session_id: id, title, cwd: "/persona", status: state === "unread" ? "done" : state, state,
+      assistant: true, origin, updated_at: new Date(Date.now()).toISOString(), last_text: `${title} 已完成`,
+    });
+    assistantInfo = {
+      machine_id: "server", main: "main",
+      conversations: [chat("main", "Persona", "idle"), chat("c-webparse", "webparse业务逻辑定位", "working"), chat("c-task", "定时刷新", "working", "task")],
+    };
+    await open();
+    assistantInfo = {
+      machine_id: "server", main: "main",
+      conversations: [chat("main", "Persona", "idle"), chat("c-webparse", "webparse业务逻辑定位", "unread"), chat("c-task", "定时刷新", "unread", "task")],
+    };
+    await show([]);
+    await act(async () => void vi.advanceTimersByTime(SETTLE_MS + BATCH_QUIET_MS + 100));
+    expect(posted.map((p) => ({ title: p.title, tag: p.tag }))).toEqual([
+      { title: "webparse业务逻辑定位 做完了", tag: "server/c-webparse#finished" },
+    ]);
+    notifications[0].onclick?.();
+    expect(window.location.pathname).toBe("/persona/c-webparse");
   });
 });
