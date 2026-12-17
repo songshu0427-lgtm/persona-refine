@@ -190,6 +190,16 @@ describe("the pill's states", () => {
     expect(pillEffort("xhigh")).toBe("很高");
     expect(pillEffort("max")).toBe("最高");
   });
+
+  it("gives launcher-named pills room for long names on desktop and keeps the chevron outside inner overflow clipping", () => {
+    const html = markup(<ModelPill current={{ engine: "antigravity-desktop", engineLabel: "Antigravity Desktop", provider: "antigravity-desktop", launcherName: "Antigravity Desktop", model: "Gemini 4 Neon (XHigh)" }} onOpen={() => {}} />);
+    const root = classOf(html, 'data-model-pill="ready"');
+    expect(root).toContain("max-w-[min(460px,100%)]");
+    expect(classOf(html, "data-pill-target")).toContain("max-w-[180px]");
+    expect(classOf(html, "data-pill-target")).toContain("@max-[600px]/composer:max-w-[96px]");
+    // Chevron sits as a direct sibling after the overflow-hidden inner span so it is never clipped.
+    expect(html).toMatch(/<\/span><svg[^>]*class="[^"]*size-\[14px\][^"]*shrink-0[^"]*"[^>]*>.*<\/svg><\/button>$/);
+  });
 });
 
 // ── an Agent's pill and its panel ──
