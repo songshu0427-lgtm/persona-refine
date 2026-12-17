@@ -66,6 +66,75 @@ func (n *Node) joinCodexPanes(ctx context.Context) {
 	}
 }
 
+// joinCodexRemotes joins, in the background, loaded top-level threads on connected app-servers that have no herdr pane
+// (such as Codex App chats on desktop.sock) whenever they are actively running, blocked on approval/input, or holding
+// an open async question. Passive subscription (remember=false, excludeTurns=true) alters no session settings, replays
+// any pending approval/question serverRequest, and enables approve + interrupt from Persona.
+func (n *Node) joinCodexRemotes(ctx context.Context) {
+	if n.codices == nil {
+		return
+	}
+	n.mu.Lock()
+	skip := map[string]bool{}
+	for id, a := range n.agents {
+		if (a.Agent == "codex" || a.Agent == traexAgent) && a.PaneID != "" {
+			skip[id] = true // terminal panes are handled by joinCodexPanes (or owned by botmux)
+		}
+	}
+	n.mu.Unlock()
+	n.codices.mu.Lock()
+	remotes := make([]*codexRemote, 0, len(n.codices.remotes))
+	for _, c := range n.codices.remotes {
+		remotes = append(remotes, c)
+	}
+	n.codices.mu.Unlock()
+	var ids []string
+	seen := map[string]bool{}
+	for _, c := range remotes {
+		c.mu.Lock()
+		ready := c.ready
+		var threads []remoteThread
+		if ready {
+			threads = make([]remoteThread, 0, len(c.threads))
+			for _, t := range c.threads {
+				threads = append(threads, t)
+			}
+		}
+		c.mu.Unlock()
+		if !ready {
+			continue
+		}
+		for _, t := range threads {
+			id := t.publicID
+			if id == "" || t.joined || t.parent != "" || skip[id] || seen[id] {
+				continue
+			}
+			if t.status != proto.StatusWorking && t.status != proto.StatusBlocked && !n.cx.hasOpenAsyncAsk(id) {
+				continue
+			}
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	for _, id := range ids {
+		c, t, err := n.codexOwner(id)
+		if err != nil || t.joined || t.parent != "" || !n.cx.startJoin(id) {
+			continue
+		}
+		go func(c *codexRemote, id string) {
+			jctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			err := c.join(jctx, id, false)
+			n.cx.endJoin(id, err)
+			if err != nil {
+				n.logf("codex %s: joining remote thread on app-server %s failed: %v", id, c.spec.ID, err)
+				return
+			}
+			n.logf("codex %s: joined remote thread on app-server %s", id, c.spec.ID)
+		}(c, id)
+	}
+}
+
 func (c *codexCards) startJoin(id string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()

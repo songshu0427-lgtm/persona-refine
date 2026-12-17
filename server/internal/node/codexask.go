@@ -89,6 +89,7 @@ func (n *Node) watchCodexCards(ctx context.Context) {
 		}
 		n.joinCodexPanes(ctx)
 		n.syncCodexCards(ctx)
+		n.joinCodexRemotes(ctx)
 	}
 }
 
@@ -134,11 +135,17 @@ func (n *Node) syncCodexCards(ctx context.Context) {
 func (n *Node) codexCardsNow(ctx context.Context, only string) []codexCard {
 	n.mu.Lock()
 	agents := map[string]codexAgent{}
+	botmux := map[string]bool{}
 	for id, a := range n.agents {
 		// botmux's sessions are answered in Feishu, as its Claude Code ones: their screens are botmux's.
-		if (a.Agent == "codex" || a.Agent == traexAgent) && a.PaneID != "" && host.ParsePane(a.PaneID).Kind != host.Botmux &&
-			(only == "" || id == only) {
-			agents[id] = codexAgent{kind: a.Agent, pane: a.PaneID, cwd: a.Cwd, status: a.AgentStatus}
+		if (a.Agent == "codex" || a.Agent == traexAgent) && a.PaneID != "" {
+			if host.ParsePane(a.PaneID).Kind == host.Botmux {
+				botmux[id] = true
+				continue
+			}
+			if only == "" || id == only {
+				agents[id] = codexAgent{kind: a.Agent, pane: a.PaneID, cwd: a.Cwd, status: a.AgentStatus}
+			}
 		}
 	}
 	n.mu.Unlock()
@@ -148,14 +155,28 @@ func (n *Node) codexCardsNow(ctx context.Context, only string) []codexCard {
 		a.joined = n.codexJoined(id)
 		agents[id] = a
 	}
+	// Loaded top-level threads on a connected app-server without a herdr pane (e.g. Codex App on desktop.sock) have
+	// their async questions in their rollout too; sync approvals and Plan-mode overlays come via codex_remote_asks.go.
+	for id, a := range n.codexRemoteCardAgents(only, agents, botmux) {
+		agents[id] = a
+	}
 	if only == "" {
 		n.cx.forget(agents)
 	}
 	var out []codexCard
 	for id, a := range agents {
-		path, title := n.codexPath(id), n.codexTitle(id)
-		if a.kind == traexAgent {
-			path, title = n.traexPath(id), n.traexTitle(id)
+		path, title := a.path, a.title
+		if path == "" {
+			path = n.codexPath(id)
+			if a.kind == traexAgent {
+				path = n.traexPath(id)
+			}
+		}
+		if title == "" {
+			title = n.codexTitle(id)
+			if a.kind == traexAgent {
+				title = n.traexTitle(id)
+			}
 		}
 		if title == "" {
 			title = filepath.Base(a.cwd)
@@ -165,13 +186,13 @@ func (n *Node) codexCardsNow(ctx context.Context, only string) []codexCard {
 			if ask.Async && !ask.At.IsZero() && time.Since(ask.At) > codexAskMaxAge {
 				continue
 			}
-			if a.joined && !ask.Async {
+			if (a.joined || a.pane == "") && !ask.Async {
 				continue
 			}
 			waiting = waiting || !ask.Async
 			out = append(out, codexCard{ix: askCard(id, a, title, ask), pane: a.pane, ask: &ask})
 		}
-		if waiting || a.joined || a.status != proto.StatusBlocked {
+		if waiting || a.joined || a.pane == "" || a.status != proto.StatusBlocked {
 			continue
 		}
 		d, read := n.codexApprovalOn(ctx, a.pane)
@@ -187,7 +208,66 @@ func (n *Node) codexCardsNow(ctx context.Context, only string) []codexCard {
 
 type codexAgent struct {
 	kind, pane, cwd, status string
-	joined                  bool // on its app-server (codex_daemon.go)
+	path, title             string // set for non-pane app-server threads (e.g. Codex App)
+	joined                  bool   // on its app-server (codex_daemon.go)
+}
+
+// codexRemoteCardAgents lists live top-level threads loaded on connected app-servers that have no herdr terminal pane
+// (such as Codex App chats on desktop.sock), so their rollout-backed request_user_input_async cards are surfaced too.
+func (n *Node) codexRemoteCardAgents(only string, existing map[string]codexAgent, botmux map[string]bool) map[string]codexAgent {
+	if n.codices == nil {
+		return nil
+	}
+	n.codices.mu.Lock()
+	remotes := make([]*codexRemote, 0, len(n.codices.remotes))
+	for _, c := range n.codices.remotes {
+		remotes = append(remotes, c)
+	}
+	n.codices.mu.Unlock()
+	out := map[string]codexAgent{}
+	for _, c := range remotes {
+		c.mu.Lock()
+		ready := c.ready
+		var threads []remoteThread
+		if ready {
+			threads = make([]remoteThread, 0, len(c.threads))
+			for _, t := range c.threads {
+				threads = append(threads, t)
+			}
+		}
+		c.mu.Unlock()
+		if !ready {
+			continue
+		}
+		for _, t := range threads {
+			id := t.publicID
+			if id == "" || t.parent != "" || (only != "" && id != only) || botmux[id] {
+				continue
+			}
+			if _, ok := existing[id]; ok {
+				continue
+			}
+			if _, ok := out[id]; ok {
+				continue
+			}
+			if n.codexBlocked(id) {
+				continue
+			}
+			path := firstNonEmpty(t.path, n.codexPath(id))
+			if path == "" || strings.HasSuffix(path, ".zst") {
+				continue
+			}
+			out[id] = codexAgent{
+				kind:   "codex",
+				cwd:    t.cwd,
+				status: t.status,
+				path:   path,
+				title:  firstNonEmpty(t.title, n.codexTitle(id)),
+				joined: t.joined,
+			}
+		}
+	}
+	return out
 }
 
 // codexJoined: Persona has joined the session's thread on the app-server that runs it (codex_remote.go,
@@ -268,7 +348,7 @@ func (c *codexCards) dismiss(session, id string) {
 
 // asks reads what the session's rollout added since last time and returns its open questions.
 func (c *codexCards) asks(id, path string) []transcript.CodexAsk {
-	if path == "" {
+	if path == "" || strings.HasSuffix(path, ".zst") {
 		return nil
 	}
 	c.mu.Lock()
@@ -283,6 +363,22 @@ func (c *codexCards) asks(id, path string) []transcript.CodexAsk {
 	}
 	t.read()
 	return t.asks.Open()
+}
+
+// hasOpenAsyncAsk reports whether id's cached rollout tail currently holds an unexpired async question.
+func (c *codexCards) hasOpenAsyncAsk(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	t := c.tails[id]
+	if t == nil {
+		return false
+	}
+	for _, ask := range t.asks.Open() {
+		if ask.Async && (ask.At.IsZero() || time.Since(ask.At) <= codexAskMaxAge) {
+			return true
+		}
+	}
+	return false
 }
 
 func (t *codexTail) read() {
@@ -491,7 +587,7 @@ func (n *Node) codexAnswer(ctx context.Context, session, id string, r proto.Reso
 	switch {
 	case card.approval != nil:
 		err = n.codexApprove(ctx, card, r)
-	case card.ask.Async && n.codexJoined(session):
+	case card.ask.Async && (card.pane == "" || n.codexJoined(session)):
 		err = n.codexReplyRemote(ctx, session, card, r)
 	case card.ask.Async:
 		err = n.codexReply(ctx, session, card, r)
