@@ -172,7 +172,7 @@ export function ModelPill({
   );
   const shell = cx(
     // Cindy's bare toolbar pill: no frame at rest, the capsule shows on hover and while its panel is open
-    "flex h-[30px] min-w-[72px] shrink items-center gap-1 rounded-full border border-transparent px-2.5 text-[13px] leading-none whitespace-nowrap transition-colors duration-150",
+    "flex h-[30px] min-w-[72px] shrink items-center gap-1 rounded-full border border-transparent px-2.5 text-[13px] leading-[1.35] whitespace-nowrap transition-colors duration-150",
     launcher || pending ? "max-w-[min(460px,100%)]" : "max-w-[min(320px,100%)]",
     // narrow, it still takes the width its words need (a fixed width cut "Opus 5.5" to "Opus …" beside free room) and
     // shrinks, the name first, only when the row is short of room
@@ -181,7 +181,7 @@ export function ModelPill({
     (pending || launcher) ? "@max-[420px]/composer:w-auto" : "@max-[420px]/composer:w-[64px]",
   );
   // the clip is inside, so the touch target (touch-hit) can reach past the pill's 30 px
-  const inner = "flex min-w-0 flex-1 items-center gap-1 overflow-hidden";
+  const inner = "flex h-full min-w-0 flex-1 items-center gap-1 overflow-hidden";
   if (!onOpen) {
     return (
       <span data-model-pill="label" title={title} className={shell}>

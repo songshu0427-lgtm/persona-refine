@@ -89,7 +89,7 @@ export const PermissionPicker = memo(function PermissionPicker({ session, assist
         }}
         className={cx(
           // as the model pill: no frame at rest, the capsule on hover and while the menu is open
-          "touch-hit flex h-[30px] min-w-0 max-w-full shrink items-center gap-1 rounded-full border border-transparent px-2.5 text-[13px] leading-none whitespace-nowrap transition-colors duration-150",
+          "touch-hit flex h-[30px] min-w-0 max-w-full shrink items-center gap-1 rounded-full border border-transparent px-2.5 text-[13px] leading-[1.35] whitespace-nowrap transition-colors duration-150",
           "hover:border-line-strong hover:bg-hover aria-expanded:border-line-strong aria-expanded:bg-hover focus-visible:rounded-full!",
           // a very narrow box keeps the symbol (the words stay its accessible name and tooltip), as cindy's icon-only chip
           "@max-[300px]/composer:px-2",
