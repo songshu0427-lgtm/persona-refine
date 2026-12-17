@@ -32,7 +32,7 @@ vi.mock("../../ui/model-panel/ModelPanel", () => ({
 const toast = vi.hoisted(() => vi.fn());
 vi.mock("../../ui/atoms", async (orig) => ({ ...(await orig<typeof import("../../ui/atoms")>()), toast }));
 
-const { AgentModelPill, ModelPill, pillEffort, pillShortName } = await import("./ModelPill");
+const { AgentModelPill, ModelPill, nameIncludesEffort, pillEffort, pillShortName } = await import("./ModelPill");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -199,6 +199,20 @@ describe("the pill's states", () => {
     expect(classOf(html, "data-pill-target")).toContain("@max-[600px]/composer:max-w-[96px]");
     // Chevron sits as a direct sibling after the overflow-hidden inner span so it is never clipped.
     expect(html).toMatch(/<\/span><svg[^>]*class="[^"]*size-\[14px\][^"]*shrink-0[^"]*"[^>]*>.*<\/svg><\/button>$/);
+  });
+
+  it("hides duplicate effort text on wide pills when the model name already carries the same effort qualifier", () => {
+    expect(nameIncludesEffort("Gemini 4 Neon (XHigh)", "xhigh")).toBe(true);
+    expect(nameIncludesEffort("Gemini 4 Neon (High)", "high")).toBe(true);
+    expect(nameIncludesEffort("Gemini 4 Neon (XHigh)", "low")).toBe(false);
+    expect(nameIncludesEffort("Opus 5.5", "high")).toBe(false);
+    const dup = markup(<ModelPill current={{ engine: "agy", engineLabel: "Antigravity", provider: "agy", model: "Gemini 4 Neon (XHigh)", effort: "xhigh" }} onOpen={() => {}} />);
+    const effCls = classOf(dup, "data-pill-effort");
+    expect(effCls).toContain("hidden");
+    expect(effCls).toContain("@max-[600px]/composer:inline");
+    expect(dup).not.toContain('title="Antigravity · Gemini 4 Neon (XHigh) · agy · 很高"');
+    const diff = markup(<ModelPill current={{ engine: "agy", engineLabel: "Antigravity", provider: "agy", model: "Gemini 4 Neon (XHigh)", effort: "low" }} onOpen={() => {}} />);
+    expect(classOf(diff, "data-pill-effort")).not.toMatch(/(^| )hidden( |$)/);
   });
 });
 
@@ -506,6 +520,12 @@ describe("an Agent's pill", () => {
     expect(await act(() => panel.props!.onPick({ provider: "gateway", model: "opus", effort: "high" }))).toBe(true);
     expect(modes()).toEqual([{ launcher: "gateway", from: "gateway" }]);
     expect(getSession(s.machine_id, "s1")?.pending_switch).toBeUndefined();
+  });
+
+  it("omits redundant launcher prefix when the launcher repeats the agent's own display name", async () => {
+    await show(agent({ agent: "antigravity-desktop", agent_label: "Antigravity Desktop", launcher: "antigravity-desktop", model: "Gemini 4 Neon (XHigh)", effort: undefined, capabilities: { send: true, model: true } }));
+    expect(pill()!.querySelector("[data-pill-target]")).toBeNull();
+    expect(pill()!.textContent).toContain("Gemini 4 Neon (XHigh)");
   });
 
   it("is a label where nothing switches (offline), and nothing at all without a model", async () => {

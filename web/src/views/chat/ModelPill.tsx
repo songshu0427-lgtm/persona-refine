@@ -58,6 +58,26 @@ export function pillShortName(name: string): string {
   return size ? `${base} ${size[1]}${size[2].toUpperCase()}` : base;
 }
 
+const EFFORT_QUALIFIERS: Record<string, RegExp> = {
+  low: /^(?:low|低)$/i,
+  medium: /^(?:med(?:ium)?|中)$/i,
+  high: /^(?:high|高)$/i,
+  xhigh: /^(?:xhigh|extra[\s-]?high|very[\s-]?high|很高)$/i,
+  max: /^(?:max(?:imum)?|最高)$/i,
+};
+
+/** True when `name` already ends with a bracketed qualifier naming the same effort (e.g. "Gemini 4 Neon (XHigh)" + "xhigh"),
+ *  so wide pills don't repeat "(XHigh) 很高" while narrow pills (where `pillShortName` strips "(XHigh)") still show effort. */
+export function nameIncludesEffort(name: string, effort: string | undefined): boolean {
+  if (!effort) return false;
+  const pat = EFFORT_QUALIFIERS[effort.trim().toLowerCase()];
+  if (!pat) return false;
+  const m = /[(（[]([^()（）[\]]*)[)）\]]\s*$/u.exec(name);
+  return Boolean(m && pat.test(m[1].trim()));
+}
+
+const normAgentTitle = (s: string) => s.trim().toLowerCase().replace(/[\s._-]+/g, "");
+
 export function ModelPill({
   current,
   pending,
@@ -90,19 +110,22 @@ export function ModelPill({
   const launcher = shown.launcherName;
   const unknown = !shown.model;
   const name = shown.model ?? (loading ? t("chat-modelpill.loading") : failed ? t("chat-modelpill.failed") : t("chat-modelpill.default_model"));
-  const describe = (x: PillSetup) =>
-    [agentName(x.engine, x.engineLabel), x.model ?? name, x.launcherName || x.provider, x.effort && effortTitle(x.effort), x.fast && t("chat-sessiondialogs.speed_fast")].filter(Boolean).join(" · ");
+  const describe = (x: PillSetup) => {
+    const modelText = x.model ?? name;
+    return [agentName(x.engine, x.engineLabel), modelText, x.launcherName || x.provider, x.effort && !nameIncludesEffort(modelText, x.effort) && effortTitle(x.effort), x.fast && t("chat-sessiondialogs.speed_fast")].filter(Boolean).join(" · ");
+  };
   const title = pending
     ? t("chat-modelpill.current_and_next", { current: describe(current), next: describe(pending) })
     : [describe(current), failed && !unknown ? t("chat-modelpill.failed") : ""].filter(Boolean).join(" · ");
   const short = pillShortName(name);
+  const redundantEffort = nameIncludesEffort(name, shown.effort);
   const effort = shown.effort ? effortTitle(shown.effort) : "";
   // An explicit Agent launcher matches the panel even across engines; other pills keep the existing pending label.
   const target = launcher || (pending ? (pending.engine !== current.engine ? agentName(pending.engine, pending.engineLabel) : pending.provider) : "");
   const label = t(
     pending
-      ? (effort ? "chat-modelpill.aria_pending_effort" : "chat-modelpill.aria_pending")
-      : (effort ? "chat-modelpill.aria_effort" : "chat-modelpill.aria"),
+      ? (effort && !redundantEffort ? "chat-modelpill.aria_pending_effort" : "chat-modelpill.aria_pending")
+      : (effort && !redundantEffort ? "chat-modelpill.aria_effort" : "chat-modelpill.aria"),
     { agent: target, model: !pending && launcher ? `${launcher} · ${name}` : name, effort },
   );
 
@@ -128,8 +151,16 @@ export function ModelPill({
       {short !== name && (
         <span title={name} data-pill-short className={cx("hidden shrink-[1000] truncate text-ink @max-[600px]/composer:block @max-[600px]/composer:max-w-[108px]", launcher ? "min-w-[3ch]" : "min-w-0", !launcher && ULTRA_HIDDEN)}>{short}</span>
       )}
-      {shown.effort && (
-        <span title={effort} data-pill-effort className={cx("ml-1 shrink-0 whitespace-nowrap text-ink @max-[600px]/composer:min-w-0 @max-[600px]/composer:shrink @max-[600px]/composer:truncate", ULTRA_HIDDEN)}>
+      {shown.effort && (!redundantEffort || short !== name) && (
+        <span
+          title={effort}
+          data-pill-effort
+          className={cx(
+            "ml-1 shrink-0 whitespace-nowrap text-ink @max-[600px]/composer:min-w-0 @max-[600px]/composer:shrink @max-[600px]/composer:truncate",
+            redundantEffort && "hidden @max-[600px]/composer:inline",
+            ULTRA_HIDDEN,
+          )}
+        >
           {pillEffort(shown.effort)}
         </span>
       )}
@@ -229,10 +260,13 @@ export const AgentModelPill = memo(function AgentModelPill({ session }: { sessio
   const pending = waiting ? { ...waiting, launcherName: launcherTitle(waiting.provider, launchers) } : null;
   if (!opens && !view.model) return null;
   const workflow = ultracodeOn(session) ? {} : view.engine === "codex" && session.effort === CODEX_ULTRA ? { label: t("ultracode.codex_ultra_title"), title: t("ultracode.codex_ultra_title") } : undefined;
+  const ownTitle = session.launcher ? launcherTitle(session.launcher, launchers) : undefined;
+  // Omit the launcher prefix when it repeats the engine's own display name (already shown by the icon and footer).
+  const launcherName = ownTitle && normAgentTitle(ownTitle) !== normAgentTitle(agentName(view.engine, view.engineLabel)) ? ownTitle : undefined;
   return (
     <>
       <ModelPill
-        current={{ ...view, launcherName: session.launcher ? launcherTitle(session.launcher, launchers) : undefined }}
+        current={{ ...view, launcherName }}
         pending={pending}
         loading={view.loading}
         failed={view.failed}
