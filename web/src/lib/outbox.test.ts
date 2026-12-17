@@ -1018,6 +1018,41 @@ describe("messages kept across a reload", () => {
     settleOutbox("m", "s", [{ id: "echo-1", client_msg_id: "img-nav", text: "看下图", images: [{ id: "echo-1#1", seq: 1, role: "user", kind: "image", image: { mime: "image/jpeg", lazy: true } }] }]);
     expect(outbox()["m/s"]).toBeUndefined();
   });
+
+  it("drops stale accepted non-queued bubbles once the loaded tail page has scrolled past them", () => {
+    const sentAt = Date.parse("2026-12-16T14:34:30Z");
+    const pageStartTs = "2026-12-16T16:00:00Z"; // > sentAt + CLOCK_SLACK_MS
+    const newerUserTs = "2026-12-16T17:50:44Z";
+    keepOutgoing("m/s", entry({ id: "old-1", text: "还没分好数据集呢", at: sentAt, acceptedAt: sentAt, state: "sent" }));
+    keepOutgoing("m/s", entry({ id: "old-2", text: "你先把之前的l1-meta中英文算子测测被", at: sentAt + 14_000, acceptedAt: sentAt + 14_000, state: "sent" }));
+    keepOutgoing("m/s", entry({ id: "queued-1", text: "still queued", at: sentAt, acceptedAt: sentAt, state: "sent", queued: true }));
+    restoreOutbox("m", "s");
+
+    const pageItems = [
+      { id: "i-2450", seq: 2450, role: "assistant" as const, kind: "text" as const, text: "later work", ts: pageStartTs },
+    ];
+    // While working with no newer user turn yet, non-queued bubbles might still be held internally: do not drop.
+    settleOutbox("m", "s", [], [], pageItems, { hasMore: true, working: true });
+    expect(outbox()["m/s"]?.map((e) => e.id)).toEqual(["old-1", "old-2", "queued-1"]);
+
+    // Without hasMore (entire transcript visible), do not drop by horizon either.
+    settleOutbox("m", "s", [], [], pageItems, { hasMore: false, working: false });
+    expect(outbox()["m/s"]?.map((e) => e.id)).toEqual(["old-1", "old-2", "queued-1"]);
+
+    // Once hasMore is true and either the session is idle OR a newer user turn exists after sentAt, drop the paged-past sent entries (keeping queued-1).
+    settleOutbox("m", "s", [{ id: "u-2527", text: "和之前1w测试结果很像啊", images: [], ts: newerUserTs }], [], pageItems, { hasMore: true, working: true });
+    expect(outbox()["m/s"]?.map((e) => e.id)).toEqual(["queued-1"]);
+    expect(store.has("outbox-msg:m/s/old-1")).toBe(false);
+    expect(store.has("outbox-msg:m/s/old-2")).toBe(false);
+    expect(store.has("outbox-msg:m/s/queued-1")).toBe(true);
+
+    // Also drops when session is idle/done and the loaded tail page starts after sentAt + CLOCK_SLACK_MS.
+    keepOutgoing("m/s", entry({ id: "old-idle", text: "older turn", at: sentAt, acceptedAt: sentAt, state: "sent" }));
+    restoreOutbox("m", "s");
+    settleOutbox("m", "s", [], [], pageItems, { hasMore: true, working: false });
+    expect(outbox()["m/s"]?.map((e) => e.id)).toEqual(["queued-1"]);
+    expect(store.has("outbox-msg:m/s/old-idle")).toBe(false);
+  });
 });
 
 describe("inSendOrder", () => {

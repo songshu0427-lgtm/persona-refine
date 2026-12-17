@@ -299,9 +299,20 @@ export function createDesktopRuntime({
   }
 
   const recordClientMsgId = (rawId, ordinal, text, clientMsgId) => {
-    if (!clientMsgId) return
-    setBounded(sentMsgIds, `${rawId}:${ordinal}`, { text: cleanUserText(String(text || '')), clientMsgId }, 512)
+    if (!clientMsgId) return ''
+    const key = `${rawId}:${ordinal}`
+    setBounded(sentMsgIds, key, { text: cleanUserText(String(text || '')), clientMsgId }, 512)
     sentMsgVersion++
+    return key
+  }
+
+  const nextClientMsgOrdinal = (rawId, baseOrdinal, clientMsgId) => {
+    let ordinal = baseOrdinal
+    while (sentMsgIds.has(`${rawId}:${ordinal}`)) {
+      if (sentMsgIds.get(`${rawId}:${ordinal}`)?.clientMsgId === clientMsgId) return ordinal
+      ordinal++
+    }
+    return ordinal
   }
 
   const clientMsgIdFor = rawId => (_idx, text, ordinal) => {
@@ -1018,10 +1029,23 @@ export function createDesktopRuntime({
             (selectedId && models.find(m => m.id === selectedId))
           checkModelMedia(model, fields.media)
         }
+        let recordedKey = ''
         if (params.client_msg_id) {
-          recordClientMsgId(cascadeId, explicitInputCount(visibleTranscript(cascadeId).steps) + 1, params.text, params.client_msg_id)
+          const baseOrdinal = explicitInputCount(visibleTranscript(cascadeId).steps) + 1
+          const ordinal = nextClientMsgOrdinal(cascadeId, baseOrdinal, params.client_msg_id)
+          const existed = sentMsgIds.get(`${cascadeId}:${ordinal}`)?.clientMsgId === params.client_msg_id
+          recordedKey = recordClientMsgId(cascadeId, ordinal, params.text, params.client_msg_id)
+          if (existed) recordedKey = ''
         }
-        await call(hub, 'SendUserCascadeMessage', { cascadeId, ...fields })
+        try {
+          await call(hub, 'SendUserCascadeMessage', { cascadeId, ...fields })
+        } catch (err) {
+          if (recordedKey && sentMsgIds.get(recordedKey)?.clientMsgId === params.client_msg_id) {
+            sentMsgIds.delete(recordedKey)
+            sentMsgVersion++
+          }
+          throw err
+        }
         rewoundConfigs.delete(cascadeId)
       })
       ensureWorkingPoll()

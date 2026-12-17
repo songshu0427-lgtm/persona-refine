@@ -842,3 +842,66 @@ test('desktop supports native conversation-only rewind, immediate cut sync, edit
   assert.deepEqual(sendCalls[1].cascadeConfig, savedConfig)
   assert.deepEqual(sendCalls[1].customAgentSpec, savedAgentSpec)
 })
+
+test('desktop allocates sequential client_msg_id ordinals for back-to-back queued sends before transcript flush', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'desktop-agy-queued-cids-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const key = '22222222-3333-4444-5555-666666666666'
+  const sid = 'desktop-agy-' + key
+  const logDir = join(dir, 'brain', key, '.system_generated', 'logs')
+  mkdirSync(logDir, { recursive: true })
+  const logFile = join(logDir, 'transcript.jsonl')
+  writeFileSync(logFile, [
+    JSON.stringify({ step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-16T14:34:21Z', content: '<USER_REQUEST>\ninitial\n</USER_REQUEST>' }),
+    JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-16T14:34:22Z', content: 'working' }),
+  ].join('\n') + '\n')
+
+  const node = await startFakeNode(t)
+  const cascadeConfig = { plannerConfig: { planModel: 'MODEL_PLACEHOLDER_M535' } }
+  let failOnce = false
+  const rt = createDesktopRuntime({
+    socketPath: node.path, dir, pollMs: 1000,
+    discover: async () => ({ port: 1, csrf: 'c' }),
+    call: async (_hub, method) => {
+      if (method === 'GetAllCascadeTrajectories') return { trajectorySummaries: { [key]: {
+        summary: 'queued test', status: 'CASCADE_RUN_STATUS_RUNNING', lastModifiedTime: new Date().toISOString(), stepCount: 2, lastUserInputStepIndex: 0,
+      } } }
+      if (method === 'GetCascadeTrajectorySteps') return { steps: [{ userInput: { userConfig: cascadeConfig } }] }
+      if (method === 'GetCascadeModelConfigData') return {}
+      if (method === 'SendUserCascadeMessage') {
+        if (failOnce) { failOnce = false; throw new Error('temporary send error') }
+        return {}
+      }
+      return {}
+    },
+  })
+  t.after(() => rt.stop())
+  await rt.start()
+  await node.ready
+  const until = async fn => {
+    for (let i = 0; i < 100 && !fn(); i++) await delay(25)
+    assert.ok(fn())
+  }
+  await until(() => node.last('runtime.sessions'))
+
+  // Two sends arrive while the previous turn is still running (neither has flushed to transcript.jsonl yet).
+  await node.peer.call('session.send', { session_id: sid, text: '还没分好数据集呢', client_msg_id: 'cid-1' })
+  // A failed send in between must release its slot so it doesn't shift the next message's ordinal.
+  failOnce = true
+  await assert.rejects(node.peer.call('session.send', { session_id: sid, text: 'should fail', client_msg_id: 'cid-fail' }), /temporary send error/)
+  await node.peer.call('session.send', { session_id: sid, text: '你先把之前的l1-meta中英文算子测测被', client_msg_id: 'cid-2' })
+
+  // Both flush to transcript.jsonl after the running tool finishes.
+  appendFileSync(logFile, [
+    JSON.stringify({ step_index: 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-16T14:34:30Z', content: '<USER_REQUEST>\n还没分好数据集呢\n</USER_REQUEST>' }),
+    JSON.stringify({ step_index: 3, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-16T14:34:44Z', content: '<USER_REQUEST>\n你先把之前的l1-meta中英文算子测测被\n</USER_REQUEST>' }),
+  ].join('\n') + '\n')
+
+  const read = await node.peer.call('session.items', { session_id: sid })
+  const userItems = read.items.filter(it => it.role === 'user' && it.kind === 'text')
+  assert.deepEqual(userItems.map(it => ({ text: it.text, cid: it.client_msg_id })), [
+    { text: 'initial', cid: undefined },
+    { text: '还没分好数据集呢', cid: 'cid-1' },
+    { text: '你先把之前的l1-meta中英文算子测测被', cid: 'cid-2' },
+  ])
+})

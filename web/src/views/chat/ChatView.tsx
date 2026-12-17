@@ -816,10 +816,20 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
     observeMessageItems(mid, sid, tr.items);
     const users = [...segs.flatMap((seg) => (seg.user && !seg.user.injected ? [seg.user] : [])), ...taggedSeen(tr.items)];
     users.forEach((user) => acknowledgeLaunch(mid, sid, user));
-    const drop = settleOutbox(mid, sid, users, pending.map((p) => ({ id: p.id, text: p.msg.text, images: p.msg.images, at: p.at, excluded: p.echoExcluded })), tr.items);
+    const drop = settleOutbox(
+      mid,
+      sid,
+      users,
+      pending.map((p) => ({ id: p.id, text: p.msg.text, images: p.msg.images, at: p.at, excluded: p.echoExcluded })),
+      tr.items,
+      {
+        hasMore: tr.firstRead && (tr.hasMore || earlier.stretches.length > 0),
+        working: !session || session.status === "working" || session.status === "blocked",
+      },
+    );
     if (drop.size) setPending((ps) => ps.filter((p) => !drop.has(p.id)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [segs, tr.firstRead, refusedNoRow, queueEchoes]);
+  }, [segs, tr.firstRead, tr.hasMore, earlier.stretches.length, session?.status, refusedNoRow, queueEchoes]);
 
   // seen: on open, when the page comes back to the front, and whenever a turn ends while it is on screen (lib/store.ts
   // viewSession)

@@ -777,6 +777,7 @@ describe("accepted messages waiting for their transcript copy (#2792)", () => {
     const key = `outbox-msg:hub/c1/${id}`;
 
     act(() => root.render(null));
+    setOutbox("hub/c1", []); // a fresh page starts with empty in-memory store (same-tab unmount hands off to store)
     resetRestoredForTests(); // a newly opened page has not checked this conversation yet
     act(() => root.render(<ChatView mid="hub" sid="c1" />));
     await flush();

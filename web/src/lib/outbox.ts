@@ -15,7 +15,7 @@ import { navigate } from "./router";
 import { getState, refreshAssistant, setOutbox } from "./store";
 import { chosenManager, noteConversation, otherManager } from "./manager-choice";
 import { apiOp, isTransient, OP_OFFLINE_MS, OP_RETRY_MS } from "./ops";
-import { echoed, isEcho, type Seen, type Sent } from "./echo";
+import { CLOCK_SLACK_MS, echoed, isEcho, type Seen, type Sent } from "./echo";
 import { parseUserText, type ChatLine, type UserMessage } from "./turns";
 import type { Item } from "./types";
 import { beginMessageSend, settleMessageEcho } from "./message-send";
@@ -242,9 +242,23 @@ export function resetOutboxClaimsForTests() {
   visibleUsers.clear();
 }
 
+export interface SettleOutboxOptions {
+  /** Older transcript pages exist before `items[0]` (only set after a live firstRead). */
+  hasMore?: boolean;
+  /** Session is actively running (or unknown yet) and may still hold an internally queued follow-up. */
+  working?: boolean;
+}
+
 /** Reconcile composer and restored bubbles together: exact ties first, then oldest matching words, one echo once.
  *  Claims survive navigation/reload so the same untagged history cannot swallow the next identical send. */
-export function settleOutbox(mid: string, sid: string, users: Seen[], pending: Sent[] = [], items: Item[] = []): Set<string> {
+export function settleOutbox(
+  mid: string,
+  sid: string,
+  users: Seen[],
+  pending: Sent[] = [],
+  items: Item[] = [],
+  opts: SettleOutboxOptions = {},
+): Set<string> {
   const key = outboxKey(mid, sid);
   const before = list(key);
   // Keep only the currently visible page for a bounded number of chats, even when there is no local send yet.
@@ -274,6 +288,31 @@ export function settleOutbox(mid: string, sid: string, users: Seen[], pending: S
   for (const match of echoed(candidates, users, (e) => e.sent, claimed)) dropped.add(match.id);
   // A tied copy also settles a definite failure; untagged words never do.
   for (const e of before) if (!e.wordsOnly && users.some((u) => u.client_msg_id === e.id)) dropped.add(e.id);
+  // Paged-past horizon: an already-accepted, non-queued bubble whose acceptance predates the entire loaded tail page
+  // (older pages exist above items[0], and either the session is idle/done or a newer user turn already ran after it)
+  // has already landed in earlier history and scrolled out of this tail window.
+  if (opts.hasMore && items.length) {
+    let earliestItemTs = Infinity;
+    for (const it of items) {
+      const ts = it.ts ? Date.parse(it.ts) : NaN;
+      if (!Number.isNaN(ts) && ts < earliestItemTs) earliestItemTs = ts;
+    }
+    if (Number.isFinite(earliestItemTs)) {
+      let latestUserTs = -Infinity;
+      for (const u of users) {
+        if (u.injected || u.source || u.from) continue;
+        const ts = u.ts ? Date.parse(u.ts) : NaN;
+        if (!Number.isNaN(ts) && ts > latestUserTs) latestUserTs = ts;
+      }
+      for (const e of before) {
+        if (dropped.has(e.id) || e.state !== "sent" || e.queued || e.queueReceipt) continue;
+        const sentAt = e.acceptedAt ?? e.at;
+        if (earliestItemTs > sentAt + CLOCK_SLACK_MS && (!opts.working || latestUserTs > sentAt + CLOCK_SLACK_MS)) {
+          dropped.add(e.id);
+        }
+      }
+    }
+  }
   // An echo can only consume one ordinary message. Carry that exclusion on remaining messages through reloads.
   if (claimed.size) for (const e of candidates) if (!dropped.has(e.id)) excludeEchoes(key, e.id, [...e.sent.excluded!, ...claimed]);
   for (const id of dropped) { forgetOutgoing(key, id); settleMessageEcho(mid, sid, id); }
