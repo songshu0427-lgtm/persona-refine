@@ -13,7 +13,9 @@ import {
   mapToolName,
   personaModeToAgy,
   readTranscript,
+  readTranscriptSummary,
   stepsToItems,
+  summarizeSteps,
   toAgyId,
   toPersonaId,
 } from '../lib/map.js'
@@ -263,5 +265,94 @@ describe('antigravity transcript and tool mapping', () => {
     const wakeIdx = items.findIndex((it) => it.wake)
     const followIdx = items.findIndex((it) => it.text === '（补充确认：后台扫描收尾，与上面一致。）')
     assert.ok(reportIdx >= 0 && wakeIdx > reportIdx && followIdx > wakeIdx)
+  })
+
+  it('incrementally extends stepsToItems across appends and resets cleanly on rewind', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-map-tail-'))
+    try {
+      const logs = join(dir, '.system_generated', 'logs')
+      mkdirSync(logs, { recursive: true })
+      const file = join(logs, 'transcript_full.jsonl')
+      writeFileSync(file, [
+        JSON.stringify({ step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-17T01:00:00Z', content: 'first' }),
+        JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-17T01:00:01Z', tool_calls: [{ name: 'run_command', args: { CommandLine: 'echo hi', toolSummary: 'Echo hi' } }] }),
+      ].join('\n') + '\n')
+
+      let invocations = 0
+      const r1 = readTranscript(dir, true)
+      const m1 = stepsToItems(r1.steps, {
+        clientMsgKey: 'v1',
+        clientMsgIdFor: (_idx, _text, ord) => { invocations++; return `cid-${ord}` },
+      })
+      assert.equal(invocations, 1)
+      assert.equal(m1.items.length, 2)
+
+      // Append tool result + final reply + second user input: incremental mapping must only process new steps.
+      appendFileSync(file, [
+        JSON.stringify({ step_index: 2, type: 'GENERIC', status: 'DONE', created_at: '2026-12-17T01:00:02Z', content: 'Tool is running as a background task with task id: conv/t1' }),
+        JSON.stringify({ step_index: 3, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-17T01:00:03Z', content: 'done reply' }),
+        JSON.stringify({ step_index: 4, type: 'SYSTEM_MESSAGE', source: 'SYSTEM', created_at: '2026-12-17T01:00:04Z', content: '<SYSTEM_MESSAGE>\n[Message] sender=conv/t1 content=Task id "conv/t1" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>' }),
+        JSON.stringify({ step_index: 5, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-17T01:00:05Z', content: 'second' }),
+      ].join('\n') + '\n')
+
+      const r2 = readTranscript(dir, true)
+      const m2 = stepsToItems(r2.steps, {
+        clientMsgKey: 'v1',
+        clientMsgIdFor: (_idx, _text, ord) => { invocations++; return `cid-${ord}` },
+      })
+      assert.equal(invocations, 2, 'incremental append only invoked clientMsgIdFor for the new user input')
+      const fresh = stepsToItems(r2.steps, {
+        skipCache: true,
+        clientMsgIdFor: (_idx, _text, ord) => `cid-${ord}`,
+      })
+      assert.deepEqual(m2, fresh, 'incremental stepsToItems matches full fresh mapping identically')
+
+      // Native rewind replacement line invalidates parent lineage and produces exact fresh output.
+      appendFileSync(file, JSON.stringify({ step_index: 5, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-17T01:00:10Z', content: 'second-rewound' }) + '\n')
+      const r3 = readTranscript(dir, true)
+      const m3 = stepsToItems(r3.steps, {
+        clientMsgKey: 'v1',
+        clientMsgIdFor: (_idx, _text, ord) => `cid-${ord}`,
+      })
+      assert.equal(m3.items.at(-1).text, 'second-rewound')
+      assert.equal(m3.items.at(-1).client_msg_id, 'cid-2')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('summarizes large uncached transcripts from the tail window with exact parity', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-map-summary-'))
+    try {
+      const logs = join(dir, '.system_generated', 'logs')
+      mkdirSync(logs, { recursive: true })
+      const file = join(logs, 'transcript_full.jsonl')
+      // Write > 320KB of earlier history so readTranscriptSummary takes the uncached tail path.
+      const pad = 'x'.repeat(8000)
+      const lines = []
+      for (let i = 0; i < 45; i++) {
+        lines.push(JSON.stringify({ step_index: i * 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: `old prompt ${i}` }))
+        lines.push(JSON.stringify({ step_index: i * 2 + 1, type: 'PLANNER_RESPONSE', status: 'DONE', content: `old reply ${i} ${pad}` }))
+      }
+      lines.push(JSON.stringify({ step_index: 90, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'latest prompt' }))
+      lines.push(JSON.stringify({ step_index: 91, type: 'PLANNER_RESPONSE', status: 'DONE', model: 'neon-xhigh', content: 'latest final answer' }))
+      writeFileSync(file, lines.join('\n') + '\n')
+
+      const tailSummary = readTranscriptSummary(dir, true)
+      assert.equal(tailSummary.toSeq, 92)
+      assert.equal(tailSummary.lastText, 'latest final answer')
+      assert.equal(tailSummary.lastModel, 'neon-xhigh')
+      assert.equal(tailSummary.stepDone, true)
+      assert.equal(tailSummary.turnError, undefined)
+
+      // Exact parity with full readTranscript + stepsToItems.
+      const full = stepsToItems(readTranscript(dir, true).steps)
+      assert.equal(tailSummary.toSeq, full.toSeq)
+      assert.equal(tailSummary.lastText, full.lastText)
+      assert.equal(tailSummary.turnError, full.turnError)
+      assert.deepEqual(summarizeSteps(readTranscript(dir, true).steps), tailSummary)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

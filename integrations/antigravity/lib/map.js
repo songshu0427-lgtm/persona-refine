@@ -12,6 +12,7 @@ export const PREFIX = 'agy-'
 // Kept off native JSON: an appended replacement branch is a new logical step even when its timestamp repeats.
 const STEP_IDENTITY = Symbol('persona.agy.stepIdentity')
 const IMMUTABLE_STEPS = Symbol('persona.agy.immutableSteps')
+const STEPS_PARENT = Symbol('persona.agy.stepsParent')
 const weakItemsCache = new WeakMap()
 
 function stepIdentity(step, branch = '') {
@@ -249,12 +250,12 @@ export function stepsToItems(steps, opts = {}) {
     : ''
   if (canWeakCache) {
     const hit = weakItemsCache.get(steps)?.get(weakOptKey)
-    if (hit) return hit
+    if (hit) return hit.result
   }
 
-  const items = []
-  const pendingCalls = []
-  const taskInfo = new Map()
+  let items = []
+  let pendingCalls = []
+  let taskInfo = new Map()
   let maxSeq = 0
   let lastText = ''
   let lastModel = ''
@@ -262,8 +263,27 @@ export function stepsToItems(steps, opts = {}) {
   let afterWork = false
   let turnClosed = false
   let userOrdinal = 0
+  let startIdx = 0
 
-  for (let i = 0; i < steps.length; i++) {
+  if (canWeakCache) {
+    const lineage = steps[STEPS_PARENT]
+    const parentHit = lineage?.parent ? weakItemsCache.get(lineage.parent)?.get(weakOptKey) : undefined
+    if (parentHit && Number.isInteger(lineage.prefixLen) && lineage.prefixLen >= 0 && lineage.prefixLen <= steps.length) {
+      items = parentHit.result.items.slice()
+      pendingCalls = parentHit.state.pendingCalls.slice()
+      taskInfo = new Map(parentHit.state.taskInfo)
+      maxSeq = parentHit.state.maxSeq
+      lastText = parentHit.state.lastText
+      lastModel = parentHit.state.lastModel
+      turnError = parentHit.state.turnError
+      afterWork = parentHit.state.afterWork
+      turnClosed = parentHit.state.turnClosed
+      userOrdinal = parentHit.state.userOrdinal
+      startIdx = lineage.prefixLen
+    }
+  }
+
+  for (let i = startIdx; i < steps.length; i++) {
     const step = steps[i]
     if (!step || typeof step !== 'object') continue
     const idx = typeof step.step_index === 'number' ? step.step_index : i
@@ -426,16 +446,96 @@ export function stepsToItems(steps, opts = {}) {
       byOpt = new Map()
       weakItemsCache.set(steps, byOpt)
     }
-    byOpt.set(weakOptKey, result)
+    byOpt.set(weakOptKey, {
+      result,
+      state: { pendingCalls, taskInfo, maxSeq, lastText, lastModel, turnError, afterWork, turnClosed, userOrdinal },
+    })
   }
   return result
+}
+
+export function summarizeSteps(steps) {
+  if (!Array.isArray(steps) || !steps.length) {
+    return { toSeq: 0, lastText: '', lastModel: '', turnError: undefined, stepDone: false }
+  }
+  let maxSeq = 0
+  let lastExplicit = -1
+  let lastModel = ''
+  let lastRelevant = null
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const s = steps[i]
+    if (!s || typeof s !== 'object') continue
+    const idx = typeof s.step_index === 'number' ? s.step_index : i
+    if (idx + 1 > maxSeq) maxSeq = idx + 1
+    if (!lastRelevant && (s.type === 'USER_INPUT' || s.type === 'PLANNER_RESPONSE' || s.type === 'GENERIC' || s.type === 'ERROR_MESSAGE')) {
+      lastRelevant = s
+    }
+    if (!lastModel && s.type === 'PLANNER_RESPONSE' && typeof s.model === 'string' && s.model.trim()) {
+      lastModel = s.model.trim()
+    }
+    if (lastExplicit < 0 && s.type === 'USER_INPUT' && (!s.source || s.source === 'USER_EXPLICIT')) {
+      lastExplicit = i
+      break
+    }
+  }
+  let lastText = ''
+  let turnError
+  let afterWork = false
+  const start = lastExplicit >= 0 ? lastExplicit : 0
+  for (let i = start; i < steps.length; i++) {
+    const step = steps[i]
+    if (!step || typeof step !== 'object') continue
+    const idx = typeof step.step_index === 'number' ? step.step_index : i
+    if (idx + 1 > maxSeq) maxSeq = idx + 1
+    switch (step.type) {
+      case 'USER_INPUT':
+        if (step.source && step.source !== 'USER_EXPLICIT') break
+        lastText = ''
+        turnError = undefined
+        afterWork = false
+        break
+      case 'PLANNER_RESPONSE': {
+        turnError = undefined
+        if (typeof step.model === 'string' && step.model.trim()) lastModel = step.model.trim()
+        const hasText = typeof step.content === 'string' && Boolean(step.content.trim())
+        if (hasText) {
+          lastText = snippet(step.content.trim())
+          afterWork = true
+        }
+        if (Array.isArray(step.tool_calls) && step.tool_calls.length) afterWork = true
+        break
+      }
+      case 'GENERIC':
+        afterWork = true
+        break
+      case 'ERROR_MESSAGE': {
+        const text = step.error || step.content || 'Error'
+        turnError = { turn_error: String(text), ...step.turn_error, turn_error_after_work: afterWork }
+        break
+      }
+      default:
+        break
+    }
+  }
+  const stepDone = Boolean(
+    lastRelevant?.type === 'PLANNER_RESPONSE' &&
+    lastRelevant.status === 'DONE' &&
+    typeof lastRelevant.content === 'string' &&
+    lastRelevant.content.trim() &&
+    !lastRelevant.tool_calls?.length
+  )
+  return { toSeq: maxSeq, lastText, lastModel, turnError, stepDone }
 }
 
 const transcriptCache = new Map()
 const transcriptRevisions = new Map()
 const MAX_CACHED_TRANSCRIPTS = 128
 const MAX_TRANSCRIPT_REVISIONS = 256
-const MAX_TRANSCRIPT_CACHE_BYTES = 64 * 1024 * 1024
+const MAX_TRANSCRIPT_CACHE_BYTES = 256 * 1024 * 1024
+const EXACT_FINGERPRINT_MAX = 65536
+const FINGERPRINT_EDGE = 8192
+const FINGERPRINT_MID = 4096
+const SUMMARY_TAIL_WINDOWS = [256 * 1024, 1024 * 1024]
 let transcriptCacheBytes = 0
 
 function readRange(fd, offset, length) {
@@ -450,17 +550,40 @@ function readRange(fd, offset, length) {
   return buf
 }
 
-function hashPrefix(fd, size) {
-  const hasher = createHash('sha256')
-  const chunk = Buffer.allocUnsafe(Math.min(Math.max(size, 1), 65536))
-  let pos = 0
-  while (pos < size) {
-    const n = readSync(fd, chunk, 0, Math.min(chunk.length, size - pos), pos)
-    if (n <= 0) break
-    hasher.update(n === chunk.length ? chunk : chunk.subarray(0, n))
-    pos += n
+// Exact SHA-256 for small files (<= 64KB); O(1) head+mid+tail boundary fingerprint for large files.
+function fingerprintBuffer(buf, size = buf.length) {
+  if (size <= EXACT_FINGERPRINT_MAX) {
+    return createHash('sha256').update(buf.subarray(0, size)).digest('hex')
   }
-  return { hasher, hash: hasher.copy().digest('hex'), bytesRead: pos }
+  const mid = Math.floor((size - FINGERPRINT_MID) / 2)
+  return createHash('sha256')
+    .update(String(size))
+    .update('\0')
+    .update(buf.subarray(0, FINGERPRINT_EDGE))
+    .update(buf.subarray(mid, mid + FINGERPRINT_MID))
+    .update(buf.subarray(size - FINGERPRINT_EDGE, size))
+    .digest('hex')
+}
+
+function fingerprintFd(fd, size) {
+  if (size <= EXACT_FINGERPRINT_MAX) {
+    const buf = readRange(fd, 0, size)
+    return buf.length === size ? fingerprintBuffer(buf, size) : null
+  }
+  const mid = Math.floor((size - FINGERPRINT_MID) / 2)
+  const head = readRange(fd, 0, FINGERPRINT_EDGE)
+  if (head.length !== FINGERPRINT_EDGE) return null
+  const middle = readRange(fd, mid, FINGERPRINT_MID)
+  if (middle.length !== FINGERPRINT_MID) return null
+  const tail = readRange(fd, size - FINGERPRINT_EDGE, FINGERPRINT_EDGE)
+  if (tail.length !== FINGERPRINT_EDGE) return null
+  return createHash('sha256')
+    .update(String(size))
+    .update('\0')
+    .update(head)
+    .update(middle)
+    .update(tail)
+    .digest('hex')
 }
 
 function applyTranscriptText(text, out, state) {
@@ -481,6 +604,7 @@ function applyTranscriptText(text, out, state) {
           state.revision = createHash('sha256').update(JSON.stringify(step)).digest('hex').slice(0, 20)
         }
         while (out.length && out.at(-1).step_index >= index) out.pop()
+        if (out.length < state.minKeptLen) state.minKeptLen = out.length
       }
       // Compute once with the parsed record, rather than rehashing every step on each session-list pass.
       if (step && typeof step === 'object') Object.defineProperty(step, STEP_IDENTITY, { value: stepIdentity(step, state.branch) })
@@ -489,20 +613,39 @@ function applyTranscriptText(text, out, state) {
   }
 }
 
+function linkParentSteps(child, baseSteps, minKeptLen) {
+  if (!baseSteps || !baseSteps[IMMUTABLE_STEPS] || minKeptLen !== baseSteps.length) return
+  let lineage = null
+  if (weakItemsCache.has(baseSteps)) {
+    lineage = { parent: baseSteps, prefixLen: baseSteps.length }
+    // Keep parent chain depth <= 1 so older generations remain GC-eligible.
+    if (baseSteps[STEPS_PARENT]) baseSteps[STEPS_PARENT] = null
+  } else if (baseSteps[STEPS_PARENT]?.parent) {
+    lineage = baseSteps[STEPS_PARENT]
+  }
+  if (lineage) {
+    Object.defineProperty(child, STEPS_PARENT, { value: lineage, writable: true, configurable: true })
+  }
+}
+
 function parseTranscriptBuffer(buf, baseSteps, baseBranch, baseNativeRevision) {
   const lastNl = buf.lastIndexOf(10)
   const completeLen = lastNl >= 0 ? lastNl + 1 : 0
+  const baseLen = baseSteps ? baseSteps.length : 0
   const committedSteps = baseSteps ? baseSteps.slice() : []
-  const committedState = { branch: baseBranch || '', revision: baseNativeRevision || '' }
+  const committedState = { branch: baseBranch || '', revision: baseNativeRevision || '', minKeptLen: baseLen }
   if (completeLen > 0) applyTranscriptText(buf.subarray(0, completeLen).toString('utf8'), committedSteps, committedState)
+  Object.defineProperty(committedSteps, IMMUTABLE_STEPS, { value: true })
+  linkParentSteps(committedSteps, baseSteps, committedState.minKeptLen)
   let out = committedSteps
   let state = committedState
   if (completeLen < buf.length) {
     out = committedSteps.slice()
-    state = { ...committedState }
+    state = { ...committedState, minKeptLen: committedSteps.length }
     applyTranscriptText(buf.subarray(completeLen).toString('utf8'), out, state)
+    Object.defineProperty(out, IMMUTABLE_STEPS, { value: true })
+    linkParentSteps(out, committedSteps, state.minKeptLen)
   }
-  Object.defineProperty(out, IMMUTABLE_STEPS, { value: true })
   return {
     out,
     branch: state.branch,
@@ -557,13 +700,13 @@ export function readTranscript(brainDir, full = false) {
       transcriptCache.set(target, entry)
       return entry.transcript.compact === compact ? entry.transcript : { ...entry.transcript, compact }
     }
-    if (cached && (settled || size > 65536) && cached.fileMeta === fileMeta) return returnCached(cached)
+    if (cached && (settled || size > EXACT_FINGERPRINT_MAX) && cached.fileMeta === fileMeta) return returnCached(cached)
     if (cached && cached.dev === info.dev && cached.ino === info.ino && cached.byteLength === size) {
       let fd
       try {
         fd = openSync(target, 'r')
-        const { hash: hash2, bytesRead } = hashPrefix(fd, size)
-        if (bytesRead === size && hash2 === cached.hash) {
+        const fp2 = fingerprintFd(fd, size)
+        if (fp2 && fp2 === cached.fp) {
           cached.fileMeta = fileMeta
           return returnCached(cached)
         }
@@ -575,29 +718,30 @@ export function readTranscript(brainDir, full = false) {
       let fd
       try {
         fd = openSync(target, 'r')
-        const { hasher, hash: prefixHash, bytesRead } = hashPrefix(fd, cached.byteLength)
-        if (bytesRead === cached.byteLength && prefixHash === cached.hash) {
+        const prefixFp = fingerprintFd(fd, cached.byteLength)
+        if (prefixFp && prefixFp === cached.fp) {
           const deltaLen = size - cached.parsedOffset
           const deltaBuf = readRange(fd, cached.parsedOffset, deltaLen)
           if (deltaBuf.length === deltaLen) {
-            const newBytes = deltaBuf.subarray(cached.byteLength - cached.parsedOffset)
-            const hash2 = hasher.update(newBytes).digest('hex')
-            const parsed2 = parseTranscriptBuffer(deltaBuf, cached.committedSteps, cached.committedBranch, cached.committedNativeRevision)
-            let revision2 = parsed2.nativeRevision
-            if (remembered && remembered.branch === parsed2.branch && parsed2.nativeRevision === remembered.nativeRevision) {
-              revision2 = remembered.revision
+            const fp2 = fingerprintFd(fd, size)
+            if (fp2) {
+              const parsed2 = parseTranscriptBuffer(deltaBuf, cached.committedSteps, cached.committedBranch, cached.committedNativeRevision)
+              let revision2 = parsed2.nativeRevision
+              if (remembered && remembered.branch === parsed2.branch && parsed2.nativeRevision === remembered.nativeRevision) {
+                revision2 = remembered.revision
+              }
+              transcriptRevisions.set(target, { byteLength: size, fp: fp2, branch: parsed2.branch, nativeRevision: parsed2.nativeRevision, revision: revision2 })
+              while (transcriptRevisions.size > MAX_TRANSCRIPT_REVISIONS) transcriptRevisions.delete(transcriptRevisions.keys().next().value)
+              const transcript2 = { steps: parsed2.out, branch: parsed2.branch, revision: revision2, compact }
+              storeTranscriptCache(target, {
+                dev: info.dev, ino: info.ino, fileMeta, byteLength: size,
+                parsedOffset: cached.parsedOffset + parsed2.completeLen, size, fp: fp2,
+                branch: parsed2.branch, committedSteps: parsed2.committedSteps,
+                committedBranch: parsed2.committedBranch, committedNativeRevision: parsed2.committedNativeRevision,
+                transcript: transcript2,
+              })
+              return transcript2
             }
-            transcriptRevisions.set(target, { byteLength: size, hash: hash2, branch: parsed2.branch, nativeRevision: parsed2.nativeRevision, revision: revision2 })
-            while (transcriptRevisions.size > MAX_TRANSCRIPT_REVISIONS) transcriptRevisions.delete(transcriptRevisions.keys().next().value)
-            const transcript2 = { steps: parsed2.out, branch: parsed2.branch, revision: revision2, compact }
-            storeTranscriptCache(target, {
-              dev: info.dev, ino: info.ino, fileMeta, byteLength: size,
-              parsedOffset: cached.parsedOffset + parsed2.completeLen, size, hash: hash2,
-              branch: parsed2.branch, committedSteps: parsed2.committedSteps,
-              committedBranch: parsed2.committedBranch, committedNativeRevision: parsed2.committedNativeRevision,
-              transcript: transcript2,
-            })
-            return transcript2
           }
         }
       } finally {
@@ -606,21 +750,21 @@ export function readTranscript(brainDir, full = false) {
     }
     const buf = readFileSync(target)
     const parsed = parseTranscriptBuffer(buf)
-    const hash = createHash('sha256').update(buf).digest('hex')
+    const fp = fingerprintBuffer(buf, buf.length)
     let revision = parsed.nativeRevision
     if (remembered && remembered.branch === parsed.branch) {
       const appended = buf.length >= remembered.byteLength &&
-        createHash('sha256').update(buf.subarray(0, remembered.byteLength)).digest('hex') === remembered.hash
-      if (!appended) revision = hash.slice(0, 20)
+        fingerprintBuffer(buf, remembered.byteLength) === remembered.fp
+      if (!appended) revision = fp.slice(0, 20)
       else if (parsed.nativeRevision === remembered.nativeRevision) revision = remembered.revision
     }
-    transcriptRevisions.set(target, { byteLength: buf.length, hash, branch: parsed.branch, nativeRevision: parsed.nativeRevision, revision })
+    transcriptRevisions.set(target, { byteLength: buf.length, fp, branch: parsed.branch, nativeRevision: parsed.nativeRevision, revision })
     while (transcriptRevisions.size > MAX_TRANSCRIPT_REVISIONS) transcriptRevisions.delete(transcriptRevisions.keys().next().value)
     const transcript = { steps: parsed.out, branch: parsed.branch, revision, compact }
     if (buf.length === size) {
       storeTranscriptCache(target, {
         dev: info.dev, ino: info.ino, fileMeta, byteLength: buf.length,
-        parsedOffset: parsed.completeLen, size: buf.length, hash,
+        parsedOffset: parsed.completeLen, size: buf.length, fp,
         branch: parsed.branch, committedSteps: parsed.committedSteps,
         committedBranch: parsed.committedBranch, committedNativeRevision: parsed.committedNativeRevision,
         transcript,
@@ -632,6 +776,50 @@ export function readTranscript(brainDir, full = false) {
     return transcript
   } catch {
     return full ? { ...readTranscript(brainDir, false), compact: true } : { steps: [], branch: '', revision: '', compact: false }
+  }
+}
+
+// Reads only the tail window for large uncached transcripts so listing 100+ sessions avoids 40MB+ parses & cache thrash.
+export function readTranscriptSummary(brainDir, full = true) {
+  const file = join(brainDir, '.system_generated', 'logs', full ? 'transcript_full.jsonl' : 'transcript.jsonl')
+  const fallback = full ? join(brainDir, '.system_generated', 'logs', 'transcript.jsonl') : null
+  const target = existsSync(file) ? file : fallback && existsSync(fallback) ? fallback : null
+  if (!target) return { toSeq: 0, lastText: '', lastModel: '', turnError: undefined, stepDone: false }
+  try {
+    const info = statSync(target, { bigint: true })
+    const size = Number(info.size)
+    if (transcriptCache.has(target) || size <= SUMMARY_TAIL_WINDOWS[0]) {
+      return summarizeSteps(readTranscript(brainDir, full).steps)
+    }
+    let fd
+    try {
+      fd = openSync(target, 'r')
+      for (const windowBytes of SUMMARY_TAIL_WINDOWS) {
+        const offset = Math.max(0, size - windowBytes)
+        const rawBuf = readRange(fd, offset, size - offset)
+        let slice = rawBuf
+        if (offset > 0) {
+          const firstNl = rawBuf.indexOf(10)
+          if (firstNl < 0) continue
+          slice = rawBuf.subarray(firstNl + 1)
+        }
+        const tailSteps = []
+        applyTranscriptText(slice.toString('utf8'), tailSteps, { branch: '', revision: '', minKeptLen: 0 })
+        if (!tailSteps.length) continue
+        const lastStep = tailSteps.at(-1)
+        if (!Number.isInteger(lastStep?.step_index)) break
+        const hasExplicitUser = tailSteps.some(s => s?.type === 'USER_INPUT' && (!s.source || s.source === 'USER_EXPLICIT'))
+        const summary = summarizeSteps(tailSteps)
+        if (offset === 0 || hasExplicitUser || (summary.lastText && !summary.turnError)) {
+          return summary
+        }
+      }
+    } finally {
+      if (fd !== undefined) closeSync(fd)
+    }
+    return summarizeSteps(readTranscript(brainDir, full).steps)
+  } catch {
+    return full ? readTranscriptSummary(brainDir, false) : { toSeq: 0, lastText: '', lastModel: '', turnError: undefined, stepDone: false }
   }
 }
 

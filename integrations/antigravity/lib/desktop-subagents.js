@@ -147,20 +147,48 @@ function readParentSubagentRoles(dir, parentKey, cache) {
   const file = join(dir, 'brain', parentKey, '.system_generated', 'logs', 'transcript.jsonl')
   let st
   try {
-    st = statSync(file)
+    st = statSync(file, { bigint: true })
   } catch {
     return null
   }
-  const version = `${st.size}:${st.mtimeMs}`
+  const size = Number(st.size)
+  const version = `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}`
   const cached = cache.get(parentKey)
   if (cached && cached.version === version) return cached.roles
 
-  const byManagedId = new Map()
-  const byCallOrder = new Map()
-  const byPrompt = new Map()
-  const pendingRoles = []
+  const incremental = Boolean(cached && cached.dev === st.dev && cached.ino === st.ino && size >= cached.offset)
+  const byManagedId = incremental ? cached.roles.byManagedId : new Map()
+  const byCallOrder = incremental ? cached.roles.byCallOrder : new Map()
+  const byPrompt = incremental ? cached.roles.byPrompt : new Map()
+  const pendingRoles = incremental ? cached.pendingRoles : []
+  let nextOffset = incremental ? cached.offset : 0
   try {
-    const raw = readFileSync(file, 'utf8')
+    let raw = ''
+    if (size > nextOffset) {
+      let fd
+      try {
+        fd = openSync(file, 'r')
+        const len = size - nextOffset
+        const buf = Buffer.allocUnsafe(len)
+        let done = 0
+        while (done < len) {
+          const n = readSync(fd, buf, done, len - done, nextOffset + done)
+          if (n <= 0) break
+          done += n
+        }
+        const chunk = buf.subarray(0, done)
+        const lastNl = chunk.lastIndexOf(10)
+        const completeLen = lastNl >= 0 ? lastNl + 1 : 0
+        if (completeLen > 0) {
+          raw = chunk.subarray(0, completeLen).toString('utf8')
+          nextOffset += completeLen
+        }
+      } finally {
+        if (fd !== undefined) {
+          try { closeSync(fd) } catch {}
+        }
+      }
+    }
     for (const line of raw.split('\n')) {
       if (!line || (!line.includes('invoke_subagent') && !line.includes('Created the following subagent') && !line.includes('"conversationId"'))) {
         continue
@@ -200,7 +228,7 @@ function readParentSubagentRoles(dir, parentKey, cache) {
     return null
   }
   const roles = { byManagedId, byPrompt, byCallOrder }
-  cache.set(parentKey, { version, roles })
+  cache.set(parentKey, { version, dev: st.dev, ino: st.ino, offset: nextOffset, roles, pendingRoles })
   return roles
 }
 

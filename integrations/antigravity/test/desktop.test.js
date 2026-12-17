@@ -326,6 +326,7 @@ test('desktop supports ConversationService start, rename, archive, cursor, settl
   await node.peer.call('session.unwatch', { session_id: sid })
 
   // Follow-up send on a newly created conversation works even before trajectory steps exist, and retries after ECONNREFUSED.
+  runState = 'RUN_STATE_IDLE'
   failOnceWithRefused = true
   await node.peer.call('session.send', { session_id: sid, text: 'second turn', client_msg_id: 'turn-2' })
   assert.ok(discoverCount >= 2, 'ECONNREFUSED invalidated hub cache and rediscovered')
@@ -432,6 +433,12 @@ test('desktop resolves cwd via sibling projectId and preserves cached cwd when t
   const projectId = 'f378dd9b-b625-46cd-af38-fb23b0669d7a'
   let failTrajs = false
 
+  const nowMs = Date.now()
+  const activeCreateIso = new Date(nowMs - 2 * 3600_000).toISOString()
+  const activeModIso = new Date(nowMs - 3600_000).toISOString()
+  const olderCreateIso = new Date(nowMs - 3 * 24 * 3600_000).toISOString()
+  const olderModIso = new Date(nowMs - 2 * 24 * 3600_000).toISOString()
+
   const runtime = createDesktopRuntime({
     dir,
     socketPath: node.path,
@@ -446,7 +453,7 @@ test('desktop resolves cwd via sibling projectId and preserves cached cwd when t
             [activeId]: {
               summary: 'Active Session',
               status: 'CASCADE_RUN_STATUS_IDLE',
-              lastModifiedTime: '2026-11-27T08:00:00Z',
+              lastModifiedTime: activeModIso,
               workspaces: [{ workspaceFolderAbsoluteUri: 'file:///Users/tester/business-meta' }],
               trajectoryMetadata: { projectId },
             },
@@ -462,15 +469,15 @@ test('desktop resolves cwd via sibling projectId and preserves cached cwd when t
           conversations: [
             {
               id: activeId,
-              metadata: { createTime: '2026-11-27T07:00:00Z', projectId },
+              metadata: { createTime: activeCreateIso, projectId },
               annotations: { title: 'Active Session' },
-              state: { runState: 'RUN_STATE_IDLE', updateTime: '2026-11-27T08:00:00Z' },
+              state: { runState: 'RUN_STATE_IDLE', updateTime: activeModIso },
             },
             {
               id: olderId,
-              metadata: { createTime: '2026-11-24T08:00:00Z', projectId },
+              metadata: { createTime: olderCreateIso, projectId },
               annotations: { title: 'Older Session Without Trajectory' },
-              state: { runState: 'RUN_STATE_IDLE', updateTime: '2026-11-24T12:00:00Z' },
+              state: { runState: 'RUN_STATE_IDLE', updateTime: olderModIso },
             },
           ],
         }
@@ -843,7 +850,7 @@ test('desktop supports native conversation-only rewind, immediate cut sync, edit
   assert.deepEqual(sendCalls[1].customAgentSpec, savedAgentSpec)
 })
 
-test('desktop allocates sequential client_msg_id ordinals for back-to-back queued sends before transcript flush', async t => {
+test('desktop allocates sequential client_msg_id ordinals for back-to-back sends before transcript flush', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'desktop-agy-queued-cids-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const key = '22222222-3333-4444-5555-666666666666'
@@ -864,7 +871,7 @@ test('desktop allocates sequential client_msg_id ordinals for back-to-back queue
     discover: async () => ({ port: 1, csrf: 'c' }),
     call: async (_hub, method) => {
       if (method === 'GetAllCascadeTrajectories') return { trajectorySummaries: { [key]: {
-        summary: 'queued test', status: 'CASCADE_RUN_STATUS_RUNNING', lastModifiedTime: new Date().toISOString(), stepCount: 2, lastUserInputStepIndex: 0,
+        summary: 'queued test', status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: new Date().toISOString(), stepCount: 2, lastUserInputStepIndex: 0,
       } } }
       if (method === 'GetCascadeTrajectorySteps') return { steps: [{ userInput: { userConfig: cascadeConfig } }] }
       if (method === 'GetCascadeModelConfigData') return {}
@@ -884,14 +891,14 @@ test('desktop allocates sequential client_msg_id ordinals for back-to-back queue
   }
   await until(() => node.last('runtime.sessions'))
 
-  // Two sends arrive while the previous turn is still running (neither has flushed to transcript.jsonl yet).
+  // Two sends arrive before the earlier transcript flush lands.
   await node.peer.call('session.send', { session_id: sid, text: '还没分好数据集呢', client_msg_id: 'cid-1' })
   // A failed send in between must release its slot so it doesn't shift the next message's ordinal.
   failOnce = true
   await assert.rejects(node.peer.call('session.send', { session_id: sid, text: 'should fail', client_msg_id: 'cid-fail' }), /temporary send error/)
   await node.peer.call('session.send', { session_id: sid, text: '你先把之前的l1-meta中英文算子测测被', client_msg_id: 'cid-2' })
 
-  // Both flush to transcript.jsonl after the running tool finishes.
+  // Both flush to transcript.jsonl.
   appendFileSync(logFile, [
     JSON.stringify({ step_index: 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-16T14:34:30Z', content: '<USER_REQUEST>\n还没分好数据集呢\n</USER_REQUEST>' }),
     JSON.stringify({ step_index: 3, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-16T14:34:44Z', content: '<USER_REQUEST>\n你先把之前的l1-meta中英文算子测测被\n</USER_REQUEST>' }),
@@ -904,4 +911,166 @@ test('desktop allocates sequential client_msg_id ordinals for back-to-back queue
     { text: '还没分好数据集呢', cid: 'cid-1' },
     { text: '你先把之前的l1-meta中英文算子测测被', cid: 'cid-2' },
   ])
+})
+
+test('desktop holds mid-turn sends in inspectable FIFO queue with edit, reorder, sequential drain, and send-now', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'desktop-agy-queue-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const key = '88888888-8888-4888-8888-888888888888'
+  const sid = 'desktop-agy-' + key
+  const logDir = join(dir, 'brain', key, '.system_generated', 'logs')
+  mkdirSync(logDir, { recursive: true })
+  const logFile = join(logDir, 'transcript_full.jsonl')
+  writeFileSync(logFile, [
+    JSON.stringify({ step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-17T10:00:00Z', content: '<USER_REQUEST>\nfirst\n</USER_REQUEST>' }),
+    JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-17T10:00:01Z', content: 'thinking' }),
+  ].join('\n') + '\n')
+
+  const cascadeConfig = { plannerConfig: { planModel: 'MODEL_PLACEHOLDER_M535', requestedModel: { model: 'MODEL_PLACEHOLDER_M535' } } }
+  let trajStatus = 'CASCADE_RUN_STATUS_RUNNING'
+  let runState = 'RUN_STATE_RUNNING'
+  let stepCount = 2
+  const sentCalls = []
+  const cancelCalls = []
+  let failNextDrain = false
+
+  const node = await startFakeNode(t)
+  const runtime = createDesktopRuntime({
+    dir,
+    socketPath: node.path,
+    pollMs: 60_000,
+    workingPollMs: 40,
+    interruptPollMs: 10,
+    interruptTimeoutMs: 500,
+    drainStartTimeoutMs: 250,
+    usageWindowsEveryMs: 0,
+    discover: async () => ({ httpPort: 55559, csrfToken: 'tok' }),
+    call: async (_, method, params) => {
+      if (method === 'GetAllCascadeTrajectories') {
+        return {
+          trajectorySummaries: {
+            [key]: {
+              summary: 'Queue Chat',
+              status: trajStatus,
+              lastModifiedTime: new Date().toISOString(),
+              stepCount,
+              lastUserInputStepIndex: 0,
+            },
+          },
+        }
+      }
+      if (method === 'GetCascadeTrajectorySteps') {
+        return { steps: [{ userInput: { userConfig: cascadeConfig } }] }
+      }
+      if (method === 'GetCascadeModelConfigData') {
+        return {
+          defaultOverrideModelConfig: { modelOrAlias: { model: 'MODEL_PLACEHOLDER_M535' } },
+          clientModelConfigs: [
+            { modelId: 'neon-xhigh', label: 'Neon (XHigh)', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M535' }, supportsImages: true, supportedMimeTypes: { 'image/png': true } },
+            { modelId: 'text-only', label: 'Text Only', modelOrAlias: { model: 'MODEL_TEXT_ONLY' }, supportsImages: false },
+          ],
+        }
+      }
+      if (method === 'SendUserCascadeMessage') {
+        if (failNextDrain) { failNextDrain = false; throw new Error('transient desktop hiccup') }
+        sentCalls.push(params)
+        // Simulate real Antigravity Desktop transitioning to RUNNING upon receiving a message.
+        trajStatus = 'CASCADE_RUN_STATUS_RUNNING'
+        runState = 'RUN_STATE_RUNNING'
+        return {}
+      }
+      if (method === 'CancelCascadeInvocation') {
+        cancelCalls.push(params)
+        trajStatus = 'CASCADE_RUN_STATUS_IDLE'
+        runState = 'RUN_STATE_IDLE'
+        return {}
+      }
+      return {}
+    },
+    conversationCall: async (_, method) => {
+      if (method === 'ListConversations') {
+        return { conversations: [{ id: key, annotations: { title: 'Queue Chat' }, state: { runState, updateTime: new Date().toISOString() } }] }
+      }
+      if (method === 'GetConversation') {
+        return { conversation: { id: key, state: { runState } } }
+      }
+      return {}
+    },
+  })
+  t.after(() => runtime.stop())
+  await runtime.start()
+  await node.ready
+
+  const until = async fn => {
+    for (let i = 0; i < 120 && !fn(); i++) await delay(25)
+    assert.ok(fn())
+  }
+  const rowOf = () => node.last('runtime.sessions')?.sessions?.find(s => s.session_id === sid)
+
+  assert.equal(node.hello.caps.queue_edit, true)
+  assert.equal(node.hello.caps.queue_send_now, true)
+  await until(() => rowOf()?.status === 'working')
+
+  // Mid-turn sends queue instead of dispatching immediately, returning { ok: true, queued: true }.
+  const r1 = await node.peer.call('session.send', { session_id: sid, text: 'first queued', client_msg_id: 'q-1' })
+  const r2 = await node.peer.call('session.send', { session_id: sid, text: 'second with photo', images: [{ mime: 'image/png', data: png }], client_msg_id: 'q-2' })
+  const r3 = await node.peer.call('session.send', { session_id: sid, text: 'third to drop', client_msg_id: 'q-3' })
+  assert.deepEqual(r1, { ok: true, queued: true })
+  assert.deepEqual(r2, { ok: true, queued: true })
+  assert.deepEqual(r3, { ok: true, queued: true })
+  assert.equal(sentCalls.length, 0)
+  await until(() => JSON.stringify(rowOf()?.queued) === JSON.stringify(['first queued', 'second with photo', 'third to drop']))
+
+  // Rewind is blocked while messages are queued.
+  await assert.rejects(
+    node.peer.call('session.rewind', { session_id: sid, prompt: 'first', occurrence: 1, prompts_after: 0, restore: 'conversation' }),
+    { code: 'rewind_busy' },
+  )
+
+  // Edit queue: drop index 2 and reorder [1, 0], returning full previous queue + images for restore.
+  const edited = await node.peer.call('session.queue.edit', { session_id: sid, keep: [1, 0] })
+  assert.deepEqual(edited.queue, ['first queued', 'second with photo', 'third to drop'])
+  assert.deepEqual(edited.images, [null, [{ mime: 'image/png', data: png }], null])
+  await until(() => JSON.stringify(rowOf()?.queued) === JSON.stringify(['second with photo', 'first queued']))
+
+  // Invalid keep index rejects with queue_changed without mutating queue.
+  await assert.rejects(node.peer.call('session.queue.edit', { session_id: sid, keep: [0, 9] }), { code: 'queue_changed' })
+
+  // When the active turn finishes, queue drains strictly ONE turn at a time in the new order.
+  trajStatus = 'CASCADE_RUN_STATUS_IDLE'
+  runState = 'RUN_STATE_IDLE'
+  await until(() => sentCalls.length === 1)
+  assert.deepEqual(sentCalls[0].items, [{ text: 'second with photo' }])
+  assert.deepEqual(sentCalls[0].media, [{ mimeType: 'image/png', inlineData: png }])
+  assert.equal(sentCalls[0].clientMessageId, 'q-2')
+  // Wait briefly to ensure 'first queued' does NOT drain prematurely while 'second with photo' is running.
+  await delay(100)
+  assert.equal(sentCalls.length, 1)
+  assert.deepEqual(rowOf()?.queued, ['first queued'])
+
+  // Append a third queued message, then click Send Now: cancels current turn and merges remaining queued messages!
+  const r4 = await node.peer.call('session.send', { session_id: sid, text: 'merge me too', client_msg_id: 'q-4' })
+  assert.deepEqual(r4, { ok: true, queued: true })
+  await until(() => JSON.stringify(rowOf()?.queued) === JSON.stringify(['first queued', 'merge me too']))
+
+  const sn = await node.peer.call('session.queue.send_now', { session_id: sid })
+  assert.deepEqual(sn, { sent: true, combined: ['merge me too'] })
+  assert.equal(cancelCalls.length, 1)
+  assert.equal(sentCalls.length, 2)
+  assert.deepEqual(sentCalls[1].items, [{ text: 'first queued\n\nmerge me too' }])
+  assert.equal(sentCalls[1].clientMessageId, 'q-1')
+  await until(() => rowOf()?.queued === undefined)
+
+  // Empty queue edit / send_now return nothing_queued.
+  await assert.rejects(node.peer.call('session.queue.edit', { session_id: sid, keep: [] }), { code: 'nothing_queued' })
+  await assert.rejects(node.peer.call('session.queue.send_now', { session_id: sid }), { code: 'nothing_queued' })
+
+  // Transient drain failure preserves the queued message instead of dropping it.
+  await node.peer.call('session.send', { session_id: sid, text: 'survive hiccup', client_msg_id: 'q-5' })
+  await until(() => JSON.stringify(rowOf()?.queued) === JSON.stringify(['survive hiccup']))
+  failNextDrain = true
+  trajStatus = 'CASCADE_RUN_STATUS_IDLE'
+  runState = 'RUN_STATE_IDLE'
+  await delay(120)
+  assert.deepEqual(rowOf()?.queued, ['survive hiccup'], 'transient drain error restores entry to queue')
 })
