@@ -154,14 +154,6 @@ function isStepDone(steps) {
   return Boolean(last?.type === 'PLANNER_RESPONSE' && last.status === 'DONE' && trim(last.content) && !last.tool_calls?.length)
 }
 
-function deriveStatus(convState, trajStatus, stepsOrDone) {
-  if (convState === 'RUN_STATE_RUNNING' || convState === 'RUN_STATE_CANCELLING' || trajStatus === 'CASCADE_RUN_STATUS_RUNNING') {
-    return 'working'
-  }
-  const done = typeof stepsOrDone === 'boolean' ? stepsOrDone : isStepDone(stepsOrDone)
-  return done ? 'done' : 'idle'
-}
-
 const parseTimestampMs = v => {
   if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v > 1e12 ? v : v * 1000
   if (typeof v === 'string' && v) {
@@ -999,29 +991,24 @@ export function createDesktopRuntime({
         if (projectId) setBounded(projectCwds, projectId, trajCwd, 500)
       }
 
-      let anyWorking = false
       const rows = []
       const bySession = new Map()
+      const summariesRead = new Map()
       for (const [key, conv] of byId) {
         const traj = trajs[key]
         const meta = sessionMeta.get(key) || {}
         const session_id = prefix + key
-        const t = listSummary(session_id)
         const updated_at = conv?.state?.updateTime || traj?.lastModifiedTime || traj?.createdTime || conv?.metadata?.createTime || (meta.createdAt ? new Date(meta.createdAt).toISOString() : undefined)
-        const viewMs = Math.max(
-          parseTimestampMs(conv?.annotations?.lastUserViewTime),
-          parseTimestampMs(traj?.annotations?.lastUserViewTime),
-          readAnnotationViewTimeMs(key),
-          localSeenMs.get(key) || 0,
-        )
         const queue = queuedTurns.get(key)
         const hasQueued = Boolean(queue?.length)
         const nativeIsWorking = conv?.state?.runState === 'RUN_STATE_RUNNING' ||
           conv?.state?.runState === 'RUN_STATE_CANCELLING' ||
           traj?.status === 'CASCADE_RUN_STATUS_RUNNING'
-        const stepCount = Math.max(t.toSeq || 0, Number(traj?.stepCount) || 0)
         const awaiting = awaitingTurn.get(key)
         if (awaiting) {
+          const t = listSummary(session_id)
+          summariesRead.set(session_id, t)
+          const stepCount = Math.max(t.toSeq || 0, Number(traj?.stepCount) || 0)
           if (nativeIsWorking) {
             awaiting.sawRunning = true
           } else if (awaiting.sawRunning || stepCount >= awaiting.baseStepCount + 2 || now - awaiting.dispatchedAt >= drainStartTimeoutMs) {
@@ -1032,13 +1019,7 @@ export function createDesktopRuntime({
         if (hasQueued && !nativeIsWorking && !draining.has(key) && !sendingTurns.has(key) && !stillAwaiting && !rewinding.has(key) && !archivedIds.has(key)) {
           void drainQueue(key)
         }
-        let status = (hasQueued || draining.has(key) || stillAwaiting)
-          ? 'working'
-          : deriveStatus(conv?.state?.runState, traj?.status, t.stepDone)
-        if (status === 'done' && isViewedOnDesktop(viewMs, updated_at)) {
-          status = 'idle'
-        }
-        if (status === 'working') anyWorking = true
+        const status = (hasQueued || draining.has(key) || stillAwaiting || nativeIsWorking) ? 'working' : 'idle'
         const projectId = trim(conv?.metadata?.projectId) || trim(traj?.trajectoryMetadata?.projectId)
         const trajCwd = trajectoryCwd(traj)
         const cwd = meta.cwd || trajCwd || (projectId && projectCwds.get(projectId)) || knownCwds.get(key) || ''
@@ -1047,7 +1028,7 @@ export function createDesktopRuntime({
           if (projectId && !projectCwds.has(projectId)) setBounded(projectCwds, projectId, cwd, 500)
         }
         const title = trim(conv?.annotations?.title) || trim(meta.title) || trim(conv?.state?.summary) || trim(traj?.summary) || (cwd ? basename(cwd) : '') || displayName
-        bySession.set(session_id, { key, value: traj, viewMs })
+        bySession.set(session_id, { key, conv, value: traj })
         rows.push({
           session_id,
           title,
@@ -1058,34 +1039,52 @@ export function createDesktopRuntime({
           updated_at,
           launcher: launcherName,
           capabilities: { modes: false },
-          rev: Math.max(1, t.toSeq || Number(traj?.stepCount) || 1),
+          rev: Math.max(1, Number(traj?.stepCount) || 1),
           status,
-          ...(t.lastText ? { last_text: t.lastText } : {}),
           ...(hasQueued ? { queued: queue.map(q => q.displayText) } : {}),
           ...(meta.startedByPersona ? { started_by_persona: true } : {}),
-          ...(status !== 'working' && t.turnError ? t.turnError : {}),
         })
       }
-      if (anyWorking) ensureWorkingPoll()
-      else stopWorkingPoll()
-      startAnnotationsWatch()
 
       const kept = selectDesktopSessions({
         dir, prefix, label: displayName, allSummaries: trajs, listedConvIds, rows, recent: (list, opts) => rt.recent(list, opts), caches: subagentCaches,
       })
+      const viewMsCache = new Map()
+      const viewMsOf = rawId => {
+        if (viewMsCache.has(rawId)) return viewMsCache.get(rawId)
+        const info = bySession.get(prefix + rawId)
+        const viewMs = Math.max(
+          parseTimestampMs(info?.conv?.annotations?.lastUserViewTime),
+          parseTimestampMs(info?.value?.annotations?.lastUserViewTime),
+          readAnnotationViewTimeMs(rawId),
+          localSeenMs.get(rawId) || 0,
+        )
+        viewMsCache.set(rawId, viewMs)
+        return viewMs
+      }
+      let anyWorking = false
       for (const row of kept) {
-        if (row.status !== 'done') continue
-        if (row.is_subagent) {
-          row.status = 'idle'
-          continue
-        }
-        if (row.parent_agent_id) {
-          const parentView = bySession.get(row.parent_agent_id)?.viewMs
-          if (isViewedOnDesktop(parentView, row.updated_at)) {
-            row.status = 'idle'
+        const info = bySession.get(row.session_id)
+        const key = info?.key
+        const traj = info?.value
+        const t = summariesRead.get(row.session_id) ?? listSummary(row.session_id)
+        row.rev = Math.max(1, t.toSeq || Number(traj?.stepCount) || 1)
+        if (t.lastText) row.last_text = t.lastText
+        if (row.status === 'working') {
+          anyWorking = true
+        } else {
+          if (!row.is_subagent && t.stepDone) {
+            const viewedSelf = key ? isViewedOnDesktop(viewMsOf(key), row.updated_at) : false
+            const parentKey = row.parent_agent_id ? row.parent_agent_id.slice(prefix.length) : ''
+            const viewedParent = parentKey ? isViewedOnDesktop(viewMsOf(parentKey), row.updated_at) : false
+            if (!viewedSelf && !viewedParent) row.status = 'done'
           }
+          if (t.turnError) Object.assign(row, t.turnError)
         }
       }
+      if (anyWorking) ensureWorkingPoll()
+      else stopWorkingPoll()
+      startAnnotationsWatch()
       await Promise.all(kept.map(async row => {
         const meta = bySession.get(row.session_id)
         const model = meta ? await currentModel(hub, meta.key, meta.value).catch(() => sessionMeta.get(meta.key)?.model || '') : ''

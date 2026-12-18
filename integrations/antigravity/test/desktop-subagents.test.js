@@ -333,3 +333,182 @@ test('desktop folds Antigravity Side Questions under parent with sideQuestionTit
   assert.equal(promotedRow.parent_session_id, undefined)
   assert.equal(promotedRow.title, 'Top1000 基线与 N21 问题总结')
 })
+
+test('desktop folds run_workflow subagents with sourceMetadata.tool, hides orphans, and never crowds out top-level chats', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'desktop-agy-workflow-sub-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  const nowMs = Date.now()
+  const isoAt = deltaMs => new Date(nowMs + deltaMs).toISOString()
+  const makeUuid = n => `99999999-9999-4999-8999-${String(n).padStart(12, '0')}`
+  const ORPHAN_PARENT = '88888888-8888-4888-8888-888888888888'
+  const ORPHAN_SUB = makeUuid(999)
+  const SIDE_Q = makeUuid(998)
+  const OTHER_TOP = makeUuid(997)
+
+  const summaries = {
+    [PARENT]: {
+      summary: '迭代top3000迭代',
+      workspaces: [{ workspaceFolderAbsoluteUri: 'file:///code/business-meta' }],
+      createdTime: isoAt(-3600_000),
+      lastModifiedTime: isoAt(-600_000),
+      stepCount: 100,
+      status: 'CASCADE_RUN_STATUS_IDLE',
+      annotations: {
+        title: '迭代top3000迭代',
+        sideQuestionCascadeIds: [SIDE_Q],
+        sideQuestionTitles: { [SIDE_Q]: 'Side Analysis' },
+      },
+      trajectoryMetadata: {
+        rootConversationId: PARENT,
+        interactionMode: 'INTERACTION_MODE_INTERACTIVE',
+      },
+    },
+    [OTHER_TOP]: {
+      summary: 'Older Real Chat',
+      workspaces: [{ workspaceFolderAbsoluteUri: 'file:///code/cloudcli' }],
+      createdTime: isoAt(-7200_000),
+      lastModifiedTime: isoAt(-7200_000),
+      stepCount: 12,
+      status: 'CASCADE_RUN_STATUS_IDLE',
+      trajectoryMetadata: {
+        rootConversationId: OTHER_TOP,
+        interactionMode: 'INTERACTION_MODE_INTERACTIVE',
+      },
+    },
+    [SIDE_Q]: {
+      summary: 'Raw side question prompt',
+      workspaces: [{ workspaceFolderAbsoluteUri: 'file:///code/business-meta' }],
+      createdTime: isoAt(-5000_000),
+      lastModifiedTime: isoAt(-5000_000),
+      stepCount: 4,
+      status: 'CASCADE_RUN_STATUS_IDLE',
+      trajectoryType: 'CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION',
+    },
+    // Orphaned run_workflow subagent whose parent is archived/missing must never leak to top-level.
+    [ORPHAN_SUB]: {
+      summary: 'Surgical cleanup for orphan site',
+      workspaces: [{ workspaceFolderAbsoluteUri: 'file:///code/business-meta' }],
+      createdTime: isoAt(-1000),
+      lastModifiedTime: isoAt(-1000),
+      stepCount: 5,
+      status: 'CASCADE_RUN_STATUS_RUNNING',
+      trajectoryMetadata: {
+        rootConversationId: ORPHAN_PARENT,
+        interactionMode: 'INTERACTION_MODE_NON_INTERACTIVE',
+        sourceMetadata: {
+          hideFromConversationList: true,
+          tool: {
+            conversationId: ORPHAN_PARENT,
+            toolCall: { name: 'run_workflow' },
+            title: 'Orphan Worker',
+          },
+        },
+      },
+    },
+  }
+
+  // 25 working + 90 finished run_workflow subagents under PARENT (all with USER_INPUT step 0 and no messages dir).
+  const workingSubIds = []
+  for (let i = 1; i <= 115; i++) {
+    const id = makeUuid(i)
+    const isWorking = i <= 25
+    if (isWorking) workingSubIds.push(id)
+    if (i <= 2) {
+      writeTranscript(dir, id, [
+        { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: `Surgical first-principles template cleanup for site-${i}` },
+        ...(isWorking ? [] : [{ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Done.' }]),
+      ])
+    }
+    summaries[id] = {
+      summary: `Surgical first-principles template cleanup for \`site-${i}.example.com\``,
+      workspaces: [{ workspaceFolderAbsoluteUri: 'file:///code/business-meta' }],
+      createdTime: isoAt(-300_000 + i * 1000),
+      lastModifiedTime: isoAt(-300_000 + i * 1000),
+      stepCount: 10,
+      status: isWorking ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE',
+      trajectoryMetadata: {
+        rootConversationId: PARENT,
+        interactionMode: 'INTERACTION_MODE_NON_INTERACTIVE',
+        sourceMetadata: {
+          hideFromConversationList: true,
+          tool: {
+            conversationId: PARENT,
+            toolCall: { name: 'run_workflow' },
+            title: `AGY site-${i}.example.com (batch_1)`,
+          },
+        },
+      },
+    }
+  }
+
+  const node = await startFakeNode(t)
+  const runtime = createDesktopRuntime({
+    dir,
+    socketPath: node.path,
+    workingPollMs: 0,
+    usageWindowsEveryMs: 0,
+    discover: async () => ({ httpPort: 55555, csrfToken: 'tok' }),
+    conversationCall: async (_, method) => {
+      if (method !== 'ListConversations') return {}
+      return {
+        conversations: [
+          {
+            id: PARENT,
+            metadata: { createTime: isoAt(-3600_000) },
+            annotations: { title: '迭代top3000迭代' },
+            state: { runState: 'RUN_STATE_IDLE', updateTime: isoAt(-600_000) },
+          },
+          {
+            id: OTHER_TOP,
+            metadata: { createTime: isoAt(-7200_000) },
+            annotations: { title: 'Older Real Chat' },
+            state: { runState: 'RUN_STATE_IDLE', updateTime: isoAt(-7200_000) },
+          },
+        ],
+      }
+    },
+    call: async (_, method) => {
+      if (method === 'GetAllCascadeTrajectories') return { trajectorySummaries: summaries }
+      if (method === 'GetCascadeTrajectorySteps') return { steps: [] }
+      if (method === 'GetCascadeModelConfigData') return {}
+      return {}
+    },
+  })
+  t.after(() => runtime.stop())
+  await runtime.start()
+  await node.ready
+
+  for (let i = 0; i < 100 && !node.last('runtime.sessions'); i++) await delay(25)
+  const sessions = node.last('runtime.sessions')?.sessions || []
+  const byId = new Map(sessions.map(s => [s.session_id, s]))
+
+  // Real top-level conversations & side questions must NEVER be crowded out by 115 subagents.
+  const topLevel = sessions.filter(s => !s.is_subagent && !s.parent_agent_id)
+  assert.deepEqual(
+    topLevel.map(s => s.session_id).sort(),
+    ['desktop-agy-' + PARENT, 'desktop-agy-' + OTHER_TOP].sort(),
+  )
+  assert.equal(byId.get('desktop-agy-' + SIDE_Q)?.parent_agent_id, 'desktop-agy-' + PARENT)
+  assert.equal(byId.has('desktop-agy-' + ORPHAN_SUB), false, 'orphaned workflow subagent must stay hidden')
+
+  // All 25 working subagents stay kept & folded under PARENT with clean sourceMetadata.tool.title.
+  const subs = sessions.filter(s => s.is_subagent)
+  const workingSubs = subs.filter(s => s.status === 'working')
+  const finishedSubs = subs.filter(s => s.status !== 'working')
+  assert.equal(workingSubs.length, 25)
+  assert.equal(finishedSubs.length, 20, 'finished subagents should be bounded per root')
+  for (const id of workingSubIds) {
+    const row = byId.get('desktop-agy-' + id)
+    assert.ok(row, `working subagent ${id} must be kept`)
+    assert.equal(row.is_subagent, true)
+    assert.equal(row.parent_session_id, 'desktop-agy-' + PARENT)
+    assert.equal(row.root_session_id, 'desktop-agy-' + PARENT)
+  }
+  assert.equal(byId.get('desktop-agy-' + makeUuid(1))?.title, 'AGY site-1.example.com (batch_1)')
+  assert.equal(byId.get('desktop-agy-' + PARENT)?.background?.length, 25)
+  // Finished subagents never surface as unread 'done'.
+  for (const row of finishedSubs) {
+    assert.equal(row.status, 'idle')
+  }
+})

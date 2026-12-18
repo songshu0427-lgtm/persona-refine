@@ -10,6 +10,50 @@ const MAX_MSG_BYTES = 256 * 1024
 const PROMPT_KEY_LEN = 80
 const TITLE_MAX = 60
 const SIDE_QUESTION_TYPE = 'CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION'
+const MAX_TOP_LEVEL = 80
+const MAX_SIDE_SESSIONS = 80
+const MAX_FINISHED_SUBAGENTS_PER_ROOT = 20
+const MAX_FINISHED_SUBAGENTS_TOTAL = 80
+
+const trim = v => (typeof v === 'string' ? v.trim() : '')
+
+function isNativeHiddenSubagent(summary) {
+  const tm = summary?.trajectoryMetadata
+  const sm = tm?.sourceMetadata
+  return Boolean(
+    sm?.hideFromConversationList === true ||
+    sm?.tool?.conversationId ||
+    tm?.subagentSpec ||
+    tm?.interactionMode === 'INTERACTION_MODE_NON_INTERACTIVE',
+  )
+}
+
+function nativeParentOf(summary, key, { promoted = false } = {}) {
+  const tm = summary?.trajectoryMetadata
+  const sm = tm?.sourceMetadata
+  const explicit = validParent(
+    summary?.parentCascadeId ||
+    summary?.parentConversationId ||
+    tm?.parentConversationId ||
+    sm?.tool?.conversationId ||
+    sm?.parentConversationId,
+    key,
+  )
+  if (explicit) return explicit
+  if (!promoted && isNativeHiddenSubagent(summary)) {
+    return validParent(tm?.rootConversationId, key)
+  }
+  return ''
+}
+
+function nativeRootOf(summary, key) {
+  return validParent(summary?.trajectoryMetadata?.rootConversationId, key)
+}
+
+function nativeSubagentTitleOf(summary) {
+  const tm = summary?.trajectoryMetadata
+  return trim(tm?.sourceMetadata?.tool?.title) || trim(tm?.subagentSpec?.role)
+}
 
 function validParent(candidate, selfKey) {
   if (typeof candidate !== 'string') return ''
@@ -112,26 +156,36 @@ function readParentFromTranscript(brainDir, key) {
   }
 }
 
-function inspectChild(dir, key, summary, cache) {
-  const nativeParent = validParent(
-    summary?.parentCascadeId || summary?.parentConversationId || summary?.trajectoryMetadata?.parentConversationId,
-    key,
-  )
+function inspectChild(dir, key, summary, cache, { promoted = false } = {}) {
+  if (promoted) return { parentKey: '', prompt: '', settled: true }
+  const nativeParent = nativeParentOf(summary, key, { promoted })
+  const nativeTitle = nativeSubagentTitleOf(summary)
   const cached = cache.get(key)
   if (cached?.settled) {
-    if (!cached.parentKey && nativeParent) return { parentKey: nativeParent, prompt: '', settled: true }
+    if (!cached.parentKey && nativeParent) {
+      const res = { parentKey: nativeParent, prompt: '', settled: true }
+      cache.set(key, res)
+      return res
+    }
     return cached
+  }
+  if (nativeParent && (nativeTitle || trim(summary?.summary))) {
+    const res = { parentKey: nativeParent, prompt: '', settled: true }
+    cache.set(key, res)
+    return res
   }
   const brainDir = join(dir, 'brain', key)
   const fromMsg = readParentFromMessages(brainDir, key)
   if (fromMsg) {
-    const res = { ...fromMsg, settled: true }
+    const res = { ...fromMsg, parentKey: nativeParent || fromMsg.parentKey, settled: true }
     cache.set(key, res)
     return res
   }
   const fromLog = readParentFromTranscript(brainDir, key)
   if (fromLog.parentKey || fromLog.settled) {
-    const res = fromLog.parentKey ? fromLog : { parentKey: nativeParent, prompt: '', settled: true }
+    const res = fromLog.parentKey
+      ? { ...fromLog, parentKey: nativeParent || fromLog.parentKey }
+      : { parentKey: nativeParent, prompt: '', settled: true }
     cache.set(key, res)
     return res
   }
@@ -312,44 +366,74 @@ export function selectDesktopSessions({ dir, prefix, label, allSummaries, listed
         continue
       }
     }
-    const info = inspectChild(dir, key, summary, caches.children)
-    if (info.parentKey) childMeta.set(key, info)
+    const info = inspectChild(dir, key, summary, caches.children, { promoted })
+    if (info.parentKey) {
+      childMeta.set(key, info)
+      filteredRows.push(row)
+      continue
+    }
+    if (!promoted && summary?.trajectoryMetadata?.sourceMetadata?.hideFromConversationList === true) {
+      rowByKey.delete(key)
+      continue
+    }
     filteredRows.push(row)
   }
 
   const rootKeyOf = key => {
     const seen = new Set([key])
     let cur = childMeta.get(key)?.parentKey || ''
+    let last = cur
     while (cur && childMeta.has(cur) && !seen.has(cur)) {
       seen.add(cur)
       cur = childMeta.get(cur).parentKey
+      if (cur) last = cur
     }
-    return seen.has(cur) ? '' : cur
+    if (seen.has(cur)) return ''
+    if (last && rowByKey.has(last)) return last
+    const nativeRoot = nativeRootOf(allSummaries[key], key)
+    if (nativeRoot && rowByKey.has(nativeRoot)) return nativeRoot
+    return last
   }
 
+  const orphanedIds = new Set()
   for (const [key, info] of childMeta) {
     const row = rowByKey.get(key)
     const rootKey = rootKeyOf(key)
     if (!row || !rootKey) continue
-    const anchor = rowByKey.get(info.parentKey) || rowByKey.get(rootKey)
-    if (!row.cwd && anchor?.cwd) {
-      row.cwd = anchor.cwd
-      row.space_id = anchor.space_id
-      row.space_name = anchor.space_name || basename(anchor.cwd)
-    }
     if (info.isSideQuestion) {
+      const anchor = rowByKey.get(info.parentKey) || rowByKey.get(rootKey)
+      if (!row.cwd && anchor?.cwd) {
+        row.cwd = anchor.cwd
+        row.space_id = anchor.space_id
+        row.space_name = anchor.space_name || basename(anchor.cwd)
+      }
       row.parent_agent_id = prefix + info.parentKey
       if (info.sideTitle) row.title = info.sideTitle
       continue
     }
+    const anchor = rowByKey.get(info.parentKey) || rowByKey.get(rootKey)
+    if (!anchor) {
+      orphanedIds.add(row.session_id)
+      rowByKey.delete(key)
+      continue
+    }
+    if (!row.cwd && anchor.cwd) {
+      row.cwd = anchor.cwd
+      row.space_id = anchor.space_id
+      row.space_name = anchor.space_name || basename(anchor.cwd)
+    }
     row.is_subagent = true
     row.parent_session_id = prefix + info.parentKey
     row.root_session_id = prefix + rootKey
-    if (!allSummaries[key]?.summary) {
-      const nativeRole = typeof allSummaries[key]?.trajectoryMetadata?.subagentSpec?.role === 'string'
-        ? allSummaries[key].trajectoryMetadata.subagentSpec.role.trim()
-        : ''
-      const resolved = nativeRole || resolveSubagentTitle(key, info, dir, caches.parentRoles)
+    const summary = allSummaries[key]
+    const explicitTitle = trim(summary?.annotations?.title)
+    const nativeTitle = nativeSubagentTitleOf(summary)
+    if (explicitTitle) {
+      row.title = explicitTitle
+    } else if (nativeTitle) {
+      row.title = nativeTitle
+    } else if (!trim(summary?.summary)) {
+      const resolved = resolveSubagentTitle(key, info, dir, caches.parentRoles)
       if (resolved) row.title = resolved
       else row.title = label
     }
@@ -360,8 +444,15 @@ export function selectDesktopSessions({ dir, prefix, label, allSummaries, listed
     return parentId ? parentId.slice(prefix.length) : ''
   }
 
+  const topRows = []
+  const sideRows = []
+  const subRows = []
   const pinnedIds = new Set()
   for (const row of filteredRows) {
+    if (orphanedIds.has(row.session_id)) continue
+    if (row.is_subagent) subRows.push(row)
+    else if (row.parent_agent_id) sideRows.push(row)
+    else topRows.push(row)
     if (row.status !== 'working') continue
     pinnedIds.add(row.session_id)
     let cur = parentKeyOf(row)
@@ -375,25 +466,61 @@ export function selectDesktopSessions({ dir, prefix, label, allSummaries, listed
     }
   }
 
-  const kept = recent(filteredRows, { days: 14, max: 80, pinned: row => pinnedIds.has(row.session_id) })
-  const keptById = new Map(kept.map(r => [r.session_id, r]))
+  const keptTop = recent(topRows, { days: 14, max: MAX_TOP_LEVEL, pinned: row => pinnedIds.has(row.session_id) })
+  const keptById = new Map(keptTop.map(r => [r.session_id, r]))
+
+  const attachedSides = sideRows.filter(row => keptById.has(row.parent_agent_id))
+  for (const row of recent(attachedSides, { days: 14, max: MAX_SIDE_SESSIONS, pinned: row => pinnedIds.has(row.session_id) })) {
+    keptById.set(row.session_id, row)
+  }
+
+  const subsByRoot = new Map()
+  for (const row of subRows) {
+    const rootId = row.root_session_id || row.parent_session_id
+    if (!keptById.has(rootId) && !keptById.has(row.parent_session_id)) continue
+    let group = subsByRoot.get(rootId)
+    if (!group) {
+      group = []
+      subsByRoot.set(rootId, group)
+    }
+    group.push(row)
+  }
+
+  const finishedSubs = []
+  for (const group of subsByRoot.values()) {
+    let workingCount = 0
+    for (const row of group) {
+      if (pinnedIds.has(row.session_id)) workingCount++
+    }
+    const picked = recent(group, {
+      days: 14,
+      max: workingCount + MAX_FINISHED_SUBAGENTS_PER_ROOT,
+      pinned: row => pinnedIds.has(row.session_id),
+    })
+    for (const row of picked) {
+      if (pinnedIds.has(row.session_id)) keptById.set(row.session_id, row)
+      else finishedSubs.push(row)
+    }
+  }
+  finishedSubs.sort((a, b) => (Date.parse(b.updated_at || '') || 0) - (Date.parse(a.updated_at || '') || 0))
+  for (const row of finishedSubs.slice(0, MAX_FINISHED_SUBAGENTS_TOTAL)) {
+    keptById.set(row.session_id, row)
+  }
 
   // Ensure every kept subagent / side-question's listed ancestors stay present so the Hub can fold them cleanly.
-  for (const row of [...kept]) {
+  for (const row of [...keptById.values()]) {
     let cur = parentKeyOf(row)
     const seen = new Set([row.session_id.slice(prefix.length)])
     while (cur && !seen.has(cur)) {
       seen.add(cur)
       const parentRow = rowByKey.get(cur)
       if (!parentRow) break
-      if (!keptById.has(parentRow.session_id)) {
-        kept.push(parentRow)
-        keptById.set(parentRow.session_id, parentRow)
-      }
+      if (!keptById.has(parentRow.session_id)) keptById.set(parentRow.session_id, parentRow)
       cur = parentKeyOf(parentRow)
     }
   }
 
+  const kept = [...keptById.values()]
   for (const row of kept) {
     if (!row.is_subagent || row.status !== 'working' || !row.parent_session_id) continue
     const parentRow = keptById.get(row.parent_session_id)

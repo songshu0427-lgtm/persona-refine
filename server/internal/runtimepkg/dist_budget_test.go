@@ -13,11 +13,12 @@ import (
 // image support, subagent hierarchy folding, ConversationService lifecycle (#16012), incremental transcript
 // caching (#12250), Desktop quota windows, projectId/cached cwd fallback, runtime supervision_policy
 // (#11220, policy.js), Antigravity CLI inspectable queue + queue.edit / queue.send_now, post-answer wake notices,
-// persisted per-session model/effort/mode preferences (~201,400 B), and Antigravity CLI post-rewind ACP session reset,
-// abortable prompt calls, and stale-working self-heal (~207,500 B).
+// persisted per-session model/effort/mode preferences (~201,400 B), Antigravity CLI post-rewind ACP session reset,
+// abortable prompt calls, stale-working self-heal (~207,500 B), Antigravity Desktop inspectable send queue + O(delta)
+// transcript pipeline (~211,800 B), and Desktop run_workflow subagent folding + partitioned session budgets (~212,600 B).
 // Raise it only for code a runtime needs, never to embed the packages raw again.
 func TestDistBudget(t *testing.T) {
-	const budget = 212_000
+	const budget = 215_000
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
